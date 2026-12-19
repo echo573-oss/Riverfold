@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import residents
 import json
 import copy
 import random
@@ -19,7 +20,7 @@ from db_connection import connect_db
 from context_blocks import instruction_insert_index
 
 
-ACTOR_IDS = ("aion", "connor")
+ACTOR_IDS = residents.LEGACY_IDS
 MIN_INTERVAL_MINUTES = 5
 MAX_INTERVAL_MINUTES = 24 * 60
 MAX_STATE_CHARS = 800
@@ -134,9 +135,7 @@ def wake_summary_timeline_title(title: str, actor_name: str, metadata: dict | No
 
 def normalize_actor(actor: str) -> str:
     value = str(actor or "").strip().lower()
-    if value not in ACTOR_IDS:
-        raise ValueError("unknown autonomy actor")
-    return value
+    return residents.require_actor(value)
 
 
 def _clamp_minutes(value: Any, fallback: int) -> int:

@@ -264,6 +264,74 @@ def check_ctx_transcript(repo_root: Path, targets: Iterable[str]) -> list[Violat
     return violations
 
 
+_PRIVATE_SQL = re.compile(r"\b(?:(?:insert(?:\s+or\s+\w+)?|replace)\s+into|update|delete\s+from)\s+[\x60\"\[]?messages\b", re.I)
+_MEMORY_SQL = re.compile(r"\b(?:from|join|into|update)\s+[\x60\"\[]?(?:chatroom_)?memories\b", re.I)
+_ID_FIELD = re.compile(r"(?:^|[._])(actor|who|resident|sender|speaker|author|owner|ai_name|display_name)(?:_id)?$")
+
+
+def check_resident_boundaries(repo_root: Path, targets: Iterable[str]) -> list[Violation]:
+    """按函数、表达式及相同写法的出现序号记债，不按命中总数抵扣。"""
+    issues = []
+    for rel in targets:
+        if (not rel.startswith("aion-chat/") or not rel.endswith(".py") or _is_test_file(rel)
+                or rel == "aion-chat/residents.py"):
+            continue
+        source = _read_text(repo_root / rel)
+        if not source:
+            continue
+        try:
+            tree = ast.parse(source)
+        except SyntaxError as exc:
+            issues.append(Violation("resident_boundary", rel, exc.lineno or 0, "无法检查居民边界", "修复语法"))
+            continue
+        seen = {}
+        scopes = {tree: ""}
+        for node in ast.walk(tree):
+            scope = scopes[node]
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                scope += "." + node.name
+            for child in ast.iter_child_nodes(node):
+                scopes[child] = scope
+            reason = ""
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if _PRIVATE_SQL.search(node.value) and rel != "aion-chat/private_messages.py":
+                    reason = "private_write"
+                elif _MEMORY_SQL.search(node.value) and rel != "aion-chat/memory_store.py":
+                    reason = "memory_sql"
+            elif isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+                if {"aion", "connor"} <= {v.value for v in node.elts if isinstance(v, ast.Constant)}:
+                    reason = "member_list"
+            elif isinstance(node, ast.Compare):
+                operands = [node.left, *node.comparators]
+                labels = {v.value for v in operands if isinstance(v, ast.Constant) and isinstance(v.value, str)}
+                if labels & {"aion", "connor", "connor_1v1"} or (
+                    labels - {"user", "system", "assistant", ""} and
+                    any(_ID_FIELD.search(ast.unparse(v)) for v in operands)
+                ):
+                    reason = "identity_branch"
+            elif isinstance(node, (ast.IfExp, ast.BoolOp)):
+                values = [node.body, node.orelse] if isinstance(node, ast.IfExp) else node.values
+                if any(isinstance(v, ast.Constant) and v.value in ("aion", "connor") for v in values):
+                    reason = "identity_default"
+            elif isinstance(node, ast.Call):
+                func = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+                if func in ("mark_covered", "covered_message_ids", "filter_uncovered_messages"):
+                    args = node.args[1:2] + [kw.value for kw in node.keywords if kw.arg == "owner_id"]
+                    if any(isinstance(v, ast.Constant) for v in args):
+                        reason = "coverage_owner"
+                if func == "get" and len(node.args) == 2 and isinstance(node.args[1], ast.Constant):
+                    if node.args[1].value in ("aion", "connor"):
+                        reason = "identity_default"
+            if reason:
+                digest = hashlib.sha256((scope + ast.dump(node)).encode()).hexdigest()[:16]
+                key = f"resident::{reason}::{rel}::{digest}"
+                seen[key] = seen.get(key, 0) + 1
+                issues.append(Violation("resident_boundary", rel, node.lineno, reason,
+                                        "使用居民与场景适配、记忆作用域或已有私聊事务写口",
+                                        f"{key}:{seen[key]}"))
+    return issues
+
+
 def check_private_broadcast(repo_root: Path, targets: Iterable[str]) -> list[Violation]:
     """拦截私聊事件裸发（含 web_cards 原来的条件别名）；运行时仍校验实际游标。"""
     issues = []
@@ -594,6 +662,7 @@ def run_checks(
     all_violations.extend(check_ctx_transcript(repo_root, targets))
     all_violations.extend(check_bare_sqlite(repo_root, targets))
     all_violations.extend(check_private_broadcast(repo_root, targets))
+    all_violations.extend(check_resident_boundaries(repo_root, targets))
     all_violations.extend(check_system_logs_markers(repo_root, targets))
     all_violations.extend(check_private_info(repo_root, targets))
     if include_static:

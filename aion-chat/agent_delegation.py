@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import residents
 import asyncio
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -150,27 +151,8 @@ def _is_enabled() -> bool:
 
 def resolve_actor_label(actor: str) -> str:
     """动态解析人格显示名，不硬编码人格名称与数量。"""
-    norm = str(actor or "").strip()
-    if not norm:
-        return "AI"
-    try:
-        import autonomy
-        label = autonomy._actor_label(norm)
-        if label:
-            return str(label)
-    except Exception:
-        pass
-    try:
-        from chatroom import get_chatroom_names
-        _, aion_name, connor_name = get_chatroom_names()
-        low = norm.lower()
-        if low == "aion" and aion_name:
-            return aion_name
-        if low == "connor" and connor_name:
-            return connor_name
-    except Exception:
-        pass
-    return norm
+    from chatroom import get_chatroom_names
+    return residents.legacy_directory(get_chatroom_names()).history(actor).name
 
 
 def _resolve_python_executable() -> str:
@@ -491,7 +473,9 @@ class AgentDelegationManager:
         *,
         base_dir: Path | None = None,
         uploads_dir: Path | None = None,
+        require_actor: Callable[[str], str] = residents.require_actor,
     ) -> None:
+        self.require_actor = require_actor
         self.registry = ExecutorRegistry()
         self.registry.register(AntigravityDesktopAdapter())
         self._heartbeats: dict[str, float] = {}
@@ -862,7 +846,12 @@ class AgentDelegationManager:
         now: float | None = None,
     ) -> tuple[dict[str, Any] | None, str]:
         """校验权限、在线状态、频率与防重后入队，返回 (task, error_reason)。"""
-        clean_actor = str(actor or "").strip() or "aion"
+        try:
+            clean_actor = self.require_actor(actor)
+        except residents.IdentityError:
+            return None, "人格未注册或委托权限已关闭"
+        if source_type not in ("private", "chatroom") or (source_type == "chatroom" and not source_id):
+            return None, "缺少有效的委托来源"
         clean_title = (title or "").strip()[:120] or "委托任务"
         clean_intent = (intent or "").strip()[:4000]
         if not clean_intent:
@@ -1128,6 +1117,7 @@ class AgentDelegationManager:
                 conn.commit()
                 return None
 
+            self.require_actor(row["actor"])
             action = "revise" if row["status"] == "pending_revise" else "create"
             conn.execute(
                 """
@@ -1432,6 +1422,7 @@ class AgentDelegationManager:
         return await autonomy._call_actor(actor, messages)
 
     async def _review_with_actor(self, task: dict[str, Any], report: dict[str, Any]) -> dict[str, Any]:
+        residents.require_actor(task.get("actor"))
         prompt = self._build_review_prompt(task, report)
         messages: list[dict[str, Any]] = [
             {
@@ -1456,12 +1447,14 @@ class AgentDelegationManager:
         cleaned = (content or "").strip()
         if not cleaned:
             return
-        actor = str(task.get("actor") or "aion").strip()
+        actor = residents.require_actor(task.get("actor"))
         source_type = str(task.get("source_type") or "private").strip()
         source_id = str(task.get("source_id") or "").strip()
 
         import autonomy
-        if source_type == "chatroom" and source_id:
+        if source_type == "chatroom":
+            if not source_id:
+                raise residents.IdentityError()
             await autonomy._save_autonomy_chatroom_message(
                 source_id,
                 actor,
@@ -1469,6 +1462,8 @@ class AgentDelegationManager:
                 attachments=attachments or [],
             )
             return
+        if source_type != "private":
+            raise residents.IdentityError()
         await autonomy._save_private_message(
             actor,
             cleaned,
@@ -1481,6 +1476,7 @@ class AgentDelegationManager:
         if not task or task["status"] in ("cancelled", "cancelling"):
             return {"ok": False, "error": "task_cancelled_or_missing"}
 
+        residents.require_actor(task.get("actor"))
         reports = self.list_reports(task_id)
         report = next((r for r in reports if r["id"] == report_id), reports[-1] if reports else None)
         if not report:

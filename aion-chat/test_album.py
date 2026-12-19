@@ -20,6 +20,21 @@ class AlbumTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.store = AlbumStore(Path(self.temp.name))
 
+    def test_unknown_svg_actor_is_rejected_before_read_or_archive(self):
+        import album
+        import chat_svg_attachments
+        from unittest.mock import patch
+        from residents import IdentityError
+
+        with patch.object(album, "get_album_store") as get_store, \
+                patch.object(chat_svg_attachments, "_read_uploaded_svg_bytes") as load:
+            with self.assertRaises(IdentityError):
+                album.save_generated_svg(b"test", actor="unknown")
+            with self.assertRaises(IdentityError):
+                chat_svg_attachments.archive_chat_svgs_to_album(["test"], [], actor="unknown")
+            get_store.assert_not_called()
+            load.assert_not_called()
+
     def test_generated_photo_preserves_prompt_original_and_reference(self):
         original = sample_image()
         photo = self.store.save_photo(original, source="generated", prompt="exact prompt\n第二行",

@@ -24,8 +24,7 @@ class ResidentContextTest(unittest.TestCase):
 
 
 async def capture(target):
-    tmp = tempfile.TemporaryDirectory(dir=target.parent)
-    root = Path(tmp.name).resolve()
+    root = target.parent.resolve()
     os.environ.update(AIONSHOME_DATA_DIR=str(root / "data"), AIONSHOME_LIFE_DIARY_ROOT=str(root / "notes"),
                       CODEX_HOME=str(root / "cli"), HOME=str(root), USERPROFILE=str(root))
     import config
@@ -38,7 +37,6 @@ async def capture(target):
     import context_builder
     from routes import chat, chatroom as cr
     from context_blocks import ContextSegment, CTX_RULES, CTX_MEMORY
-
 
     class Clock(datetime):
         @classmethod
@@ -153,7 +151,10 @@ async def capture(target):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 2 and sys.argv[1].endswith(".json"):
+    if len(sys.argv) == 2 and Path(sys.argv[1]).name == "actual.json":
+        target = Path(sys.argv[1]).resolve()
+        if not target.is_relative_to(Path(tempfile.gettempdir()).resolve()) or any(target.parent.iterdir()):
+            raise ValueError("只允许在空的临时目录生成合成快照")
         with asyncio.Runner() as loop, patch("socket.socket.connect", side_effect=AssertionError("禁止联网")), \
              patch("subprocess.Popen", side_effect=AssertionError("禁止启动外部进程")):
             loop.run(capture(Path(sys.argv[1])))

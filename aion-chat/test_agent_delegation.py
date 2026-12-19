@@ -82,6 +82,12 @@ class TestAgentDelegationCore(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("桌面托付", stripped)
 
     def test_multi_persona_and_custom_executor_registration(self):
+        # 队列可适配其他宿主的已注册主体；现役入口不能用裸字符串冒充。
+        self.mgr = dlg.AgentDelegationManager(
+            base_dir=self.base_dir, uploads_dir=self.uploads_dir,
+            require_actor={"nova": "nova"}.__getitem__,
+        )
+        self.mgr.record_heartbeat(dlg.DEFAULT_EXECUTOR_ID)
         self.mgr.registry.register(_MockCodexAdapter())
         self.mgr.record_heartbeat("codex_app_server")
 
@@ -447,6 +453,7 @@ class TestAgentDelegationCore(unittest.IsolatedAsyncioTestCase):
         self.assertIn("command(powershell)", sidecar_cfg["agent_permissions"]["access_grants"])
 
         with (
+            patch.object(bridge_mod, "BRIDGE_LOG", self.tmp / "bridge.log"),
             patch.object(bridge_mod, "_run_agentapi") as mock_run,
             patch.object(bridge_mod, "post_json", return_value={"ok": True}) as mock_post,
         ):

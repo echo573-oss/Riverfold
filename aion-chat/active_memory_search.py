@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import residents
+import resident_scenes as scenes
 import asyncio
 import json
 import math
@@ -348,6 +350,7 @@ def rank_memory_rows(
 
 def actor_memory_query(actor: Literal["aion", "connor"]) -> tuple[str, tuple]:
     """Return the fixed SQL source for a backend-selected speaking actor."""
+    residents.require_actor(actor)
     fields = (
         "id, content, keywords, importance, embedding, created_at, source_start_ts, "
         "source_end_ts, source_msg_id, compression_batch_id"
@@ -632,7 +635,7 @@ def _history_sources(actor: str):
     sources = []
     if actor == 'aion':
         sources.append(('private', 'FROM messages m', 'm.role', 'm.conv_id', '1=1'))
-    room_filter = "r.type='group'" if actor == 'aion' else "r.type IN ('group','connor_1v1')"
+    room_filter = scenes.history_filter(actor)
     sources.append(('chatroom', 'FROM chatroom_messages m JOIN chatroom_rooms r ON r.id=m.room_id',
                     'm.sender', 'm.room_id', room_filter))
     return sources

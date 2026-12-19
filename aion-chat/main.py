@@ -3,6 +3,7 @@ Aion Chat — 入口文件
 FastAPI app 创建、lifespan、静态文件挂载、路由注册
 """
 
+import residents
 import asyncio, inspect, json, logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -638,6 +639,14 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+
+
+@app.exception_handler(residents.IdentityError)
+async def reject_identity(request, exc):
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=403, content={"detail": str(exc)})
+
+
 
 # 维修室 owns its routes and independent worker; companion chat is unchanged.
 from repair_routes import router as repair_router

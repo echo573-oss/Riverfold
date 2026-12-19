@@ -2,6 +2,7 @@
 设置、世界书、模型列表、TTS 路由
 """
 
+import residents
 import asyncio
 import json
 import re
@@ -780,19 +781,16 @@ def _ondemand_tts_cache_exists(msg_id: str) -> bool:
 
 
 def _normalize_ondemand_tts_sender(sender: Optional[str]) -> str:
-    role = (sender or "").strip().lower()
-    if role in ("assistant", "ai", "aion"):
-        return "aion"
-    if role == "connor":
-        return "connor"
-    return "aion"
+    try:
+        return residents.voice_actor(sender)
+    except residents.IdentityError as exc:
+        raise HTTPException(400, "不支持的发言者") from exc
 
 
 def _resolve_ondemand_tts_voice(sender: Optional[str], voice: Optional[str]) -> str:
-    """Resolve voice for click-to-synthesize; ignores chatroom tts_enabled."""
+    role = _normalize_ondemand_tts_sender(sender)
     if voice and str(voice).strip():
         return str(voice).strip()
-    role = _normalize_ondemand_tts_sender(sender)
     try:
         from chatroom import load_chatroom_config
         cfg = load_chatroom_config()
@@ -821,14 +819,16 @@ async def _lookup_message_for_ondemand_tts(msg_id: str):
         cur = await db.execute("SELECT content, role FROM messages WHERE id=?", (msg_id,))
         row = await cur.fetchone()
         if row:
-            return (row["content"] or ""), _normalize_ondemand_tts_sender(row["role"])
+            if row["role"] != "assistant":
+                raise HTTPException(400, "该消息不是居民回复")
+            return (row["content"] or ""), residents.private_author(row["role"])
         cur = await db.execute(
             "SELECT content, sender FROM chatroom_messages WHERE id=?",
             (msg_id,),
         )
         row = await cur.fetchone()
         if row:
-            return (row["content"] or ""), _normalize_ondemand_tts_sender(row["sender"])
+            return (row["content"] or ""), residents.require_actor(row["sender"])
     return None, None
 
 
@@ -859,8 +859,9 @@ async def tts_ensure(body: TTSEnsureRequest):
                 media_type="application/json",
             )
         text = (db_text or "").strip()
-        if not sender:
-            sender = db_sender
+        if sender and _normalize_ondemand_tts_sender(sender) != db_sender:
+            raise HTTPException(400, "发言者不匹配")
+        sender = db_sender
     if not text:
         return Response(
             content=json.dumps({"ok": False, "error": "消息文本为空"}),

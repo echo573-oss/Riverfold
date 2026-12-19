@@ -1,3 +1,6 @@
+import residents
+import resident_scenes as scenes
+from memory_store import ROOM_TABLE, ROOM_SCOPE
 import asyncio
 import json
 import random
@@ -446,6 +449,7 @@ async def _collect(aiter) -> str:
 
 async def _call_actor(actor: str, messages: list[dict]) -> str:
     # 自主醒来是一次性后台思考，必须隔离持久化 CLI 会话和滑动窗口，避免污染正在进行的主聊天缓存。
+    residents.require_actor(actor)
     meta = {"_source": f"autonomy:{actor}", "_ephemeral_session": True}
     if actor == "connor":
         from routes.chatroom import _stream_connor_model
@@ -476,6 +480,7 @@ def _group_timeline_kwargs(room_id: str, include_cross: bool) -> dict:
 
 async def _resolve_actor_timeline_kwargs(actor: str) -> dict:
     """根据角色当前活跃窗口的跨窗口/群聊及双人开门开关，构造时间线查询过滤参数。"""
+    residents.require_actor(actor)
     if actor == "aion":
         target = (manager.get_aion_last_active() or "").strip()
         if target.startswith("chatroom:"):
@@ -546,6 +551,7 @@ async def _resolve_actor_timeline_kwargs(actor: str) -> dict:
 
 
 async def _actor_context(actor: str, limit: int = 30, *, include_history: bool = True) -> list[dict]:
+    residents.require_actor(actor)
     wb = load_worldbook()
     from context_blocks import build_persona_prefix
     messages: list[dict] = []
@@ -683,6 +689,7 @@ async def _capture_autonomy_monitor_context(
 
 async def _save_autonomy_monitor_card(actor: str, monitor_context) -> dict | None:
     # 没拿到摄像头画面就别说"查看了监控"——只给设备上下文时不插这张卡片
+    residents.require_actor(actor)
     image_result = getattr(monitor_context, "image_result", None)
     if image_result is None or image_result.source != "camera" or image_result.status != "ready":
         return None
@@ -788,6 +795,7 @@ async def _has_readable_river_chapters() -> bool:
 
 
 async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int = 0) -> dict:
+    residents.require_actor(actor)
     cfg = await get_actor_config(actor)
     actions = cfg.get("actions", {})
     enabled = []
@@ -1126,6 +1134,9 @@ async def _run_web_journey(actor: str, session_id: str):
 
 async def _save_autonomy_chatroom_message(room_id, sender, content, **kwargs):
     """Parse chat cards in autonomous messages that bypass the normal reply pipeline."""
+    residents.require_actor(sender)
+    async with get_db() as db:
+        await scenes.check_room(db, room_id, sender)
     from capabilities import PAT_COMMAND_PATTERN, process_pat_commands
     from compositions import COMPOSE_CMD_PATTERN, process_compositions
     from routes.chatroom import _save_msg
@@ -1162,6 +1173,7 @@ async def _save_private_message(
     auto_tts: bool = True,
 ) -> dict | None:
     """兼容原有的跟随活跃窗口投递；明确私聊的调用者须指定 force_private。"""
+    residents.require_actor(actor)
     await check_wake_delivery()
     if actor == "aion":
         if not force_private:
@@ -1492,7 +1504,7 @@ async def _send_autonomy_group_message(
         if require_room:
             raise RuntimeError("没有可用的群聊房间")
         return None
-    target = "connor" if actor == "aion" else "aion"
+    target = residents.other(actor)
     with wake_chat_action("role_chat"):
         saved = await _save_autonomy_chatroom_message(room_id, actor, message)
     reply_interrupted = False
@@ -1521,7 +1533,7 @@ async def _start_wake_peer_chat(actor: str, event_action: str, *, opener_context
         exchange_id = await start_exchange(opener=actor, opener_context=opener_context)
     if exchange_id is None:
         return None
-    target = "connor" if actor == "aion" else "aion"
+    target = residents.other(actor)
     summary = f"邀请{_actor_label(target)}单独聊聊"
     # 只记录入口与对话坐标，不转发任何一句开场白、门牌或收尾决定。
     event = await append_idle_event(
@@ -1557,13 +1569,14 @@ def _memory_day_label(day: str) -> str:
 
 
 async def _memory_rows(actor: str) -> list[dict]:
+    residents.require_actor(actor)
     items: list[dict] = []
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         if actor == "connor":
             cur = await db.execute(
-                "SELECT id, content, scope AS type, created_at, source_start_ts, source_end_ts FROM chatroom_memories "
-                "WHERE scope IN ('connor','group') ORDER BY COALESCE(source_start_ts, created_at) ASC"
+                f"SELECT id, content, scope AS type, created_at, source_start_ts, source_end_ts FROM {ROOM_TABLE} "
+                f"WHERE {ROOM_SCOPE} ORDER BY COALESCE(source_start_ts, created_at) ASC"
             )
             for row in await cur.fetchall():
                 d = dict(row)
@@ -2457,7 +2470,7 @@ async def _write_home_dynamics_diary(actor: str, result: dict, text: str) -> dic
 
 
 async def _run_home_group_tease(actor: str, result: dict, items: list[dict], text: str) -> dict | None:
-    target = "connor" if actor == "aion" else "aion"
+    target = residents.other(actor)
     target_name = _actor_label(target)
     item = _home_item_by_index(items, result.get("target_index"), exclude_author=actor)
     context = item["title"] if item else text
@@ -2626,6 +2639,7 @@ def _wish_result_completed(value: Any) -> bool:
 
 
 async def _wish_wallet_ability(actor: str, user_name: str) -> tuple[str, float]:
+    residents.require_actor(actor)
     if actor == "connor":
         from routes.connor_wallet import _get_connor_balance
         balance = await _get_connor_balance()
@@ -2640,6 +2654,7 @@ async def _wish_wallet_ability(actor: str, user_name: str) -> tuple[str, float]:
 
 
 async def _execute_wish_transfer(actor: str, amount: float) -> tuple[bool, str]:
+    residents.require_actor(actor)
     amount = round(float(amount or 0), 2)
     if amount <= 0:
         return False, "转账金额必须大于0元"
@@ -3043,6 +3058,7 @@ async def _maybe_fallback_review_thoughts(actor: str) -> dict | None:
 
 
 async def _run_agent_delegation(actor: str) -> dict:
+    residents.require_actor(actor)
     from capabilities import is_capability_enabled
     from agent_delegation import agent_delegation_mgr, iter_delegation_commands
     from model_json import extract_digest_json_object
@@ -3200,7 +3216,7 @@ async def _maybe_post_action_chat(actor: str, action: str, result: Any) -> dict 
     actions = await check_wake_delivery(include_actions=True)
     actor_name = _actor_label(actor)
     user_name = _actor_label("user")
-    target = "connor" if actor == "aion" else "aion"
+    target = residents.other(actor)
     target_name = _actor_label(target)
     action_desc = ACTION_DEFS.get(action, action)
     chat_options = {
@@ -3295,6 +3311,7 @@ def _finish_wake_record(
 
 
 async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int = 0) -> dict:
+    residents.require_actor(actor)
     started_at = time.time()
     wake_record = _AUTONOMY_WAKE_TRACE.get()
     if wake_record is None:

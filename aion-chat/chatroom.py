@@ -2,6 +2,8 @@
 聊天室核心逻辑：Connor 代理调用、跨窗口上下文构建、AI 互聊控制、聊天室记忆管理
 """
 
+import residents
+import resident_scenes as scenes
 from reply_timing import timed
 import json, time, struct, asyncio, uuid, os, threading, re
 from typing import Optional
@@ -128,8 +130,8 @@ def get_chatroom_names() -> tuple[str, str, str]:
     wb = load_worldbook()
     cfg = load_chatroom_config()
     user_name = wb.get("user_name") or "用户"
-    ai_name = wb.get("ai_name") or "AI"
-    connor_name = cfg.get("connor_name") or "第二AI"
+    ai_name = wb.get("ai_name") or residents.DIRECTORY.history(residents.PRIMARY).name
+    connor_name = cfg.get("connor_name") or residents.DIRECTORY.history(residents.COMPANION).name
     return user_name, ai_name, connor_name
 
 
@@ -156,11 +158,10 @@ def resolve_group_mentioned_speakers(
         return []
 
     candidates: list[tuple[str, str | None]] = []
-    if ai_clean:
-        candidates.append((ai_clean, "aion"))
-    if connor_clean:
-        candidates.append((connor_clean, "connor"))
-    if user_clean and user_clean.casefold() not in {ai_clean.casefold(), connor_clean.casefold()}:
+    for label, key in zip((ai_clean, connor_clean), residents.LEGACY_IDS):
+        if label and label.casefold() != user_clean.casefold():
+            candidates.append((label, key))
+    if user_clean:
         # 让用户名参与最长前缀占位，避免 @用户名 被前缀同名的 AI 误匹配
         candidates.append((user_clean, None))
     candidates.sort(key=lambda item: (-len(item[0]), 0 if item[1] is not None else 1))
@@ -546,7 +547,7 @@ def _chatroom_row_to_item(row: dict) -> dict:
 async def recall_chatroom_memories(
     query_text: str,
     room_id: str = "",
-    scope: str = "group",
+    scope: str = residents.COMPANION,
     query_keywords: list[str] = None,
     top_k: int = 5,
     threshold: float = DEFAULT_RECALL_THRESHOLD,
@@ -555,6 +556,8 @@ async def recall_chatroom_memories(
     recall_trace=None,
 ) -> list[dict]:
     """从 Connor 记忆库召回相关摘要记忆（所有聊天窗口共享）；向量超时时降级词法召回。"""
+    if scope != residents.COMPANION:
+        raise residents.IdentityError()
     return await run_recall(
         lambda budget: _recall_chatroom_memories(
             query_text, scope, query_keywords, top_k, threshold, min_results,
@@ -879,7 +882,8 @@ async def _fetch_chatroom_source_rows(source_ids: list[str], name_map: dict[str,
             prefix, raw_id = source_id.split(":", 1)
             if prefix == "chatroom":
                 cur = await db.execute(
-                    "SELECT sender, content, created_at FROM chatroom_messages WHERE id=? AND sender != 'system'",
+                    "SELECT sender, content, created_at FROM chatroom_messages m WHERE id=? AND sender != 'system' "
+                    f"AND {scenes.source_filter(residents.COMPANION)}",
                     (raw_id,),
                 )
                 row = await cur.fetchone()
@@ -963,8 +967,8 @@ async def fetch_chatroom_source_details(memories: list[dict], keywords: list[str
         async with get_db() as db:
             db.row_factory = aiosqlite.Row
             cur = await db.execute(
-                "SELECT sender, content, created_at FROM chatroom_messages "
-                "WHERE sender != 'system' AND created_at >= ? AND created_at <= ? "
+                "SELECT sender, content, created_at FROM chatroom_messages m "
+                f"WHERE {scenes.source_filter(residents.COMPANION)} AND sender != 'system' AND created_at >= ? AND created_at <= ? "
                 "ORDER BY created_at ASC",
                 (start_ts, end_ts)
             )
@@ -1019,6 +1023,8 @@ async def save_chatroom_memory(
     evidence_detail_level: str = "summary",
 ) -> Optional[str]:
     """保存一条聊天室记忆"""
+    if scope != residents.COMPANION:
+        raise residents.IdentityError()
     from memory_vectors import record_pending_vector
 
     pre_model = current_embedding_model_key()
@@ -1060,6 +1066,7 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
     from profile_digest import prepare as prepare_profile_digest, store_result as store_profile_result
 
     # 读取统一锚点（以 "connor_unified" 为 key）
+    residents.require_coverage(OWNER_SECOND)
     anchor_key = "connor_unified"
     covered_ids = set()
     digest_window_last_ts = 0
@@ -1086,6 +1093,7 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
                 )
                 for r in await cur.fetchall():
                     d = dict(r)
+                    scenes.require_member(scenes.DIRECT, d["sender"])
                     d["_source"] = "private"
                     d["_source_id"] = f"chatroom:{d['id']}"
                     msgs.append(d)
@@ -1105,6 +1113,7 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
                 )
                 for r in await cur.fetchall():
                     d = dict(r)
+                    scenes.require_member(scenes.GROUP, d["sender"])
                     d["_source"] = "group"
                     d["_source_id"] = f"chatroom:{d['id']}"
                     msgs.append(d)

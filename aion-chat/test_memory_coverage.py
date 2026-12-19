@@ -255,6 +255,8 @@ class ChatroomExplicitWriteCoverageTests(unittest.IsolatedAsyncioTestCase):
             async def __aexit__(self, *exc):
                 return False
 
+        await self.db.execute("UPDATE chatroom_rooms SET type='group' WHERE id='room'")
+        await self.db.execute("UPDATE chatroom_messages SET sender='aion' WHERE id='cm_reply'")
         queue = asyncio.Queue()
         with patch("routes.chatroom.get_db", lambda: _Ctx(self.db)), \
              patch("chatroom.get_db", lambda: _Ctx(self.db)), \

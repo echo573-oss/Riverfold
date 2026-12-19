@@ -45,6 +45,8 @@ class PatTests(unittest.TestCase):
         self.broadcast = AsyncMock()
         for replacement in (
             patch.object(pat, 'get_db', get_db),
+            patch('routes.chatroom.get_db', get_db),
+            patch('autonomy.get_db', get_db),
             patch('chatroom.get_chatroom_names', return_value=('Ithi', 'Aion', 'Connor')),
             patch.object(pat.manager, 'broadcast', self.broadcast),
         ):

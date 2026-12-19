@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import residents
 import json
 from typing import Literal, Sequence
 
@@ -33,7 +34,11 @@ def store_table_and_scope(store: str | None) -> tuple[str, str]:
     checked = require_store(store)
     if checked == "main":
         return "memories", "1=1"
-    return "chatroom_memories", "scope='connor'"
+    return "chatroom_memories", f"scope='{residents.COMPANION}'"
+
+
+# 老聊天室管理接口没有 owner 参数，只能管理原有的单一作用域。
+ROOM_TABLE, ROOM_SCOPE = store_table_and_scope("chatroom")
 
 
 def store_select_columns(store: str | None) -> str:

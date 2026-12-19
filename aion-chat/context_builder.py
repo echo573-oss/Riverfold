@@ -3,6 +3,8 @@
 被 routes/chat.py（私聊）和 chatroom.py（群聊）共同使用。
 """
 
+import residents
+import resident_scenes as scenes
 from reply_timing import timed
 import json, re, time, asyncio
 from datetime import datetime
@@ -989,6 +991,7 @@ def _merged_timeline_sources(
     until_ts: float = None,
 ) -> list[tuple[str, str, str, list[str], list]]:
     """Return the visible timeline sources and their bound filter parameters."""
+    residents.require_actor(who)
     sources = []
 
     if include_private:
@@ -1008,7 +1011,7 @@ def _merged_timeline_sources(
                 "private", "role", "FROM messages", conditions, params,
             ))
         elif who == "connor":
-            conditions = ["r.type = 'connor_1v1'"]
+            conditions = [scenes.history_filter(who, scenes.DIRECT)]
             params = []
             if connor_room_id:
                 conditions.append("m.room_id=?")
@@ -1025,7 +1028,7 @@ def _merged_timeline_sources(
             ))
 
     if include_group:
-        conditions = ["r.type = 'group'"]
+        conditions = [scenes.history_filter(who, scenes.GROUP)]
         params = []
         if room_id:
             conditions.append("m.room_id=?")
@@ -1227,6 +1230,7 @@ def render_merged_timeline(
 
     返回 [{"role": ..., "content": ..., "attachments": ...}]
     """
+    residents.require_actor(who)
     merged = [
         message
         for message in merged

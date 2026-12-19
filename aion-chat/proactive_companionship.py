@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import residents
 import copy
 import math
 import re
@@ -28,7 +29,7 @@ _SETTING_KEYS = {
 
 
 def _actor_id(actor: str | None) -> str:
-    return "connor" if str(actor or "").strip().lower() == "connor" else "aion"
+    return residents.require_actor(actor)
 
 
 def is_proactive_enabled(actor: str) -> bool:

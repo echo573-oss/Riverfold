@@ -72,9 +72,9 @@ class SentinelDispatchTests(unittest.TestCase):
             camera.resolve_sentinel_wake_targets(False, "smart", "both"),
         )
 
-    def test_invalid_smart_target_falls_back_to_aion(self):
+    def test_invalid_smart_target_never_wakes_a_resident(self):
         self.assertEqual(
-            ["aion"],
+            [],
             camera.resolve_sentinel_wake_targets(True, "smart", "unknown"),
         )
 
@@ -124,8 +124,8 @@ class SentinelDispatchTests(unittest.TestCase):
             "smart",
         )
 
-        self.assertEqual("main_ai", dispatch["sentinel_wake_target"])
-        self.assertEqual(["aion"], dispatch["final_wake_targets"])
+        self.assertEqual("", dispatch["sentinel_wake_target"])
+        self.assertEqual([], dispatch["final_wake_targets"])
         self.assertEqual("123", dispatch["wake_reason"])
         self.assertEqual("low", dispatch["wake_confidence"])
 

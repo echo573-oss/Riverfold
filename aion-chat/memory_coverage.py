@@ -13,13 +13,15 @@ embedding 区分度不足（不同事件也有 0.88，真重复只有 0.84），
 
 from __future__ import annotations
 
+import residents
+import sqlite3
 import json
 import re
 
 
 # 与 homecoming 的 owner_id 语义保持一致：main=主私聊, second=聊天室。
-OWNER_MAIN = "main"
-OWNER_SECOND = "second"
+OWNER_MAIN = residents.coverage_key(residents.PRIMARY)
+OWNER_SECOND = residents.coverage_key(residents.COMPANION)
 
 _SCHEMA_READY = False
 
@@ -80,10 +82,16 @@ async def ensure_coverage_schema(db) -> None:
 
 
 def _known_owner(owner_id: str) -> bool:
-    # 旧表归属仍是 main/second。宿主显式指定的居民使用独立命名空间，不映射到主库。
-    return owner_id in (OWNER_MAIN, OWNER_SECOND) or (
-        isinstance(owner_id, str) and re.fullmatch(r"resident:[a-z][a-z0-9_-]{0,63}", owner_id) is not None
-    )
+    # 保留同步层命名空间；不能凭正则冒充已注册主体，也不能给旧槽位创建第二个键。
+    try:
+        if isinstance(owner_id, str) and owner_id.startswith("resident:"):
+            key = residents.DIRECTORY.require(owner_id.removeprefix("resident:"))
+            return key not in residents.LEGACY_IDS
+        residents.require_coverage(owner_id)
+        return True
+    except residents.IdentityError:
+        return False
+
 
 
 async def mark_covered(
@@ -110,7 +118,7 @@ async def mark_covered(
     if not stamp:
         import time
         stamp = time.time()
-    await db.executemany(
+    cursor = await db.executemany(
         "INSERT OR IGNORE INTO memory_message_coverage "
         "(owner_id, message_id, memory_id, origin, created_at) VALUES (?,?,?,?,?)",
         [
@@ -118,11 +126,11 @@ async def mark_covered(
             for message_id in ids
         ],
     )
-    return len(ids)
+    return cursor.rowcount
 
 
 async def covered_message_ids(db, owner_id: str, message_ids) -> set[str]:
-    """查出给定消息中已被覆盖的那些。表不存在时返回空集合（fail-open）。"""
+    """首次登记前没有覆盖表。查询故障必须交由调用方中止整理。"""
     if not _known_owner(owner_id):
         return set()
     ids = normalize_source_ids(message_ids)
@@ -139,7 +147,9 @@ async def covered_message_ids(db, owner_id: str, message_ids) -> set[str]:
                 (owner_id, *batch),
             )
             covered.update(str(row[0]) for row in await cursor.fetchall())
-    except Exception:
+    except sqlite3.OperationalError as exc:
+        if str(exc) != "no such table: memory_message_coverage":
+            raise
         return set()
     return covered
 
@@ -157,13 +167,14 @@ async def filter_uncovered_messages(
     ``chatroom:cm_x``）；没有时才用 ``id_key`` + ``namespace`` 兜底补前缀。
     主私聊 digest 的消息流混合私聊与群聊，两种命名空间并存，不能统一补前缀。
     """
+    residents.require_coverage(owner_id)
     if not messages:
         return list(messages), set()
     candidates = []
     for item in messages:
         raw = str(item.get("_source_id") or item.get(id_key) or "")
         if not raw:
-            return list(messages), set()
+            raise ValueError("来源消息缺少标识")
         normalized = _normalize_id(raw)
         if namespace and ":" not in normalized:
             normalized = f"{namespace}:{normalized}"

@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import resident_scenes as scenes
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -806,7 +807,7 @@ async def search_messages_fts(
     sources: list[tuple[str, str, str, str, str, str]] = []
     if actor == "aion":
         sources.append(("private", "messages", "", "m.role", "m.conv_id", "1=1"))
-    room_filter = "r.type='group'" if actor == "aion" else "r.type IN ('group','connor_1v1')"
+    room_filter = scenes.history_filter(actor)
     sources.append((
         "chatroom",
         "chatroom_messages",

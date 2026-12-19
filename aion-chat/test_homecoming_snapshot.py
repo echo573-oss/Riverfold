@@ -232,6 +232,20 @@ class HomecomingSnapshotTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("idle_autonomy_enabled", sections["runtime_state"]["settings"])
 
+    async def test_legacy_snapshot_refuses_mixed_ownership_and_room_history(self):
+        from residents import IdentityError
+
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("UPDATE chatroom_memories SET scope='foreign'")
+            with self.assertRaises(IdentityError):
+                await self.build(db)
+            await db.rollback()
+            for sender in ("foreign", "aion"):
+                await db.execute("UPDATE chatroom_messages SET sender=? WHERE room_id='room-second'", (sender,))
+                with self.assertRaises(IdentityError):
+                    await self.build(db)
+                await db.rollback()
+
     async def test_builder_never_writes_main_database(self):
         async with aiosqlite.connect(self.db_path) as db:
             before = db.total_changes

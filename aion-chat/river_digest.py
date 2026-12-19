@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import resident_scenes as scenes
 import asyncio
 from datetime import datetime
 import difflib
@@ -214,6 +215,7 @@ async def _fetch_messages_window(
             rows = await (await db.execute(sql, args)).fetchall()
             for r in rows:
                 d = dict(r)
+                scenes.require_member(scenes.GROUP, d["sender"])
                 d["role"] = "assistant" if d.get("sender") == "aion" else "user"
                 d["_source"] = "group"
                 d["_source_id"] = f"chatroom:{d['id']}"
@@ -229,25 +231,12 @@ async def _fetch_messages_window(
 
 
 async def _apply_coverage_filters(db, msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """复用主私聊覆盖标记过滤已回传或已显式写入的消息；缺少相关表时静默放行。"""
-    if not msgs:
-        return []
-    filtered = msgs
-    try:
-        from homecoming.summary_coverage import filter_uncovered
+    """与主整理共用覆盖判断；不可把读取错误当作未覆盖。"""
+    from homecoming.summary_coverage import filter_uncovered
+    from memory_coverage import OWNER_MAIN, filter_uncovered_messages
 
-        filtered, _ = await filter_uncovered(db, "main", filtered)
-    except Exception:
-        pass
-    try:
-        if await _table_exists(db, "memory_message_coverage"):
-            from memory_coverage import OWNER_MAIN, filter_uncovered_messages
-
-            filtered, _ = await filter_uncovered_messages(
-                db, OWNER_MAIN, filtered, namespace="private"
-            )
-    except Exception:
-        pass
+    filtered, _ = await filter_uncovered(db, OWNER_MAIN, msgs)
+    filtered, _ = await filter_uncovered_messages(db, OWNER_MAIN, filtered, namespace="private")
     return filtered
 
 

@@ -1,5 +1,6 @@
 """相册文件与记录：只新增原图，移出相册永远不删除本机文件。"""
 
+import residents
 import asyncio
 import hashlib
 import io
@@ -19,7 +20,7 @@ import config
 
 MAX_IMAGE_BYTES = 40 * 1024 * 1024
 IMAGE_EXTENSIONS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif"}
-ALBUM_IDS = ("family", "aion", "connor")
+ALBUM_IDS = ("family", *residents.LEGACY_IDS)
 _SVG_LEADING_RE = re.compile(r"^(?:\ufeff)?\s*(?:<\?xml\b[^>]*>\s*|<!--[\s\S]*?-->\s*|<!DOCTYPE\s+svg\b[^>]*>\s*)*<svg\b", re.IGNORECASE)
 
 
@@ -147,7 +148,12 @@ class AlbumStore:
         if source not in ("generated", "upload"):
             raise ValueError("未知照片来源")
         taken_on = self._date(taken_on)
-        album_id = album_id or ("family" if source == "upload" else "connor" if actor == "connor" else "aion")
+        if source == "generated":
+            if actor or not album_id:
+                residents.require_actor(actor)
+        elif actor not in ("", "user"):
+            raise residents.IdentityError()
+        album_id = album_id or ("family" if source == "upload" else actor)
         if album_id not in ALBUM_IDS:
             raise ValueError("未知相册分类")
         if not data or len(data) > MAX_IMAGE_BYTES:
@@ -268,8 +274,7 @@ class AlbumStore:
             return result.rowcount > 0
 
     def random_unseen_photos(self, actor: str, limit: int = 2) -> list[dict]:
-        if actor not in ("aion", "connor"):
-            raise ValueError("未知浏览角色")
+        residents.require_actor(actor)
         selected = []
         with self._connect() as db:
             rows = db.execute("""SELECT p.* FROM photos p
@@ -296,8 +301,7 @@ class AlbumStore:
         return [dict(row) for row in rows]
 
     def mark_viewed(self, actor: str, photo_ids: list[str]) -> None:
-        if actor not in ("aion", "connor"):
-            raise ValueError("未知浏览角色")
+        residents.require_actor(actor)
         with self._connect() as db:
             db.executemany("""INSERT OR IGNORE INTO photo_views(actor, photo_id, viewed_at)
                 SELECT ?, id, ? FROM photos WHERE id=? AND album_id='family' AND removed_at IS NULL""",
@@ -315,24 +319,27 @@ def get_album_store() -> AlbumStore:
 
 async def save_generated_image(data: bytes, *, prompt: str, model: str, actor: str = "",
                                kind: str = "draw", reference_bytes: bytes | None = None) -> str:
+    # 无作者的通用插画归家庭，不冒充居民。
+    if actor:
+        residents.require_actor(actor)
     photo = await asyncio.to_thread(get_album_store().save_photo, data, source="generated",
-                                    actor=actor or "aion", kind=kind, prompt=prompt, model=model,
-                                    reference_bytes=reference_bytes)
+                                   actor=actor, album_id=actor or "family", kind=kind, prompt=prompt, model=model,
+                                   reference_bytes=reference_bytes)
     # 保留现有调用者 /uploads/{filename} 的契约，实际目录独立挂载。
     return "album/" + photo["filename"]
 
 
-def save_generated_svg(data: bytes, *, actor: str = "aion", interactive: bool = False,
+def save_generated_svg(data: bytes, *, actor: str, interactive: bool = False,
                        title: str = "", original_name: str = "") -> dict | None:
     """将聊天生成的 SVG 同步收录进对应角色相册；同一角色同内容哈希自动去重。"""
-    norm_actor = "connor" if actor == "connor" else "aion"
+    residents.require_actor(actor)
     store = get_album_store()
-    if original_name and store.has_generated_original(actor=norm_actor, original_name=original_name):
+    if original_name and store.has_generated_original(actor=actor, original_name=original_name):
         return None
     return store.save_photo(
         data,
         source="generated",
-        actor=norm_actor,
+        actor=actor,
         kind="svg_interactive" if interactive else "svg",
         original_name=original_name,
         title=title,

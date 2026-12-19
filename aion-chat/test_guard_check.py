@@ -100,6 +100,36 @@ class GuardCheckTests(unittest.TestCase):
             bad_paths = {v.path for v in violations}
             self.assertEqual(bad_paths, {"aion-chat/bad_chat.py", "aion-chat/bad_dict.py"})
 
+    def test_resident_boundary_debt_is_not_a_quota(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, path = Path(tmp), "aion-chat/example.py"
+            check = self.guard.check_resident_boundaries
+            self._write(root, path, """
+def legacy(actor):
+    return 'aion' if actor else 'connor'
+""")
+            old, = check(root, [path])
+            self._write(root, path, """
+def legacy(actor):
+    return 'connor' if actor else 'aion'
+def bad(actor):
+    if actor == 'future':
+        return ['aion','connor']
+    a = 'SELECT * FROM chatroom_memories WHERE id=?'
+    b = 'UPDATE messages SET content=?'
+    mark_covered(db, 'second', ids)
+    mark_covered(db, 'second', ids)
+""")
+            issues = check(root, [path])
+            self.assertEqual({v.message for v in issues}, {
+                "identity_default", "identity_branch", "member_list", "memory_sql",
+                "private_write", "coverage_owner",
+            })
+            self.assertEqual(len({v.fingerprint for v in issues}), 7)
+            self.assertNotIn(old.fingerprint, {v.fingerprint for v in issues})
+            self._write(root, path, "scenes.require_member(kind, actor)\nawait insert_private_message(db, data)")
+            self.assertEqual(check(root, [path]), [])
+
     def test_private_broadcast_requires_transaction_event(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

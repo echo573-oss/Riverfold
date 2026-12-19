@@ -36,7 +36,8 @@ class ChatroomActiveMemorySearchTest(unittest.TestCase):
     def test_actor_binding_cannot_be_selected_by_model(self):
         self.assertEqual("aion", chatroom._memory_actor_for_speaker("aion"))
         self.assertEqual("connor", chatroom._memory_actor_for_speaker("connor"))
-        self.assertEqual("aion", chatroom._memory_actor_for_speaker("unexpected"))
+        with self.assertRaises(chatroom.residents.IdentityError):
+            chatroom._memory_actor_for_speaker("unexpected")
 
     def test_status_uses_configured_speaker_name(self):
         with patch.object(chatroom, "_name_for_identity", return_value="星野"):
@@ -53,6 +54,7 @@ class ChatroomActiveMemoryCommandTest(unittest.IsolatedAsyncioTestCase):
         save_status = AsyncMock(return_value={"id": "system-memory-search"})
         with (
             patch.object(chatroom, "is_capability_enabled", return_value=True),
+            patch.object(chatroom, "_get_room_type", AsyncMock(return_value="group")),
             patch.object(chatroom, "_chatroom_sys_msg", save_status),
             patch.object(chatroom, "_name_for_identity", return_value="星野"),
         ):
@@ -77,6 +79,7 @@ class ChatroomActiveMemoryCommandTest(unittest.IsolatedAsyncioTestCase):
         save_status = AsyncMock(return_value={"id": "system-memory-search"})
         with (
             patch.object(chatroom, "is_capability_enabled", return_value=True),
+            patch.object(chatroom, "_get_room_type", AsyncMock(return_value="group")),
             patch.object(chatroom, "_chatroom_sys_msg", save_status),
             patch.object(chatroom, "_name_for_identity", return_value="星野"),
         ):
@@ -97,6 +100,8 @@ class ChatroomActiveMemoryCommandTest(unittest.IsolatedAsyncioTestCase):
                 await db.execute(
                     "CREATE TABLE chatroom_messages (id TEXT, room_id TEXT, sender TEXT, content TEXT, created_at REAL, attachments TEXT)"
                 )
+                await db.execute("CREATE TABLE chatroom_rooms (id TEXT, type TEXT)")
+                await db.execute("INSERT INTO chatroom_rooms VALUES ('room-1','group')")
                 await db.commit()
 
             with (
