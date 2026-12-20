@@ -13,7 +13,9 @@
     "test_db_connection.py",
     "test_guard_check.py",
     "test_residents.py",
-    "test_resident_context.py"
+    "test_resident_context.py",
+    "test_scene_migration.py",
+    "test_scene_membership.py"
   ],
   "mainPytest": [
     "test_asset_manifest.py",
