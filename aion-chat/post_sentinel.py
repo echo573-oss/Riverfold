@@ -32,7 +32,7 @@ _worker: asyncio.Task | None = None
 _enqueue_tasks: set[asyncio.Task] = set()
 _processing = asyncio.Lock()
 _wake: asyncio.Event | None = None
-_RATE_LIMIT_MIN_WAIT = 5 * 60
+_RATE_LIMIT_MIN_WAIT = 60 * 60
 _RATE_LIMIT_MAX_WAIT = 60 * 60
 _RATE_LIMIT_CODES = {'429', 'usage_limit_exceeded', 'usagelimitexceeded', 'rate_limit_exceeded',
                      'ratelimitexceeded', 'quota_exceeded', 'resource_exhausted', 'insufficient_quota'}

@@ -606,12 +606,15 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
                 rows = await (await db.execute('SELECT status,attempts,error FROM post_sentinel_jobs ORDER BY message_id')).fetchall()
             self.assertEqual(rows, [('failed', 3, '历史失败'), ('pending', 2, ''), *([('pending', 0, '')] * 9)])
 
-            now += 300
+            now += 3599  # 未满 1 小时前不能重试。
+            self.assertFalse(await self.service.run_pending_once())
+            model.assert_awaited_once()
+            now += 1
             self.assertTrue(await self.service.run_pending_once())
-            now += 300  # 再次限流后要等 10 分钟，此时还不能试。
+            now += 3599  # 再次限流后仍需等满 1 小时，此时还不能试。
             self.assertFalse(await self.service.run_pending_once())
             self.assertEqual(model.await_count, 2)
-            now += 300
+            now += 1
             for _ in range(10):
                 self.assertTrue(await self.service.run_pending_once())
             self.assertFalse(await self.service.run_pending_once())
