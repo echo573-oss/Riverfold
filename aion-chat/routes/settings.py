@@ -2,6 +2,8 @@
 设置、世界书、模型列表、TTS 路由
 """
 
+import residents
+import resident_scenes as scenes
 import asyncio
 import json
 import re
@@ -780,19 +782,16 @@ def _ondemand_tts_cache_exists(msg_id: str) -> bool:
 
 
 def _normalize_ondemand_tts_sender(sender: Optional[str]) -> str:
-    role = (sender or "").strip().lower()
-    if role in ("assistant", "ai", "aion"):
-        return "aion"
-    if role == "connor":
-        return "connor"
-    return "aion"
+    try:
+        return residents.voice_actor(sender)
+    except residents.IdentityError as exc:
+        raise HTTPException(400, "不支持的发言者") from exc
 
 
 def _resolve_ondemand_tts_voice(sender: Optional[str], voice: Optional[str]) -> str:
-    """Resolve voice for click-to-synthesize; ignores chatroom tts_enabled."""
+    role = _normalize_ondemand_tts_sender(sender)
     if voice and str(voice).strip():
         return str(voice).strip()
-    role = _normalize_ondemand_tts_sender(sender)
     try:
         from chatroom import load_chatroom_config
         cfg = load_chatroom_config()
@@ -821,14 +820,18 @@ async def _lookup_message_for_ondemand_tts(msg_id: str):
         cur = await db.execute("SELECT content, role FROM messages WHERE id=?", (msg_id,))
         row = await cur.fetchone()
         if row:
-            return (row["content"] or ""), _normalize_ondemand_tts_sender(row["role"])
+            if row["role"] != "assistant":
+                raise HTTPException(400, "该消息不是居民回复")
+            return (row["content"] or ""), residents.private_author(row["role"])
         cur = await db.execute(
-            "SELECT content, sender FROM chatroom_messages WHERE id=?",
+            "SELECT content, sender, room_id FROM chatroom_messages WHERE id=?",
             (msg_id,),
         )
         row = await cur.fetchone()
         if row:
-            return (row["content"] or ""), _normalize_ondemand_tts_sender(row["sender"])
+            actor = residents.require_actor(row["sender"])
+            await scenes.check_room(db, row["room_id"], actor)
+            return (row["content"] or ""), actor
     return None, None
 
 
@@ -845,22 +848,20 @@ async def tts_ensure(body: TTSEnsureRequest):
             status_code=400,
             media_type="application/json",
         )
+    # 两个客户端都会同时附带正文和发言者，不能拿它们替代消息归属校验。
+    db_text, sender = await _lookup_message_for_ondemand_tts(msg_id)
+    if db_text is None:
+        return Response(
+            content=json.dumps({"ok": False, "error": "找不到该消息"}),
+            status_code=404,
+            media_type="application/json",
+        )
+    if body.sender is not None and _normalize_ondemand_tts_sender(body.sender) != sender:
+        raise HTTPException(400, "发言者不匹配")
     if _ondemand_tts_cache_exists(msg_id):
         return {"ok": True, "cached": True}
 
-    text = (body.text or "").strip()
-    sender = body.sender
-    if not text:
-        db_text, db_sender = await _lookup_message_for_ondemand_tts(msg_id)
-        if db_text is None:
-            return Response(
-                content=json.dumps({"ok": False, "error": "找不到该消息"}),
-                status_code=404,
-                media_type="application/json",
-            )
-        text = (db_text or "").strip()
-        if not sender:
-            sender = db_sender
+    text = re.sub(r"<meta>.*?</meta>", "", db_text, flags=re.S).strip()
     if not text:
         return Response(
             content=json.dumps({"ok": False, "error": "消息文本为空"}),

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import residents
+import resident_scenes as scenes
 import base64
 import json
 from typing import Any
@@ -126,7 +128,7 @@ async def _timeline_messages(
             SELECT m.id, m.conv_id AS container_id, m.role AS sender,
                    m.content, m.attachments, m.created_at
             FROM messages m
-            WHERE m.created_at >= ?
+            WHERE m.role IN ('user','assistant','system') AND m.created_at >= ?
             ORDER BY m.created_at DESC
             LIMIT ?
         """
@@ -174,6 +176,8 @@ async def _memory_rows(db, table: str) -> list[dict]:
         db,
         f"SELECT {','.join(selected)} FROM {table}{where} ORDER BY created_at ASC",
     )
+    if table == "chatroom_memories" and any(row.get("scope") != residents.COMPANION for row in rows):
+        raise residents.IdentityError()
     return [_portable_row(row) for row in rows]
 
 
@@ -312,6 +316,16 @@ async def build_snapshot_sections(
         else defaults["supervision_snapshot"]
     )
 
+    # v2 不能安全表达混合成员及其引用；拒绝整个快照，不能默默导出半包。
+    for row in await _rows(db, "SELECT DISTINCT role FROM messages"):
+        # 监控、位置唤醒和旧相机事件不是聊天，既不认作居民也不携带到离线端。
+        if row["role"] not in ("cam_trigger", "cam_user", "cam_log"):
+            residents.private_author(row["role"])
+    for room in await _rows(db, "SELECT DISTINCT r.type, m.sender FROM chatroom_messages m "
+                                "JOIN chatroom_rooms r ON r.id=m.room_id WHERE r.type IN (?,?)",
+                            (scenes.GROUP, scenes.DIRECT)):
+        if room["sender"] != "system":
+            scenes.require_member(room["type"], room["sender"])
     cutoff = float(now) - TEXT_WINDOW_SECONDS
     conversations, rooms = await _metadata(db)
     timelines = {
@@ -332,6 +346,8 @@ async def build_snapshot_sections(
         db,
         "SELECT * FROM schedules WHERE status='active' ORDER BY trigger_at ASC",
     )
+    for schedule in schedules:
+        residents.schedule_actor(schedule.get("origin", residents.PRIMARY))
     portable_settings = {
         key: value
         for key, value in settings.items()

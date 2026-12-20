@@ -11,7 +11,9 @@
     "test_autonomy_monitor_opt_out.py",
     "test_offline_install_verifier.py",
     "test_db_connection.py",
-    "test_guard_check.py"
+    "test_guard_check.py",
+    "test_residents.py",
+    "test_resident_context.py"
   ],
   "mainPytest": [
     "test_asset_manifest.py",

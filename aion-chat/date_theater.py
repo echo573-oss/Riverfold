@@ -1,3 +1,4 @@
+import resident_scenes as scenes
 import json
 import re
 import time
@@ -730,6 +731,7 @@ async def insert_sync_message(db, target: dict, content: str, *, attachment: dic
     attachments_json = json.dumps(attachments, ensure_ascii=False)
     if target_type == "chatroom":
         room_id = target.get("id")
+        await scenes.check_room(db, room_id, "user")
         await db.execute(
             "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
             (msg_id, room_id, "user", content, now, attachments_json),

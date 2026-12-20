@@ -14,6 +14,9 @@ async def private_event(db, kind, message):
 
 async def insert_private_message(db, message, *, touch=True):
     """不提交、不广播。调用方可在同一事务登记去重、记忆等关联数据。"""
+    # 写入层只认旧表角色，不把居民 ID 当作 role 或自行推断发言者。
+    if message["role"] not in ("user", "assistant", "system"):
+        raise ValueError("无效的私聊消息角色")
     data = dict(message)
     attachments = list(data.get("attachments") or [])
     data["attachments"] = attachments

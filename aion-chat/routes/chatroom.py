@@ -1,3 +1,8 @@
+from collections import Counter
+
+import residents
+import resident_scenes as scenes
+from memory_store import ROOM_TABLE, ROOM_SCOPE, legacy_source_selection, source_rows
 from toy_profiles import allow_legacy as allow_legacy_toy, state as toy_selection_state
 """
 聊天室 API 路由：房间 CRUD、发消息(SSE)、AI 互聊、记忆接口
@@ -80,7 +85,7 @@ from memory import (
     _memory_time_payload, instant_digest,
 )
 from memory_write_policy import long_term_promotion_review, resolve_memory_kind
-from memory_coverage import OWNER_MAIN, OWNER_SECOND, mark_covered
+from memory_coverage import mark_covered
 from schedule import (
     process_schedule_commands, ALARM_CMD, REMINDER_CMD, MONITOR_CMD,
     SCHEDULE_DEL_CMD, SCHEDULE_LIST_CMD, _parse_dt, _is_schedule_time_stale,
@@ -182,7 +187,7 @@ def _chatroom_memory_search_parse(
 
 
 def _memory_actor_for_speaker(speaker: str) -> str:
-    return "connor" if str(speaker).strip().lower() == "connor" else "aion"
+    return residents.require_actor(speaker)
 
 
 def _chatroom_memory_status_text(speaker: str) -> str:
@@ -405,6 +410,8 @@ async def _save_chatroom_reply_failure(
 
 async def _save_chatroom_generation_failure(room_id: str, queue: asyncio.Queue, error=None) -> dict:
     """Persist an unexpected request-level failure and its diagnostic."""
+    if isinstance(error, residents.IdentityError):
+        return {}
     detail = str(error or "").strip() or (type(error).__name__ if error else "")
     content = f"本次回复失败：{detail}" if detail else "本次回复失败，请重试。"
     message = await _save_msg(
@@ -418,7 +425,7 @@ async def _save_chatroom_generation_failure(room_id: str, queue: asyncio.Queue, 
     return message
 
 
-def _chatroom_reply_guard(sender):
+def _chatroom_reply_guard(sender, expected=scenes.GROUP):
     """Bound prompt preparation too, and let the other participant continue."""
     def decorate(function):
         @wraps(function)
@@ -426,12 +433,18 @@ def _chatroom_reply_guard(sender):
             queue = kwargs.get("_q")
             if queue is None:
                 queue = next(arg for arg in args if isinstance(arg, asyncio.Queue))
+            room_type = await _get_room_type(room_id)
+            if room_type != expected:
+                raise residents.IdentityError()
+            scenes.require_member(room_type, sender)
             scope = current_generation()
             previous_ids = set(scope.partials) if scope else set()
             try:
                 with room_log_context(room_id):
                     async with asyncio.timeout(960):
                         return await function(room_id, *args, **kwargs)
+            except residents.IdentityError:
+                raise
             except Exception as exc:
                 reason = "timeout" if isinstance(exc, (TimeoutError, httpx.TimeoutException)) else (str(exc) or type(exc).__name__)
                 partial = next((p for key, p in reversed(list(scope.partials.items()))
@@ -585,6 +598,8 @@ async def _chatroom_sys_msg(room_id: str, text: str, _q: asyncio.Queue | None = 
         order_atts.append({"type": "system_notice_order", "after_msg_id": after_msg_id})
     att_json = json.dumps(order_atts, ensure_ascii=False) if order_atts else "[]"
     async with get_db() as db:
+        await db.execute("BEGIN IMMEDIATE")
+        await scenes.check_room(db, room_id, "system")
         await db.execute(
             "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
             (msg_id, room_id, "system", text, now, att_json),
@@ -849,6 +864,7 @@ async def _send_connor_private_whisper(content: str):
 
 
 async def _send_private_whisper(who_identity: str, content: str):
+    residents.require_actor(who_identity)
     if who_identity == "connor":
         return await _send_connor_private_whisper(content)
     else:
@@ -860,7 +876,8 @@ async def _register_explicit_memory_coverage(
     source_ids,
     memory_id: str = "",
 ) -> None:
-    """登记显式记忆覆盖了哪些消息。失败不影响写入本身。"""
+    """仅接受目录适配后的覆盖键。"""
+    residents.require_coverage(owner_id)
     try:
         async with get_db() as db:
             await mark_covered(db, owner_id, source_ids, memory_id=memory_id, origin="explicit")
@@ -873,7 +890,7 @@ async def _explicit_memory_source_ids(room_id: str, reply_msg_id: str) -> list[s
     """取显式录入这轮对话的来源消息 id。
 
     显式记忆是对「这一轮」的记录，只挂 AI 回复自己那条不够——digest 生成的
-    记忆引用���的多是用户消息，两边 id 对不上就判不出重复。这里取
+    记忆引用的多是用户消息，两边 id 对不上就判不出重复。这里取
     「触发这轮的用户消息 + AI 回复」，与 digest 的来源集合能够对上。
     """
     source_ids = [f"chatroom:{reply_msg_id}"]
@@ -902,13 +919,34 @@ async def _process_chatroom_commands(
     _q: asyncio.Queue,
     *,
     user_text: str = "",
+    trigger_id: str | None = None,
+    rejected_actions: list[str] | None = None,
 ) -> tuple[str, dict]:
     """处理 AI 回复中的工具指令，执行副作用，返回 (清理后的文本, 触发的后续动作信息)。
     who: 内部身份 aion 或 connor"""
     from ws import manager as ws_manager
     triggered = {}  # 收集需要后续处理的动作
-    who_identity = "connor" if who.lower() == "connor" else "aion"
+    who_identity = residents.require_actor(who)
+    room_type = await _get_room_type(room_id)
+    scenes.require_member(room_type, who_identity)
     who_label = _name_for_identity(who_identity)
+    # 执行前核对收款人。严格调用方收到错误；聊天入口只剔除被拒的指令，另发提示。
+    original_transfers = Counter()
+    if TRANSFER_CMD_PATTERN.search(full_text):
+        names = get_chatroom_names()
+
+        def validate_transfer(match):
+            try:
+                scenes.transfer_recipient(match.group(1) or "", names, room_type, sender=who_identity)
+            except scenes.TransferError:
+                if rejected_actions is None:
+                    raise
+                rejected_actions.append("未能确认收款人，这笔转账没有执行。")
+                return ""
+            original_transfers[match.groups("")] += 1
+            return match.group(0)
+
+        full_text = TRANSFER_CMD_PATTERN.sub(validate_transfer, full_text)
 
     memory_clean_text, memory_requests = _chatroom_memory_search_parse(full_text)
     if memory_requests:
@@ -1087,8 +1125,7 @@ async def _process_chatroom_commands(
                 await _chatroom_sys_msg(room_id, f"👀 【{who_label}】设定了监督：{dt.replace('T', ' ')}，内容：{content.strip()}", _q, after_msg_id=msg_id)
         except Exception:
             pass
-    _origin = "connor" if who.lower() == "connor" else "aion"
-    full_text = await process_schedule_commands(full_text, None, origin=_origin, origin_room_id=room_id)
+    full_text = await process_schedule_commands(full_text, None, origin=who_identity, origin_room_id=room_id)
 
     # ── 智能家居 ──
     from routes.chat import _process_home_commands
@@ -1163,10 +1200,9 @@ async def _process_chatroom_commands(
 
     # ── ROOM_NOTE (房间笔记静默随手写，不在聊天里剧透) ──
     from rooms import process_chat_room_note_commands
-    _rn_actor = "connor" if str(who).lower() == "connor" else "aion"
     full_text, _ = await process_chat_room_note_commands(
         full_text,
-        actor=_rn_actor,
+        actor=who_identity,
         source_type="chatroom",
         source_ref=f"chatroom:{room_id}:{msg_id}",
     )
@@ -1174,7 +1210,7 @@ async def _process_chatroom_commands(
         from future_letters.aionshome_adapter import process_formal_chat_letter_requests
         full_text, _ = await process_formal_chat_letter_requests(
             full_text,
-            actor=_rn_actor,
+            actor=who_identity,
             source_window_id=str(room_id or ""),
             notify_channel="chatroom",
             auto_run=True,
@@ -1193,7 +1229,7 @@ async def _process_chatroom_commands(
                     mt_now = time.time()
                     mt_id = f"mt_{int(mt_now*1000)}"
                     # who 是显示名，需要转为内部标识
-                    author = "connor" if who.lower() == "connor" else "aion"
+                    author = who_identity
                     expect = 1 if mt_reply == "true" else 0
                     async with get_db() as mt_db:
                         await mt_db.execute(
@@ -1228,7 +1264,22 @@ async def _process_chatroom_commands(
                     )
                     if not mem_content:
                         continue
-                    source_ids = await _explicit_memory_source_ids(room_id, msg_id)
+                    # 回复尚未落库，不能依赖回复时间反查或把并发新消息算进本轮。
+                    coverage_owner = residents.coverage_key(who_identity)
+                    if trigger_id:
+                        async with get_db() as db:
+                            row = await (await db.execute(
+                                "SELECT 1 FROM chatroom_messages WHERE room_id=? AND id=? AND sender='user'",
+                                (room_id, trigger_id),
+                            )).fetchone()
+                        if not row:
+                            if rejected_actions is None:
+                                raise residents.IdentityError()
+                            rejected_actions.append("原消息已失效，这条记忆没有保存。")
+                            continue
+                        source_ids = [f"chatroom:{trigger_id}", f"chatroom:{msg_id}"]
+                    else:
+                        source_ids = await _explicit_memory_source_ids(room_id, msg_id)
                     source_json = json.dumps(source_ids, ensure_ascii=False)
                     if who_identity == "aion":
                         mem_data = await _save_main_memory_from_chatroom(
@@ -1239,7 +1290,6 @@ async def _process_chatroom_commands(
                         mem_id = mem_data["id"]
                         target_label = f"{who_label}记忆库"
                         # Aion 的显式记忆落在主库，归属主私聊 digest。
-                        coverage_owner = OWNER_MAIN
                     else:
                         # Connor 的显式记忆始终进入聊天室/Connor 记忆库；群聊中也按 Connor 作用域保存。
                         mem_id = await save_chatroom_memory(
@@ -1249,7 +1299,6 @@ async def _process_chatroom_commands(
                             source_msg_id=source_json,
                         )
                         target_label = f"{who_label}记忆库"
-                        coverage_owner = OWNER_SECOND
                     # 登记这轮消息已被覆盖，digest 再次取数时跳过，避免同一段对话被记两遍。
                     await _register_explicit_memory_coverage(
                         coverage_owner, source_ids, mem_id,
@@ -1271,6 +1320,8 @@ async def _process_chatroom_commands(
                     await _q.put(mr_data)
                     await ws_manager.broadcast({"type": "memory_record", "data": mr_data})
                     print(f"[CHATROOM_MEMORY] {who_label} -> {target_label}: {mem_content[:80]}")
+                except residents.IdentityError:
+                    raise
                 except Exception as e:
                     print(f"[CHATROOM_MEMORY] 录入失败: {e}")
 
@@ -1324,11 +1375,18 @@ async def _process_chatroom_commands(
 
     # ── 钱包转账（AI 侧） ──
     transfer_matches = TRANSFER_CMD_PATTERN.findall(full_text)
-    for t_recipient, t_amount_str in transfer_matches:
+    if transfer_matches and Counter(transfer_matches) - original_transfers:
+        # 不执行清洗其他指令后才拼出的转账，也不能把它渲染成已到账的卡片。
+        if rejected_actions is None:
+            raise residents.IdentityError()
+        rejected_actions.append("转账内容不完整，本次转账没有执行。")
+        full_text = TRANSFER_CMD_PATTERN.sub("", full_text)
+        transfer_matches = []
+    for _, t_amount_str in transfer_matches:
         try:
             t_val = float(t_amount_str)
             if t_val > 0:
-                if who.lower() == "connor":
+                if who_identity == residents.COMPANION:
                     async with get_db() as t_db:
                         t_now = time.time()
                         t_id = f"cwt_{int(t_now*1000)}"
@@ -1339,7 +1397,7 @@ async def _process_chatroom_commands(
                         await t_db.commit()
                     await ws_manager.broadcast({"type": "connor_wallet_update"})
                     print(f"[CONNOR_WALLET] {who_label} 转账: -{t_val}元")
-                elif who.lower() == "aion":
+                elif who_identity == residents.PRIMARY:
                     async with get_db() as t_db:
                         t_now = time.time()
                         t_id = f"wt_{int(t_now*1000)}"
@@ -1390,6 +1448,34 @@ async def _process_chatroom_commands(
     except Exception as exc:
         print(f"[music_presence] 聊天室听歌记录失败: {type(exc).__name__}: {exc}")
     return visible, triggered
+
+
+async def _process_model_reply(full_text, room_id, sender, msg_id, queue, query_text, msgs, turn_tools):
+    """三个聊天回复入口共用。只隔离附属动作失败，不绕开发言和投递校验。"""
+    rejected = []
+    try:
+        with collect_turn_tools(turn_tools):
+            text, triggered = await _process_chatroom_commands(
+                full_text, room_id, sender, msg_id, queue, user_text=query_text,
+                trigger_id=next((m["id"] for m in reversed(msgs) if m.get("sender") == "user" and m.get("id")), None),
+                rejected_actions=rejected,
+            )
+    except residents.IdentityError:
+        raise
+    except Exception as exc:
+        print(f"[CHATROOM] 附属动作处理失败: {type(exc).__name__}")
+        text = _visible_chatroom_text(TRANSFER_CMD_PATTERN.sub("", full_text))
+        triggered = {}
+    for notice in dict.fromkeys(rejected):
+        try:
+            await _chatroom_sys_msg(room_id, notice, queue, after_msg_id=msg_id if text else None)
+        except residents.IdentityError:
+            raise
+        except Exception as exc:
+            print(f"[CHATROOM] 动作提示发送失败: {type(exc).__name__}")
+    if rejected:
+        triggered["action_rejected"] = True
+    return text, triggered
 
 
 async def _start_chatroom_lounge_visit(
@@ -1787,7 +1873,8 @@ async def _build_chatroom_followup_messages(
     actor = _memory_actor_for_speaker(sender)
     user_name, ai_name, connor_name = get_chatroom_names()
     room, msgs = await _load_room_and_messages(room_id, limit=recent_limit)
-    is_group = ((room or {}).get("type") == "group")
+    scenes.require_member((room or {}).get("type"), actor)
+    is_group = room["type"] == scenes.GROUP
 
     if actor == "connor":
         from chatroom import _read_connor_persona
@@ -2482,6 +2569,7 @@ async def _chatroom_memory_search(
     tool_log: dict | None = None,
 ):
     """Search only the speaking actor's store and append one formal reply."""
+    scenes.require_member(await _get_room_type(room_id), residents.require_actor(sender))
     from config import load_worldbook
 
     requests = payload.get("requests") or []
@@ -3576,8 +3664,8 @@ async def _ensure_chatroom_memory_source_column():
         except Exception:
             pass
         await db.execute(
-            "UPDATE chatroom_memories SET memory_kind='daily' "
-            "WHERE (memory_kind IS NULL OR memory_kind='' OR memory_kind='long_term') "
+            f"UPDATE {ROOM_TABLE} SET memory_kind='daily' "
+            f"WHERE {ROOM_SCOPE} AND (memory_kind IS NULL OR memory_kind='' OR memory_kind='long_term') "
             "AND source_start_ts IS NOT NULL AND source_end_ts IS NOT NULL "
             "AND (source_msg_id IS NULL OR TRIM(source_msg_id)='') "
             "AND COALESCE(review_state,'')=''"
@@ -3656,34 +3744,6 @@ def _chatroom_source_score(mem, row, keywords: list[str], needles: list[str]) ->
     if mem_text and text and (mem_text in text or text in mem_text):
         score += 3.0
     return score
-
-
-async def _fetch_chatroom_source_rows_by_ids(source_ids: list[str]) -> list[dict]:
-    rows = []
-    user_name, ai_name, connor_name = get_chatroom_names()
-    name_map = {"user": user_name, "aion": ai_name, "connor": connor_name}
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        for source_id in source_ids:
-            if ":" not in source_id:
-                continue
-            prefix, raw_id = source_id.split(":", 1)
-            if prefix != "chatroom":
-                continue
-            cur = await db.execute(
-                "SELECT id, sender, content, created_at FROM chatroom_messages WHERE id=? AND sender != 'system'",
-                (raw_id,),
-            )
-            row = await cur.fetchone()
-            if row:
-                rows.append({
-                    "id": f"chatroom:{row['id']}",
-                    "role": "assistant" if row["sender"] in ("aion", "connor") else "user",
-                    "name": name_map.get(row["sender"], row["sender"]),
-                    "content": row["content"],
-                    "created_at": row["created_at"],
-                })
-    return rows
 
 
 class ConfigUpdate(BaseModel):
@@ -4021,6 +4081,7 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
 
 @router.post("/rooms")
 async def create_room(body: RoomCreate):
+    scenes.members(body.type)
     now = time.time()
     room_id = f"cr_{int(now * 1000)}"
     cfg = load_chatroom_config()
@@ -4352,11 +4413,7 @@ async def update_message_feedback(msg_id: str, body: MessageFeedbackUpdate):
         row = await cur.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="message not found")
-        can_rate = (
-            row["room_type"] == "group" and row["sender"] in ("aion", "connor")
-        ) or (
-            row["room_type"] == "connor_1v1" and row["sender"] == "connor"
-        )
+        can_rate = row["sender"] in scenes.members(row["room_type"])[1:]
         if not can_rate:
             raise HTTPException(status_code=400, detail="only AI messages can be rated here")
         created_at = row["ai_feedback_created_at"] or now
@@ -4392,6 +4449,10 @@ async def _save_msg(
     retry_inputs: bytes | None = None,
 ) -> dict:
     """保存消息到数据库"""
+    async with get_db() as db:
+        room_type = await scenes.check_room(db, room_id, sender)
+        if sender == "user":
+            await scenes.check_history(db, room_id, room_type, recent_only=True)
     now = time.time()
     if not msg_id:
         msg_id = f"cm_{int(now * 1000)}_{sender[:1]}"
@@ -4420,7 +4481,8 @@ async def _save_msg(
     duplicate_msg = None
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
-        if sender in ("aion", "connor"):
+        await scenes.check_room(db, room_id, sender)
+        if sender in residents.LEGACY_IDS:
             from autonomy_state import check_wake_delivery
             await check_wake_delivery(db, lock_for_write=True)
         if dedupe_key:
@@ -4460,7 +4522,7 @@ async def _save_msg(
         await db.commit()
     if duplicate_msg:
         return duplicate_msg
-    if sender in ("aion", "connor") and (extracted_svg_atts or extracted_web_cards):
+    if sender in residents.LEGACY_IDS and (extracted_svg_atts or extracted_web_cards):
         from chat_svg_attachments import archive_chat_svgs_to_album
         await asyncio.to_thread(archive_chat_svgs_to_album, extracted_svg_atts, extracted_web_cards, actor=sender)
     scope = current_generation()
@@ -4497,7 +4559,7 @@ async def _save_msg(
     return msg
 
 
-async def _load_room_and_messages(room_id: str, limit: int = 50) -> tuple[dict, list[dict]]:
+async def _load_room_and_messages(room_id: str, limit: int = scenes.CONTEXT_LIMIT) -> tuple[dict, list[dict]]:
     """加载房间信息和最近消息"""
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
@@ -4506,12 +4568,15 @@ async def _load_room_and_messages(room_id: str, limit: int = 50) -> tuple[dict, 
         if not room:
             return None, []
         room = dict(room)
+        scenes.members(room["type"])
 
         cur = await db.execute(
             "SELECT * FROM chatroom_messages WHERE room_id=? ORDER BY created_at DESC LIMIT ?",
             (room_id, limit),
         )
         rows = await cur.fetchall()
+        for row in rows:
+            scenes.require_writer(room["type"], row["sender"])
         msgs = [_chatroom_message_dict(r) for r in reversed(rows)]
     return room, msgs
 
@@ -4580,6 +4645,10 @@ async def _dispatch_group_reply(
     voice_runtime_text: str = "",
 ):
     """群聊分支分发：猜拳定向 > 显式 @ 点名 > 手动模式跳过 > 默认双人回复。"""
+    if room.get("type") != scenes.GROUP:
+        raise residents.IdentityError()
+    if rps_actor is not None:
+        scenes.require_member(room["type"], residents.require_actor(rps_actor))
     if rps_actor == "aion":
         await _reply_aion(
             room_id, msgs, context_limit, query_text, model_key, _q,
@@ -4640,6 +4709,14 @@ async def _dispatch_group_reply(
 @cancellable("chatroom", _save_cancelled_reply)
 async def send_message(room_id: str, body: MsgSend):
     """用户发消息，触发 AI 回复"""
+    if body.sender != "user":
+        raise residents.IdentityError()
+    transfers = [] if body.rps_event_id else TRANSFER_CMD_PATTERN.findall(body.content)
+    if transfers:
+        room_type = await _get_room_type(room_id)
+        names = get_chatroom_names()
+        recipients = [scenes.transfer_recipient(name, names, room_type)
+                      for name, _ in transfers]
     await validate_send('chatroom', room_id, body.rps_round_id)
 
     # 保存用户消息（语音消息保存完整附件元数据，文档附件做统一归一化）
@@ -4675,17 +4752,12 @@ async def send_message(room_id: str, body: MsgSend):
     if not body.rps_event_id:
         user_msg, rps_actor = await attach_to_message('chatroom', room_id, user_msg, body.rps_round_id)
 
-    # 检测用户消息中的 [转账给XXX：N元] 或 [转账：N元] → 根据收款人路由到对应钱包
-    if body.content:
-        user_transfer_matches = TRANSFER_CMD_PATTERN.findall(body.content)
-        _, ai_name, connor_name = get_chatroom_names()
-        for t_recipient, t_amount_str in user_transfer_matches:
+    if transfers:
+        _, ai_name, connor_name = names
+        for recipient, (_, t_amount_str) in zip(recipients, transfers):
             try:
                 t_val = float(t_amount_str)
-                # 判断收款人：匹配 Aion 名字则进 Aion 钱包，否则默认 Connor 钱包
-                recipient_stripped = (t_recipient or "").strip()
-                is_aion = recipient_stripped and recipient_stripped == ai_name
-                if is_aion:
+                if recipient == residents.PRIMARY:
                     # Aion 钱包
                     async with get_db() as t_db:
                         t_now = time.time()
@@ -4698,7 +4770,7 @@ async def send_message(room_id: str, body: MsgSend):
                     await manager.broadcast({"type": "wallet_update"})
                     print(f"[WALLET] 用户转账给{ai_name}: {t_val}元")
                 else:
-                    # Connor 钱包（默认）
+                    # Connor 钱包
                     async with get_db() as t_db:
                         t_now = time.time()
                         t_id = f"cwt_{int(t_now*1000)}"
@@ -4718,6 +4790,7 @@ async def send_message(room_id: str, body: MsgSend):
         return {"error": "房间不存在"}
 
     room_type = room["type"]
+    scenes.members(room_type)
     await record_chatroom_active(room_id, room_type)
     model_key = _resolve_aion_model(body.model, room=room)
     connor_model_key = _resolve_connor_model(body.connor_model, room=room)
@@ -4791,9 +4864,10 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
     if room["type"] != "group":
         return {"error": "仅群聊支持指定回复"}
 
-    speaker = (body.speaker or "").strip().lower()
-    if speaker not in ("aion", "connor"):
+    speaker = body.speaker.strip().lower()
+    if speaker not in scenes.members(room["type"])[1:]:
         return {"error": "speaker must be 'aion' or 'connor'"}
+    residents.require_actor(speaker)
 
     cam.reset_patrol_timer()
 
@@ -4930,7 +5004,7 @@ async def ambient_voice_evaluate(room_id: str, body: AmbientVoiceEvaluate):
             )
             return {"ok": True, "triggered": False, "decision": decision, "debug": debug_payload}
 
-    speaker = random.choice(["aion", "connor"])
+    speaker = random.choice(scenes.members(room["type"])[1:])
     debug_payload = await _emit_ambient_voice_debug(
         room_id=room_id,
         transcript=transcript,
@@ -4982,6 +5056,8 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
             await db.rollback()
             return {"error": "only user messages can be edited"}
         room_id = orig["room_id"]
+        room_type = await scenes.check_room(db, room_id, orig["sender"])
+        await scenes.check_history(db, room_id, room_type)
         msg_created_at = orig["created_at"]
         resent_at = time.time()
         cur2 = await db.execute(
@@ -5024,6 +5100,7 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
         return {"error": "房间不存在"}
 
     room_type = room["type"]
+    scenes.members(room_type)
     await record_chatroom_active(room_id, room_type)
     model_key = _resolve_aion_model(body.model, room=room)
     connor_model_key = _resolve_connor_model(body.connor_model, room=room)
@@ -5088,6 +5165,8 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
             await db.rollback()
             return {"error": "only AI messages can be regenerated"}
         room_id = target["room_id"]
+        room_type = await scenes.check_room(db, room_id, target["sender"])
+        await scenes.check_history(db, room_id, room_type)
         msg_created_at = target["created_at"]
         cur2 = await db.execute(
             "SELECT id FROM chatroom_messages WHERE room_id=? AND created_at>=?",
@@ -5162,7 +5241,7 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
     return StreamingResponse(generate(), media_type="text/event-stream")
 
 
-@_chatroom_reply_guard("connor")
+@_chatroom_reply_guard(residents.COMPANION, scenes.DIRECT)
 async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, connor_model_key="Codex",
                                  tts_enabled=False, tts_connor_voice="", whisper_mode=False,
                                  voice_call: bool = False, voice_runtime_text: str = ""):
@@ -5281,22 +5360,9 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
     raw_model_output = full_text
 
     # 工具指令处理（从文本中剥离并执行，与群聊保持一致）
-    try:
-        with collect_turn_tools(turn_tools):
-            clean_text, triggered = await _process_chatroom_commands(
-                full_text,
-                room_id,
-                "connor",
-                connor_msg_id,
-                _q,
-                user_text=query_text,
-            )
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        print(f"[CHATROOM] _process_chatroom_commands 异常: {e}")
-        clean_text = _visible_chatroom_text(full_text)
-        triggered = {}
+    clean_text, triggered = await _process_model_reply(
+        full_text, room_id, "connor", connor_msg_id, _q, query_text, msgs, turn_tools,
+    )
 
     with collect_turn_tools(turn_tools):
         clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor='connor', state=kitchen_state)
@@ -5313,7 +5379,7 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
         has_error=has_error,
     )
 
-    if triggered.get("memory_search") and not clean_text:
+    if not clean_text and (triggered.get("memory_search") or (triggered == {"action_rejected": True} and not kitchen_atts)):
         await _q.put({"type": "connor_done", "message": None})
         _fire_chatroom_followups(
             triggered, room_id, "connor", connor_model_key, connor_msg_id
@@ -5417,7 +5483,7 @@ async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_k
         elif reply_order == "connor":
             resolved_first = "connor"
     if resolved_first not in ("aion", "connor"):
-        resolved_first = random.choice(["aion", "connor"])
+        resolved_first = random.choice(scenes.members(scenes.GROUP)[1:])
 
     if resolved_first == "aion":
         digest = await _reply_aion(
@@ -5450,7 +5516,7 @@ async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_k
         )
 
 
-@_chatroom_reply_guard("aion")
+@_chatroom_reply_guard(residents.PRIMARY)
 async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *,
                       tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False,
                       ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = ""):
@@ -5562,22 +5628,9 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
     # 工具指令处理（从文本中剥离并执行）
     from autonomy_state import check_wake_delivery
     await check_wake_delivery()
-    try:
-        with collect_turn_tools(turn_tools):
-            clean_text, triggered = await _process_chatroom_commands(
-                full_text,
-                room_id,
-                "aion",
-                aion_msg_id,
-                _q,
-                user_text=query_text,
-            )
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        print(f"[CHATROOM] _process_chatroom_commands 异常: {e}")
-        clean_text = _visible_chatroom_text(full_text)
-        triggered = {}
+    clean_text, triggered = await _process_model_reply(
+        full_text, room_id, "aion", aion_msg_id, _q, query_text, msgs, turn_tools,
+    )
 
     with collect_turn_tools(turn_tools):
         clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor='aion', state=kitchen_state)
@@ -5594,7 +5647,7 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
         has_error=has_error,
     )
 
-    if triggered.get("memory_search") and not clean_text:
+    if not clean_text and (triggered.get("memory_search") or (triggered == {"action_rejected": True} and not kitchen_atts)):
         await _q.put({"type": "aion_done", "message": None})
         _fire_chatroom_followups(triggered, room_id, "aion", model_key, aion_msg_id)
         return digest_out
@@ -5644,7 +5697,7 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
     return digest_out
 
 
-@_chatroom_reply_guard("connor")
+@_chatroom_reply_guard(residents.COMPANION)
 async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_model_key="Codex",
                         tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False,
                         ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = ""):
@@ -5765,22 +5818,9 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     # 工具指令处理
     from autonomy_state import check_wake_delivery
     await check_wake_delivery()
-    try:
-        with collect_turn_tools(turn_tools):
-            clean_text, triggered = await _process_chatroom_commands(
-                full_text,
-                room_id,
-                "connor",
-                connor_msg_id,
-                _q,
-                user_text=query_text,
-            )
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        print(f"[CHATROOM] _process_chatroom_commands 异常: {e}")
-        clean_text = _visible_chatroom_text(full_text)
-        triggered = {}
+    clean_text, triggered = await _process_model_reply(
+        full_text, room_id, "connor", connor_msg_id, _q, query_text, msgs, turn_tools,
+    )
 
     with collect_turn_tools(turn_tools):
         clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor='connor', state=kitchen_state)
@@ -5797,7 +5837,7 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
         has_error=has_error,
     )
 
-    if triggered.get("memory_search") and not clean_text:
+    if not clean_text and (triggered.get("memory_search") or (triggered == {"action_rejected": True} and not kitchen_atts)):
         await _q.put({"type": "connor_done", "message": None})
         _fire_chatroom_followups(
             triggered, room_id, "connor", connor_model_key, connor_msg_id
@@ -5867,6 +5907,8 @@ async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
     if not room:
         return {"error": "房间不存在"}
 
+    if room["type"] != scenes.GROUP:
+        raise residents.IdentityError()
     max_rounds = body.rounds or room.get("ai_chat_rounds", 1)
     model_key = _resolve_aion_model(body.model, room=room)
     connor_model_key = _resolve_connor_model(body.connor_model, room=room)
@@ -5951,13 +5993,14 @@ async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
 
 @router.get("/rooms/{room_id}/memories")
 async def list_room_memories(room_id: str):
+    scenes.require_member(await _get_room_type(room_id), residents.COMPANION)
     await _ensure_chatroom_memory_source_column()
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
             "SELECT id, room_id, scope, content, keywords, importance, created_at, unresolved, "
             "source_start_ts, source_end_ts, source_msg_id, memory_kind, evidence_summary, evidence_detail_level "
-            "FROM chatroom_memories WHERE COALESCE(archive_state,'active')='active' "
+            f"FROM {ROOM_TABLE} WHERE {ROOM_SCOPE} AND COALESCE(archive_state,'active')='active' "
             "ORDER BY COALESCE(source_end_ts, source_start_ts, created_at) DESC",
         )
         rows = await cur.fetchall()
@@ -5976,8 +6019,9 @@ async def list_room_memories(room_id: str):
                 item["source_count"] = len(source_ids)
             elif item.get("source_start_ts") and item.get("source_end_ts"):
                 cur = await db.execute(
-                    "SELECT COUNT(*) FROM chatroom_messages "
-                    "WHERE sender != 'system' AND created_at >= ? AND created_at <= ?",
+                    "SELECT COUNT(*) FROM chatroom_messages m "
+                    f"WHERE {scenes.source_filter(residents.COMPANION)} AND m.id IS NOT NULL AND m.id != '' "
+                    "AND sender != 'system' AND created_at >= ? AND created_at <= ?",
                     (item["source_start_ts"], item["source_end_ts"]),
                 )
                 item["source_count"] = (await cur.fetchone())[0]
@@ -5990,6 +6034,7 @@ async def list_room_memories(room_id: str):
 
 @router.post("/rooms/{room_id}/digest")
 async def trigger_digest(room_id: str, body: Optional[DigestTrigger] = None):
+    scenes.require_member(await _get_room_type(room_id), residents.COMPANION)
     connor_model_key = _resolve_connor_model(body.connor_model if body else None)
     result = await digest_chatroom(model_key=connor_model_key)
     return result
@@ -5997,13 +6042,10 @@ async def trigger_digest(room_id: str, body: Optional[DigestTrigger] = None):
 
 @router.post("/rooms/{room_id}/memories")
 async def create_memory(room_id: str, body: MemoryCreate):
-    await _ensure_chatroom_memory_source_column()
-    # 确定 scope
     async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT type FROM chatroom_rooms WHERE id=?", (room_id,))
-        room = await cur.fetchone()
-    scope = "connor" if room and room["type"] == "connor_1v1" else "group"
+        await scenes.check_room(db, room_id, residents.COMPANION, expected=scenes.DIRECT)
+    scope = residents.COMPANION
+    await _ensure_chatroom_memory_source_column()
 
     mem_id = await save_chatroom_memory(
         room_id=room_id,
@@ -6021,6 +6063,10 @@ async def create_memory(room_id: str, body: MemoryCreate):
 async def update_memory(mem_id: str, body: MemoryUpdate):
     await _ensure_chatroom_memory_source_column()
     async with get_db() as db:
+        await db.execute("BEGIN IMMEDIATE")
+        if not await (await db.execute(f"SELECT 1 FROM {ROOM_TABLE} WHERE id=? AND {ROOM_SCOPE}",
+                                       (mem_id,))).fetchone():
+            return {"ok": False, "message": "Memory not found"}
         sets, vals = [], []
         if body.content is not None:
             sets.append("content=?")
@@ -6036,7 +6082,6 @@ async def update_memory(mem_id: str, body: MemoryUpdate):
             sets.append("memory_kind=?")
             vals.append(kind)
             if kind == 'long_term':
-                await db.execute('BEGIN IMMEDIATE')
                 review = await long_term_promotion_review(db, 'chatroom_memories', mem_id)
                 sets.extend(f"{name}=?" for name in review)
                 vals.extend(review.values())
@@ -6048,7 +6093,7 @@ async def update_memory(mem_id: str, body: MemoryUpdate):
             vals.append(str(body.evidence_summary or "").strip())
         if sets:
             vals.append(mem_id)
-            await db.execute(f"UPDATE chatroom_memories SET {', '.join(sets)} WHERE id=?", vals)
+            await db.execute(f"UPDATE {ROOM_TABLE} SET {', '.join(sets)} WHERE id=? AND {ROOM_SCOPE}", vals)
             if body.memory_kind == "daily":
                 from memory_compression import normalize_downgraded_fact
                 await normalize_downgraded_fact(db, "chatroom_memories", mem_id)
@@ -6059,8 +6104,8 @@ async def update_memory(mem_id: str, body: MemoryUpdate):
                 emb = await get_embedding(body.content)
                 if emb:
                     from memory import _pack_embedding
-                    await db.execute("UPDATE chatroom_memories SET embedding=? WHERE id=?",
-                                     (_pack_embedding(emb), mem_id))
+                    await db.execute(f"UPDATE {ROOM_TABLE} SET embedding=? WHERE id=? AND {ROOM_SCOPE} AND content=?",
+                                     (_pack_embedding(emb), mem_id, body.content))
                     await db.commit()
     return {"ok": True}
 
@@ -6070,7 +6115,7 @@ async def toggle_memory_unresolved(mem_id: str):
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
-            "SELECT unresolved FROM chatroom_memories WHERE id=?",
+            f"SELECT unresolved FROM {ROOM_TABLE} WHERE id=? AND {ROOM_SCOPE}",
             (mem_id,),
         )
         row = await cur.fetchone()
@@ -6078,7 +6123,7 @@ async def toggle_memory_unresolved(mem_id: str):
             return {"ok": False, "message": "Memory not found"}
         new_val = 0 if row["unresolved"] else 1
         await db.execute(
-            "UPDATE chatroom_memories SET unresolved=? WHERE id=?",
+            f"UPDATE {ROOM_TABLE} SET unresolved=? WHERE id=? AND {ROOM_SCOPE}",
             (new_val, mem_id),
         )
         await db.commit()
@@ -6091,7 +6136,7 @@ async def get_memory_source_legacy(mem_id: str):
     import aiosqlite
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT source_start_ts, source_end_ts FROM chatroom_memories WHERE id=?", (mem_id,))
+        cur = await db.execute(f"SELECT source_start_ts, source_end_ts FROM {ROOM_TABLE} WHERE id=? AND {ROOM_SCOPE}", (mem_id,))
         mem = await cur.fetchone()
     if not mem or not mem["source_start_ts"] or not mem["source_end_ts"]:
         return {"ok": False, "message": "该记忆没有可追溯的原文"}
@@ -6102,8 +6147,8 @@ async def get_memory_source_legacy(mem_id: str):
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
-            "SELECT sender, content, created_at FROM chatroom_messages "
-            "WHERE sender != 'system' AND created_at >= ? AND created_at <= ? "
+            "SELECT sender, content, created_at FROM chatroom_messages m "
+            f"WHERE {scenes.source_filter(residents.COMPANION)} AND sender != 'system' AND created_at >= ? AND created_at <= ? "
             "ORDER BY created_at ASC",
             (start_ts, end_ts),
         )
@@ -6131,7 +6176,7 @@ async def get_memory_source(mem_id: str):
         cur = await db.execute(
             "SELECT id, content, keywords, source_start_ts, source_end_ts, source_msg_id, "
             "compression_batch_id "
-            "FROM chatroom_memories WHERE id=?",
+            f"FROM {ROOM_TABLE} WHERE id=? AND {ROOM_SCOPE}",
             (mem_id,),
         )
         mem = await cur.fetchone()
@@ -6145,30 +6190,16 @@ async def get_memory_source(mem_id: str):
 
     user_name, ai_name, connor_name = get_chatroom_names()
     name_map = {"user": user_name, "aion": ai_name, "connor": connor_name}
-    messages = []
-    if mem["source_start_ts"] and mem["source_end_ts"]:
-        async with get_db() as db:
-            db.row_factory = aiosqlite.Row
-            cur = await db.execute(
-                "SELECT id, sender, content, created_at FROM chatroom_messages "
-                "WHERE sender != 'system' AND created_at >= ? AND created_at <= ? "
-                "ORDER BY created_at ASC",
-                (mem["source_start_ts"], mem["source_end_ts"]),
-            )
-            for row in await cur.fetchall():
-                messages.append({
-                    "id": f"chatroom:{row['id']}",
-                    "role": "assistant" if row["sender"] in ("aion", "connor") else "user",
-                    "name": name_map.get(row["sender"], row["sender"]),
-                    "content": row["content"],
-                    "created_at": row["created_at"],
-                })
-
-    if selected_ids:
-        existing = {m["id"] for m in messages}
-        extra = await _fetch_chatroom_source_rows_by_ids(list(selected_ids - existing))
-        messages.extend([m for m in extra if m["id"] not in existing])
-        messages = [m for m in messages if m["id"] in selected_ids]
+    async with get_db() as db:
+        db.row_factory = aiosqlite.Row
+        rows = await source_rows(db, "chatroom", ids=list(selected_ids) if selected_ids else None,
+                                 start=mem["source_start_ts"], end=mem["source_end_ts"])
+    messages = [{
+        "id": row["id"],
+        "role": "assistant" if row["role"] in residents.LEGACY_IDS else "user",
+        "name": name_map[row["role"]],
+        "content": row["content"], "created_at": row["created_at"],
+    } for row in rows if row["role"] != "system"]
 
     exact_mode = bool(selected_ids)
     keywords = _chatroom_keyword_list(mem["keywords"])
@@ -6198,36 +6229,19 @@ async def get_memory_source(mem_id: str):
 @router.post("/memories/{mem_id}/source-selection")
 async def save_memory_source_selection(mem_id: str, body: MemorySourceSelection):
     await _ensure_chatroom_memory_source_column()
-    source_ids = []
-    seen = set()
-    for source_id in body.source_message_ids:
-        text = str(source_id).strip()
-        if not text or ":" not in text or text in seen:
-            continue
-        prefix, raw_id = text.split(":", 1)
-        if prefix != "chatroom" or not raw_id:
-            continue
-        source_ids.append(text)
-        seen.add(text)
-
-    source_rows = await _fetch_chatroom_source_rows_by_ids(source_ids)
-    found_ids = {row["id"] for row in source_rows}
-    source_ids = [source_id for source_id in source_ids if source_id in found_ids]
-    source_rows.sort(key=lambda row: row["created_at"])
-    source_start = source_rows[0]["created_at"] if source_rows else None
-    source_end = source_rows[-1]["created_at"] if source_rows else None
-    source_text = json.dumps(source_ids, ensure_ascii=False)
-
     now = time.time()
     async with get_db() as db:
+        await db.execute("BEGIN IMMEDIATE")
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
-            "SELECT id, source_msg_id, source_start_ts, source_end_ts FROM chatroom_memories WHERE id=?",
+            f"SELECT id, source_msg_id, source_start_ts, source_end_ts FROM {ROOM_TABLE} WHERE id=? AND {ROOM_SCOPE}",
             (mem_id,),
         )
         before = await cur.fetchone()
         if not before:
             return {"ok": False, "message": "Memory not found"}
+        source_ids, source_start, source_end = await legacy_source_selection(db, "chatroom", body.source_message_ids)
+        source_text = json.dumps(source_ids, ensure_ascii=False)
         await db.execute(
             "CREATE TABLE IF NOT EXISTS chatroom_memory_source_edit_log ("
             "id TEXT PRIMARY KEY, mem_id TEXT NOT NULL, before_json TEXT, after_json TEXT, created_at REAL NOT NULL)"
@@ -6250,7 +6264,7 @@ async def save_memory_source_selection(mem_id: str, body: MemorySourceSelection)
             ),
         )
         await db.execute(
-            "UPDATE chatroom_memories SET source_msg_id=?, source_start_ts=?, source_end_ts=? WHERE id=?",
+            f"UPDATE {ROOM_TABLE} SET source_msg_id=?, source_start_ts=?, source_end_ts=? WHERE id=? AND {ROOM_SCOPE}",
             (source_text, source_start, source_end, mem_id),
         )
         await db.commit()
@@ -6268,6 +6282,8 @@ async def save_memory_source_selection(mem_id: str, body: MemorySourceSelection)
 @router.delete("/memories/{mem_id}")
 async def delete_memory(mem_id: str):
     async with get_db() as db:
-        await db.execute("DELETE FROM chatroom_memories WHERE id=?", (mem_id,))
+        removed = await db.execute(f"DELETE FROM {ROOM_TABLE} WHERE id=? AND {ROOM_SCOPE}", (mem_id,))
+        if not removed.rowcount:
+            return {"ok": False, "message": "Memory not found"}
         await db.commit()
     return {"ok": True}

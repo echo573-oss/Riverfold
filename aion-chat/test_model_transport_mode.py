@@ -134,6 +134,8 @@ class ModelTransportSettingsApiTest(unittest.IsolatedAsyncioTestCase):
         ), patch.dict(config.MODELS, {"relay": {"provider": "custom_openai"}}        ), patch.object(settings_routes.antigravity_cli, "discover_models", new=AsyncMock(return_value=[])), \
                 patch.object(settings_routes, "replace_antigravity_models"):
             rows = await settings_routes.list_models()
+            if settings_routes._antigravity_refresh_task is not None:
+                await settings_routes._antigravity_refresh_task
 
         self.assertEqual(
             {row["key"]: row["transport_mode"] for row in rows},

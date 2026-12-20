@@ -1,5 +1,7 @@
 """AI-authored avatar pats. Display names and authorship come from the app."""
 
+import residents
+import resident_scenes as scenes
 import json
 import re
 
@@ -38,10 +40,10 @@ def build_pat_ability_text(who: str, *, group: bool = False) -> str:
 
     user_name, ai_name, companion_name = get_chatroom_names()
     names = {"user": user_name, "aion": ai_name, "connor": companion_name}
-    actor = "connor" if who == "connor" else "aion"
-    targets = ("user", "aion", "connor") if group else ("user", actor)
+    actor = residents.require_actor(who)
+    targets = scenes.members(scenes.GROUP) if group else ("user", actor)
     target_labels = "、".join(f"{key}={names[key]}" for key in targets)
-    example_target = ("aion" if actor == "connor" else "connor") if group else "user"
+    example_target = residents.other(actor) if group else "user"
     return (
         "[PAT:目标ID|动作|后续描述] — 在当前聊天发起一次趣味拍拍，"
         f"可拍的人：{target_labels}。你是{names[actor]}，发起者由系统确定；"
@@ -102,6 +104,7 @@ async def insert_pat_message(db, message):
     if "conv_id" in message:
         from private_messages import insert_private_message
         return await insert_private_message(db, message)
+    await scenes.check_room(db, message["room_id"], "system")
     await db.execute(
         "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) "
         "VALUES (?,?,?,?,?,?)",

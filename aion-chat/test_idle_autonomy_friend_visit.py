@@ -68,6 +68,8 @@ const interrupted = items.find(item => item.source_id === 'visit-3');
 assert.ok(!interrupted.detail.includes('https://'));
 assert.ok(!interrupted.detail.includes('talk_to_host'));
 assert.ok(!interrupted.detail.includes('Authorization'));
+// 页面启动的设备轮询会一直保活 Node；断言完成后模拟关闭此页。
+clearInterval(deviceContextTimer);
 """
     result = subprocess.run(
         ["node", "-e", script, str(html_path)],
@@ -76,6 +78,7 @@ assert.ok(!interrupted.detail.includes('Authorization'));
         encoding="utf-8",
         errors="replace",
         check=False,
+        timeout=30,
     )
 
     assert result.returncode == 0, result.stderr

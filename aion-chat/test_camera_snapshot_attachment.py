@@ -139,6 +139,7 @@ class MonitorSystemAttachmentTests(unittest.IsolatedAsyncioTestCase):
                 );
                 CREATE TABLE chatroom_rooms (
                     id TEXT PRIMARY KEY,
+                    type TEXT NOT NULL DEFAULT 'group',
                     updated_at REAL NOT NULL
                 );
                 CREATE TABLE chatroom_messages (

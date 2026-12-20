@@ -225,7 +225,7 @@ class PromptOptimizationTests(unittest.IsolatedAsyncioTestCase):
             patch("config.load_worldbook", return_value={"ai_name": "Aion", "user_name": "测试用户"}),
             patch.object(capabilities, "is_capability_enabled", return_value=True),
             patch.object(capabilities, "_is_web_search_available", return_value=True),
-            patch.object(chatroom_routes, "_load_room_and_messages", new=AsyncMock(return_value=({"id": "r1"}, sample_msgs))),
+            patch.object(chatroom_routes, "_load_room_and_messages", new=AsyncMock(return_value=({"id": "r1", "type": "connor_1v1"}, sample_msgs))),
             patch.object(chatroom_routes, "_stream_connor_model", new=fake_connor_stream),
             patch.object(chatroom_routes, "_save_msg", new=AsyncMock()),
             patch("schedule._process_background_reply_commands", new=AsyncMock(side_effect=lambda t, **_kw: t)),

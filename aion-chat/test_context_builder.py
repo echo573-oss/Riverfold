@@ -44,6 +44,13 @@ class TransferContextTest(unittest.TestCase):
                     self.assertIn("<meta>发送时间：", rendered)
                     self.assertEqual(message["content"], f"零花钱~{tag}")
 
+    def test_ambiguous_or_missing_name_is_not_rewritten_as_a_payment(self):
+        with patch("context_builder._timeline_display_names", return_value=("读者", "同名", "同名")):
+            for sender, target in (("user", "同名"), ("user", "旧名"), ("aion", "旧名")):
+                tag = f"[转账给{target}：5元]"
+                message = {"source": "group", "sender": sender, "content": tag}
+                self.assertIn(tag, render_merged_timeline([message], "aion")[-1]["content"])
+
     def test_transfer_uses_configured_names_and_preserves_other_wallet_markers(self):
         with (
             patch("context_builder.load_worldbook", return_value={"ai_name": "星星", "user_name": "月亮"}),

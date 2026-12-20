@@ -214,6 +214,29 @@ class RpsTests(unittest.IsolatedAsyncioTestCase):
         group_reply.assert_awaited_once()
 
 
+    async def test_changed_room_cannot_reuse_a_draft_or_notification(self):
+        from fastapi import HTTPException
+        from residents import IdentityError
+        first = await self.rps.create_round(self.rps.RoundCreate(
+            scope="chatroom", source_id="group", actor="aion", hand="布", topic="测试"))
+        self.broadcast.reset_mock()
+        async with self.rps.get_db() as db:
+            await db.execute("UPDATE chatroom_rooms SET type='connor_1v1' WHERE id='group'")
+            await db.execute("INSERT INTO chatroom_messages VALUES ('n','group','system','通知',1,?)",
+                             ('[{"type":"rps_notification","actor":"aion"}]',))
+            await db.commit()
+        with self.assertRaises(HTTPException):
+            await self.rps.validate_send("chatroom", "group", first["id"])
+        with self.assertRaises(HTTPException):
+            await self.rps.notification_message("chatroom", "group", "n")
+        async with self.rps.get_db() as db:
+            await db.execute("UPDATE chatroom_rooms SET type='unknown' WHERE id='group'")
+            await db.commit()
+        with self.assertRaises(IdentityError):
+            await self.invite()
+        self.broadcast.assert_not_awaited()
+        self.notify.assert_not_awaited()
+
     async def test_private_chat_and_companion_validate_participants(self):
         await self.invite('aion', source_id='private', source_type='private')
         first = (await self.rps.list_rounds('private', 'private'))[0]

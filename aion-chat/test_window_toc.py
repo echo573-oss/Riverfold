@@ -1707,6 +1707,10 @@ class WindowTocTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
 
         async def run_actor_turn(actor: str, *, switch_during_continuation: bool = False):
+            async with database.get_db() as db:
+                await db.execute("UPDATE chatroom_rooms SET type=? WHERE id=?",
+                                 ("connor_1v1" if actor == "connor_1v1" else "group", room_id))
+                await db.commit()
             # 重置回 standard 模式
             await window_toc.update_scope_state("chatroom", room_id, inject_mode="standard")
             captured_prompts: list[list[dict]] = []

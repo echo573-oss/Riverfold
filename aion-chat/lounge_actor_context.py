@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import residents
 import re
 
 from context_builder import build_memory_blocks, split_memory_blocks
@@ -33,6 +34,7 @@ async def _base_actor_context(actor_id: str, limit: int) -> list[dict]:
 async def _actor_memory_blocks(
     actor_id: str, query_text: str, recent_messages: list[dict]
 ) -> dict:
+    residents.require_actor(actor_id)
     if actor_id != "connor":
         return await build_memory_blocks(
             query_text,
@@ -77,6 +79,7 @@ async def build_lounge_actor_context(
     limit: int = 20,
 ) -> list[dict]:
     """Return persona/history, dynamic memory blocks and the shared privacy rule."""
+    residents.require_actor(actor_id)
     safe_query = _safe_text(query_text)
     safe_visit = [
         {

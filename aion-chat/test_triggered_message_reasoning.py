@@ -51,6 +51,8 @@ class RecordingDb:
 class ConversationDb(RecordingDb):
     async def execute(self, sql, params=()):
         self.statements.append((sql, params))
+        if "FROM chatroom_rooms" in sql and params == ("room_test",):
+            return ValueCursor(("group",))
         if "FROM conversations" in sql:
             return ValueCursor({"id": "conv_test", "model": "unit-model"})
         return FakeCursor()

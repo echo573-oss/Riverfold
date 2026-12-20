@@ -1,3 +1,4 @@
+import residents
 from toy_profiles import allow_legacy as allow_legacy_toy, state as toy_selection_state
 """
 聊天核心路由：对话 CRUD、消息 CRUD、send_message、regenerate
@@ -753,6 +754,7 @@ async def _publish_private_memory_records(records, ai_msg_id, queue):
 
 
 async def _save_private_message(conv_id, msg_id, role, content, created_at, attachments=None):
+    residents.private_author(role)
     message = dict(id=msg_id, conv_id=conv_id, role=role, content=content,
                    created_at=created_at, attachments=attachments or [])
     next_chat = None
@@ -1142,7 +1144,7 @@ def _extract_reply_image_attachments(text: str) -> tuple[str, list]:
         allow_interactive=is_capability_enabled("web_cards"),
     )
     if svg_attachments or web_cards:
-        archive_chat_svgs_to_album(svg_attachments, web_cards, actor="aion")
+        archive_chat_svgs_to_album(svg_attachments, web_cards, actor=residents.private_author("assistant"))
     attachments = list(svg_attachments) + list(web_cards)
     ref_cache = {}
 
@@ -2637,7 +2639,7 @@ async def send_message(conv_id: str, body: MsgCreate):
     cam.reset_patrol_timer()
 
     # 检测用户消息中的 [转账：N元] → 入账
-    user_transfer_matches = TRANSFER_CMD_PATTERN.findall(body.content)
+    user_transfer_matches = [] if body.rps_event_id else TRANSFER_CMD_PATTERN.findall(body.content)
     for t_amount_str in user_transfer_matches:
         try:
             t_val = float(t_amount_str)
@@ -3505,7 +3507,9 @@ async def _do_image_gen(
 
     started_at = time.time()
     try:
-        filename = await generate_chat_image(prompt, is_selfie=is_selfie)
+        filename = await generate_chat_image(
+            prompt, is_selfie=is_selfie, source_identity=residents.private_author("assistant"),
+        )
         finished_at = time.time()
         if filename:
             if source_log_id and call_id:

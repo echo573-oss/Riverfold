@@ -3,6 +3,8 @@
 被 routes/chat.py（私聊）和 chatroom.py（群聊）共同使用。
 """
 
+import residents
+import resident_scenes as scenes
 from reply_timing import timed
 import json, re, time, asyncio
 from datetime import datetime
@@ -989,6 +991,7 @@ def _merged_timeline_sources(
     until_ts: float = None,
 ) -> list[tuple[str, str, str, list[str], list]]:
     """Return the visible timeline sources and their bound filter parameters."""
+    residents.require_actor(who)
     sources = []
 
     if include_private:
@@ -1008,7 +1011,7 @@ def _merged_timeline_sources(
                 "private", "role", "FROM messages", conditions, params,
             ))
         elif who == "connor":
-            conditions = ["r.type = 'connor_1v1'"]
+            conditions = [scenes.history_filter(who, scenes.DIRECT)]
             params = []
             if connor_room_id:
                 conditions.append("m.room_id=?")
@@ -1025,7 +1028,7 @@ def _merged_timeline_sources(
             ))
 
     if include_group:
-        conditions = ["r.type = 'group'"]
+        conditions = [scenes.history_filter(who, scenes.GROUP)]
         params = []
         if room_id:
             conditions.append("m.room_id=?")
@@ -1227,6 +1230,7 @@ def render_merged_timeline(
 
     返回 [{"role": ..., "content": ..., "attachments": ...}]
     """
+    residents.require_actor(who)
     merged = [
         message
         for message in merged
@@ -1333,12 +1337,20 @@ def render_merged_timeline(
                 if float(amount) <= 0:
                     return match.group(0)
                 recipient = user_name
-                if sender == "user":
-                    # 与入账路由一致：群聊未指定收款人时默认进入伴侣钱包。
-                    if target:
-                        recipient = ai_name if target.strip() == ai_name else connor_name
-                    else:
-                        recipient = ai_name if source == "private" and who == "aion" else connor_name
+                if target:
+                    if source == "private" and who == residents.PRIMARY:
+                        return match.group(0)  # 旧主私聊不解析具名转账。
+                    names = (user_name, ai_name, connor_name)
+                    try:
+                        key = scenes.transfer_recipient(
+                            target, names, scenes.GROUP if source == "group" else scenes.DIRECT, sender=sender,
+                        )
+                    except residents.IdentityError:
+                        return match.group(0)
+                    recipient = dict(zip(("user", *residents.LEGACY_IDS), names))[key]
+                elif sender == "user":
+                    # 旧群聊无名转账曾入伴侣钱包；仅还原存量记录，不用于新转账。
+                    recipient = ai_name if source == "private" and who == "aion" else connor_name
                 return f"[「{speaker}」给「{recipient}」转账 {amount}元]"
 
             content = _TIMELINE_TRANSFER_PATTERN.sub(_describe_transfer, content)

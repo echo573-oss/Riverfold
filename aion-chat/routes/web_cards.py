@@ -1,6 +1,8 @@
 """即兴互动 SVG 小动画卡片的改名、原地修改与上下文辅助接口。"""
 from __future__ import annotations
 
+import residents
+import resident_scenes as scenes
 import asyncio
 import json
 import re
@@ -94,9 +96,12 @@ async def change_card(scope: Literal['private', 'chatroom'], msg_id: str, card_i
             f'SELECT {parent_col}, {role_col}, attachments FROM {table} WHERE id=?',
             (msg_id,),
         )).fetchone()
-    if not row:
-        raise HTTPException(404, '未找到对应消息')
-    parent_id, sender, raw_atts = row[0], row[1], row[2]
+        if not row:
+            raise HTTPException(404, '未找到对应消息')
+        parent_id, sender, raw_atts = row[0], row[1], row[2]
+        actor = residents.require_actor(residents.private_author(sender) if scope == "private" else sender)
+        if scope == "chatroom":
+            await scenes.check_room(db, parent_id, actor)
     atts = _parse_attachments(raw_atts)
     card_idx = next(
         (i for i, a in enumerate(atts) if isinstance(a, dict) and a.get('type') == 'web_card' and a.get('id') == card_id),
@@ -122,10 +127,7 @@ async def change_card(scope: Literal['private', 'chatroom'], msg_id: str, card_i
         model_key = DEFAULT_MODEL
         if scope == 'chatroom':
             cr_cfg = load_chatroom_config()
-            if sender == 'connor':
-                model_key = cr_cfg.get('connor_model') or DEFAULT_MODEL
-            else:
-                model_key = cr_cfg.get('aion_model') or DEFAULT_MODEL
+            model_key = cr_cfg.get(f'{actor}_model') or DEFAULT_MODEL
         prompt_messages = [
             {'role': 'system', 'content': EDIT_PROMPT},
             {
@@ -134,14 +136,6 @@ async def change_card(scope: Literal['private', 'chatroom'], msg_id: str, card_i
             },
         ]
         reply = await simple_ai_call(prompt_messages, model=model_key)
-        try:
-            updated_card = save_interactive_svg_card(
-                reply,
-                card_id=card_id,
-                revision=cur_rev + 1,
-            )
-        except ValueError as exc:
-            raise HTTPException(422, f'修改后的动画未通过校验：{exc}') from exc
 
     async with get_db() as db:
         await db.execute('BEGIN IMMEDIATE')
@@ -160,6 +154,15 @@ async def change_card(scope: Literal['private', 'chatroom'], msg_id: str, card_i
             raise HTTPException(404, '未找到对应小动画卡片')
         if int(fresh_atts[fresh_idx].get('revision') or 1) != cur_rev:
             raise HTTPException(409, '卡片已被并发更新，请重试')
+        if scope == "chatroom":
+            await scenes.check_room(db, parent_id, actor)
+        else:
+            residents.private_author(sender)
+        if not rename:
+            try:
+                updated_card = save_interactive_svg_card(reply, card_id=card_id, revision=cur_rev + 1)
+            except ValueError as exc:
+                raise HTTPException(422, f'修改后的动画未通过校验：{exc}') from exc
         fresh_atts[fresh_idx] = updated_card
         if scope == 'private':
             event = await update_private_message(db, msg_id, attachments=fresh_atts)
@@ -174,7 +177,6 @@ async def change_card(scope: Literal['private', 'chatroom'], msg_id: str, card_i
         await db.commit()
     if not rename:
         from chat_svg_attachments import archive_chat_svgs_to_album
-        actor = 'connor' if (scope == 'chatroom' and sender == 'connor') else 'aion'
         await asyncio.to_thread(archive_chat_svgs_to_album, [], [updated_card], actor=actor)
     await manager.broadcast(event)
     return {'ok': True, 'card': updated_card}

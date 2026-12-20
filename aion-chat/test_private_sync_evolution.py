@@ -204,9 +204,14 @@ class PrivateSyncEvolutionStressTests(unittest.IsolatedAsyncioTestCase):
             )
             await db.commit()
 
+        import residents
+        guest = residents.Resident("露米娜")
+        twin = residents.Resident("露米娜")
+        directory = residents.Directory([guest, twin, *(residents.DIRECTORY.history(k) for k in residents.LEGACY_IDS)])
+        self.enterContext(patch.object(residents, "DIRECTORY", directory))
         raw_msg = {
             "id": "m_lumina_1", "conv_id": "conv_lumina", "role": "assistant",
-            "sender": "lumina", "sender_name": "露米娜",
+            "sender": guest.id, "sender_name": "露米娜",
             "content": "晚安呀 [语音|方向=轻声|内容=晚安呀] [NEXT_CHAT:15]",
             "created_at": 100.0, "attachments": [],
         }
@@ -220,19 +225,19 @@ class PrivateSyncEvolutionStressTests(unittest.IsolatedAsyncioTestCase):
                 event = await private_messages.insert_private_message(db, prepared)
                 refs = ["private:m_lumina_1"]
                 covered = await memory_coverage.mark_covered(
-                    db, "resident:lumina", refs, memory_id="mem_lumina_1", now=100.0,
+                    db, f"resident:{guest.id}", refs, memory_id="mem_lumina_1", now=100.0,
                 )
                 self.assertEqual((await sync_routes.sync_changes(after=0, limit=5))["events"], [])
                 await db.commit()
-                for owner in ("second", "resident:other"):
+                for owner in ("second", "resident:other", f"resident:{twin.id}"):
                     self.assertEqual(await memory_coverage.covered_message_ids(db, owner, refs), set())
                 main_cov = await memory_coverage.covered_message_ids(db, memory_coverage.OWNER_MAIN, refs)
-                lumina_cov = await memory_coverage.covered_message_ids(db, "resident:lumina", refs)
+                lumina_cov = await memory_coverage.covered_message_ids(db, f"resident:{guest.id}", refs)
 
-        self.assertEqual(event["data"]["sender"], "lumina")
+        self.assertEqual(event["data"]["sender"], guest.id)
         self.assertEqual(event["data"]["sender_name"], "露米娜")
         self.assertIsNone(next_chat)
-        ready_mock.assert_called_once_with("lumina")
+        ready_mock.assert_called_once_with(guest.id)
         self.assertEqual(covered, 1)
         self.assertEqual(main_cov, set())
         self.assertEqual(lumina_cov, {"private:m_lumina_1"})
@@ -244,7 +249,7 @@ class PrivateSyncEvolutionStressTests(unittest.IsolatedAsyncioTestCase):
             await ws.manager.broadcast(event)
             await asyncio.sleep(0)
             synth.assert_awaited_once()
-            self.assertEqual(synth.await_args.args[0], ("messages", "lumina"))
+            self.assertEqual(synth.await_args.args[0], ("messages", guest.id))
         replay, = (await sync_routes.sync_changes(after=0, limit=10))["events"]
         frame, = sink.frames
         self.assertEqual(frame["data"], replay["data"])

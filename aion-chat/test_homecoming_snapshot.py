@@ -167,6 +167,17 @@ class HomecomingSnapshotTests(unittest.IsolatedAsyncioTestCase):
             digest_anchor={"last_ts": self.now - 20},
         )
 
+    async def test_camera_trigger_is_not_a_resident_or_a_portable_message(self):
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("INSERT INTO messages VALUES ('trigger','conv-main','cam_trigger','内部触发词','[]',?)",
+                             (self.now,))
+            before = db.total_changes
+            sections = await self.build(db)
+            self.assertEqual(before, db.total_changes)
+        main = sections["timelines"]["main_private"]["messages"]
+        self.assertEqual((len(main), main[0]["id"], main[-1]["id"]), (500, "msg-2502", "msg-3001"))
+        self.assertNotIn("内部触发词", json.dumps(sections, ensure_ascii=False))
+
     async def test_selects_only_supported_timelines_and_limits_main_history(self):
         async with aiosqlite.connect(self.db_path) as db:
             sections = await self.build(db)
@@ -231,6 +242,24 @@ class HomecomingSnapshotTests(unittest.IsolatedAsyncioTestCase):
             "Configured Second", sections["identity"]["companions"]["second"]["name"]
         )
         self.assertNotIn("idle_autonomy_enabled", sections["runtime_state"]["settings"])
+
+    async def test_legacy_snapshot_refuses_mixed_ownership_and_room_history(self):
+        from residents import IdentityError
+
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("UPDATE chatroom_memories SET scope='foreign'")
+            with self.assertRaises(IdentityError):
+                await self.build(db)
+            await db.rollback()
+            await db.execute("UPDATE messages SET role='foreign' WHERE id='msg-too-old'")
+            with self.assertRaises(IdentityError):
+                await self.build(db)
+            await db.rollback()
+            for sender in ("foreign", "aion"):
+                await db.execute("UPDATE chatroom_messages SET sender=? WHERE room_id='room-second'", (sender,))
+                with self.assertRaises(IdentityError):
+                    await self.build(db)
+                await db.rollback()
 
     async def test_builder_never_writes_main_database(self):
         async with aiosqlite.connect(self.db_path) as db:

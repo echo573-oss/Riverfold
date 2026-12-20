@@ -18,7 +18,7 @@ def gate():
 
 def test_detects_staged_only_secret_and_never_reads_private_paths(gate, tmp_path, capsys, monkeypatch):
     def git(*args):
-        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, timeout=30)
 
     git("init", "-q")
     code = tmp_path / "app.py"

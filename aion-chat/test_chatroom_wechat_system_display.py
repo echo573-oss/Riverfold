@@ -16,7 +16,10 @@ class _FakeDb:
         self.executed = []
 
     async def execute(self, sql, params=()):
-        self.executed.append((sql, params))
+        if sql.startswith("SELECT type FROM chatroom_rooms") and params == ("room-1",):
+            return AsyncMock(fetchone=AsyncMock(return_value=("connor_1v1",)))
+        if sql != "BEGIN IMMEDIATE":
+            self.executed.append((sql, params))
 
     async def commit(self):
         pass

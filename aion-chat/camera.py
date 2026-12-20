@@ -2,6 +2,8 @@
 摄像头监控：CameraMonitor 类、Sentinel 分析、Core 唤醒、监控日志读写
 """
 
+import residents
+import resident_scenes as scenes
 import json, time, re, base64, asyncio, threading, sqlite3, random, urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,10 +29,7 @@ from phone_camera import phone_camera
 
 
 SENTINEL_WAKE_TARGETS = {"main_ai", "second_ai", "both"}
-SENTINEL_LEGACY_WAKE_TARGETS = {
-    "aion": "main_ai",
-    "connor": "second_ai",
-}
+SENTINEL_LEGACY_WAKE_TARGETS = residents.SENTINEL_KEYS
 
 
 def _load_connor_model_resolver():
@@ -60,7 +59,7 @@ def build_monitor_layout_guidance(include_pc_screen: bool) -> str:
 def normalize_sentinel_wake_target(value: object) -> str:
     target = str(value or "").strip().lower()
     target = SENTINEL_LEGACY_WAKE_TARGETS.get(target, target)
-    return target if target in SENTINEL_WAKE_TARGETS else "main_ai"
+    return target if target in SENTINEL_WAKE_TARGETS else ""
 
 
 def resolve_sentinel_wake_targets(
@@ -71,12 +70,13 @@ def resolve_sentinel_wake_targets(
     if not call_core:
         return []
     mode = normalize_camera_wake_mode(wake_mode)
+    if mode != str(wake_mode or "").strip().lower():
+        return []
     if mode != "smart":
-        return [mode]
+        return [residents.require_actor(mode)]
     target = normalize_sentinel_wake_target(sentinel_target)
-    if target == "both":
-        return ["aion", "connor"]
-    return ["aion"] if target == "main_ai" else ["connor"]
+    return [residents.require_actor(key) for key, alias in residents.SENTINEL_KEYS.items()
+            if target in ("both", alias)]
 
 
 def parse_sentinel_dispatch(parsed: dict, wake_mode: str) -> dict:
@@ -1514,6 +1514,8 @@ class CameraMonitor:
             inference = ""
             confidence = ""
 
+        if call_core and not dispatch["final_wake_targets"]:
+            monitoring_log = f"未派单：无法确认唤醒对象。{monitoring_log}"
         print(f"[Monitor] 分析完成, call_core={call_core}, log长度={len(monitoring_log)}")
         now = time.time()
         log_entry = {
@@ -1534,7 +1536,7 @@ class CameraMonitor:
         append_monitor_log(log_entry)
         await manager.broadcast({"type": "monitor_log", "data": log_entry})
 
-        if call_core:
+        if call_core and dispatch["final_wake_targets"]:
             dispatch_reason = dispatch.get("wake_reason", "")
             actor_reason = core_reason
             if dispatch_reason:
@@ -1554,7 +1556,7 @@ class CameraMonitor:
             )
 
     async def _resolve_actor_target(self, actor: str) -> dict | None:
-        actor = "connor" if actor == "connor" else "aion"
+        residents.require_actor(actor)
         async with get_db() as db:
             db.row_factory = aiosqlite.Row
             if actor == "aion":
@@ -1616,12 +1618,19 @@ class CameraMonitor:
         *args,
         **kwargs,
     ):
+        residents.require_actor(actor)
+        if target.get("type") == "chatroom":
+            scenes.require_member(target.get("room_type"), actor)
+        elif target.get("type") != "private" or actor not in scenes.PRIVATE_MEMBERS:
+            raise residents.IdentityError()
         if actor == "connor":
             return await self._call_connor_core(target, *args, **kwargs)
         return await self._call_core(*args, target_override=target, **kwargs)
 
     async def _wake_core_targets(self, actors: list[str], *args, **kwargs) -> dict:
-        ordered_actors = [a for a in ("aion", "connor") if a in actors]
+        for key in actors:
+            residents.require_actor(key)
+        ordered_actors = [a for a in residents.LEGACY_IDS if a in actors]
         targets = {
             actor: await self._resolve_actor_target(actor)
             for actor in ordered_actors
@@ -1943,6 +1952,8 @@ class CameraMonitor:
         is_chatroom = target["type"] == "chatroom"
         target_room_id = (target.get("room_id") or None) if is_chatroom else None
         if is_chatroom:
+            async with get_db() as db:
+                await scenes.check_room(db, target_room_id, residents.PRIMARY)
             try:
                 from chatroom import load_chatroom_config
                 chatroom_model = (load_chatroom_config().get("aion_model") or "").strip()

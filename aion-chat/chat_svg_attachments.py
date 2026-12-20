@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import residents
 import hashlib
 import logging
 import re
@@ -177,9 +178,10 @@ def archive_chat_svgs_to_album(
     static_svg_urls: list[str] | None,
     web_cards: list[dict] | None,
     *,
-    actor: str = "aion",
+    actor: str,
 ) -> list[dict]:
     """将聊天里 AI 生成的静态 SVG 与互动小动画同步收录到对应角色相册（容错不阻断发消息）。"""
+    residents.require_actor(actor)
     if not static_svg_urls and not web_cards:
         return []
     from album import save_generated_svg

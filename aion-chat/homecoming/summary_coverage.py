@@ -1,12 +1,16 @@
-"""Fail-open reads for messages already summarized by verified Homecoming data."""
+"""只在从未建立归巢覆盖表时按无登记处理，其他读取错误中止整理。"""
 
 from __future__ import annotations
+
+import sqlite3
+import residents
 
 
 async def filter_uncovered(
     db, owner_id: str, messages: list[dict]
 ) -> tuple[list[dict], set[str]]:
-    if owner_id not in {"main", "second"} or not messages:
+    residents.require_coverage(owner_id)
+    if not messages:
         return list(messages), set()
     message_ids = [str(item.get("id") or "") for item in messages]
     if any(not item for item in message_ids):
@@ -26,5 +30,7 @@ async def filter_uncovered(
             [item for item in messages if str(item.get("id") or "") not in covered],
             covered,
         )
-    except Exception:
+    except sqlite3.OperationalError as exc:
+        if str(exc) != "no such table: homecoming_summary_coverage":
+            raise
         return list(messages), set()

@@ -1,5 +1,6 @@
 """岚与 Lumi 的双人会话；闭门正文只在本次任务内存里流转。"""
 
+import residents
 import asyncio
 import contextvars
 import json
@@ -37,7 +38,7 @@ async def init_storage(db):
 
 
 def _other(actor):
-    return "connor" if actor == "aion" else "aion"
+    return residents.other(actor)
 
 
 def _line(value, limit):
@@ -107,6 +108,7 @@ async def _save(id_, mode, sign, state, transcript):
 
 
 async def _ask(actor, messages, room):
+    residents.require_actor(actor)
     from ai_providers import CLI_STATUS_PREFIX, stream_ai
     from chatroom import stream_connor_cli
     from model_json import extract_json_object

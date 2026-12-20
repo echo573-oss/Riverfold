@@ -2,6 +2,7 @@
 Wish pool storage and optional AI wish generation.
 """
 
+import residents
 import json
 import random
 import re
@@ -14,7 +15,7 @@ from database import get_db
 from ws import manager
 
 
-VALID_AUTHORS = {"user", "aion", "connor"}
+VALID_AUTHORS = {"user", *residents.LEGACY_IDS}
 VALID_STATUSES = {"active", "fulfilled", "released"}
 VALID_VISIBILITIES = {"shared", "private"}
 
@@ -77,8 +78,7 @@ async def ensure_wish_schema() -> None:
 
 
 def normalize_author(author: str) -> str:
-    value = (author or "user").strip().lower()
-    return value if value in VALID_AUTHORS else "user"
+    return author if author == "user" else residents.require_actor(author)
 
 
 def normalize_status(status: str) -> str:

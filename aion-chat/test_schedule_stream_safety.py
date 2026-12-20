@@ -86,7 +86,10 @@ class ScheduleStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
             row_factory = None
 
             async def execute(self, sql, params=()):
-                return _Cursor()
+                cursor = _Cursor()
+                if sql.startswith("SELECT type FROM chatroom_rooms") and params == ("room-sched",):
+                    cursor.fetchone = AsyncMock(return_value=("connor_1v1",))
+                return cursor
 
             async def commit(self):
                 return None

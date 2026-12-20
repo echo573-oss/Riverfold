@@ -14,6 +14,19 @@ from test_album import sample_image
 
 
 class CodexImageTests(unittest.IsolatedAsyncioTestCase):
+    async def _wait_event_or_task(self, event: asyncio.Event, task: asyncio.Task, timeout: float = 2.0):
+        waiter = asyncio.create_task(event.wait())
+        try:
+            done, _ = await asyncio.wait({waiter, task}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                raise TimeoutError("等待后台测试事件超时")
+            if task in done and not event.is_set():
+                await task
+                raise AssertionError("后台任务在触发事件前提前结束")
+        finally:
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+
     async def test_stalled_image_yields_to_waiting_image_before_retry(self):
         import codex_image_gen as provider
         first_started = asyncio.Event()
@@ -32,14 +45,16 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
                     'status': 'completed', 'result': base64.b64encode(sample_image()).decode()})
             finally:
                 active.remove(actor)
-        with patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': '.'}), \
+        with patch.object(provider, '_CODEX_SCRIPT', 'codex'), \
+                patch.object(provider, 'image_command', return_value=['codex']), \
+                patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': '.'}), \
                 patch.object(provider, 'stream_codex_app_server', stream), \
                 patch.object(provider, 'CODEX_IMAGE_QUEUE_TURN', 0.03, create=True), \
                 patch.object(provider, 'CODEX_IMAGE_FIRST_ATTEMPT_TIMEOUT', 2), \
                 patch.object(provider, 'save_generated_image', new=AsyncMock(return_value='photo.png')):
             first = asyncio.create_task(provider.generate_codex_image('first'))
-            await first_started.wait()
             try:
+                await self._wait_event_or_task(first_started, first)
                 async with asyncio.timeout(1):
                     await asyncio.gather(first, provider.generate_codex_image('second'))
             finally:
@@ -67,7 +82,9 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn('A', transparent.getbands())
                 yield CodexAppServerEvent('image', image={
                     'status': 'completed', 'result': base64.b64encode(sample_image()).decode()})
-            with patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': directory}), \
+            with patch.object(provider, '_CODEX_SCRIPT', 'codex'), \
+                    patch.object(provider, 'image_command', return_value=['codex']), \
+                    patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': directory}), \
                     patch.object(provider, 'stream_codex_app_server', stream), \
                     patch.object(provider, 'save_generated_image', new=AsyncMock()):
                 await provider.generate_codex_image('group', references=[
@@ -85,21 +102,30 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
             await finish.wait()
             yield CodexAppServerEvent('image', image={
                 'status': 'completed', 'result': base64.b64encode(sample_image()).decode()})
-        with patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': '.'}), \
+        with patch.object(provider, '_CODEX_SCRIPT', 'codex'), \
+                patch.object(provider, 'image_command', return_value=['codex']), \
+                patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': '.'}), \
                 patch.object(provider, 'stream_codex_app_server', stream), \
                 patch.object(provider, 'CODEX_IMAGE_QUEUE_TURN', 0.04), \
                 patch.object(provider, 'save_generated_image', new=AsyncMock()):
             first = asyncio.create_task(provider.generate_codex_image('first'))
-            await started.wait()
-            waiting = asyncio.create_task(provider.generate_codex_image('cancelled'))
-            await asyncio.sleep(0)
-            waiting.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await waiting
-            await asyncio.sleep(0.08)
-            finish.set()
-            await first
-            await provider.generate_codex_image('next')
+            waiting = None
+            try:
+                await self._wait_event_or_task(started, first)
+                waiting = asyncio.create_task(provider.generate_codex_image('cancelled'))
+                await asyncio.sleep(0)
+                waiting.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await waiting
+                await asyncio.sleep(0.08)
+                finish.set()
+                await asyncio.wait_for(first, timeout=2)
+                await provider.generate_codex_image('next')
+            finally:
+                for task in (waiting, first):
+                    if task is not None and not task.done():
+                        task.cancel()
+                await asyncio.gather(*(t for t in (waiting, first) if t is not None), return_exceptions=True)
         self.assertEqual(calls, ['first', 'next'])
 
     async def test_chat_timeout_is_not_swallowed(self):
@@ -256,7 +282,8 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
                 path = Path(tmp) / f'{i}.png'
                 path.write_bytes(sample_image())
                 refs.append({'name': name, 'path': str(path)})
-            with patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': tmp}), \
+            with patch.object(provider, '_CODEX_SCRIPT', 'codex'), \
+                    patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': tmp}), \
                     patch.object(provider, '_build_codex_chat_command', return_value=['node', 'codex.js', '-c', 'features.image_generation=false', 'app-server', '--stdio']), \
                     patch.object(provider, 'stream_codex_app_server', stream), \
                     patch.object(provider, 'save_generated_image', new=AsyncMock(return_value='album/picture.png')) as save:

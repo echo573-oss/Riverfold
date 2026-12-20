@@ -173,7 +173,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                     "build_aion_group_context": AsyncMock(return_value=([], {})),
                     "build_connor_group_context": AsyncMock(return_value=([], {})),
                     "build_connor_1v1_context": AsyncMock(return_value=([], {})),
-                    "_get_room_type": AsyncMock(return_value="group"),
+                    "_get_room_type": AsyncMock(return_value="connor_1v1" if route == "connor_private" else "group"),
                     "stream_ai": stream, "_stream_connor_model": stream,
                     "resolve_model_transport_mode": lambda _: "legacy",
                     "TTSStreamer": make_streamer, "_save_msg": save,
@@ -316,6 +316,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
         with ExitStack() as stack:
             for name, value in {
                 "build_aion_group_context": AsyncMock(return_value=([], {})),
+                "_get_room_type": AsyncMock(return_value="group"),
                 "_process_voice_attachments": MagicMock(),
                 "stream_ai": stream,
                 "resolve_model_transport_mode": MagicMock(return_value="legacy"),
@@ -343,6 +344,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(chatroom_routes, "load_chatroom_config", return_value={"reply_order": "aion"}),
             patch.object(chatroom_routes, "instant_digest", new=AsyncMock(return_value={})),
+            patch.object(chatroom_routes, "_get_room_type", new=AsyncMock(return_value="group")),
             patch.object(chatroom_routes, "build_aion_group_context", new=AsyncMock(side_effect=RuntimeError("context unavailable"))),
             patch.object(chatroom_routes, "_save_msg", new=AsyncMock(return_value={"id": "failure"})) as save,
             patch.object(chatroom_routes, "_load_room_and_messages", new=AsyncMock(return_value=({}, []))),
@@ -361,6 +363,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
         with ExitStack() as stack:
             for name, value in {
                 "build_aion_group_context": AsyncMock(return_value=([], {})),
+                "_get_room_type": AsyncMock(return_value="group"),
                 "_process_voice_attachments": MagicMock(), "stream_ai": stream,
                 "resolve_model_transport_mode": MagicMock(return_value="legacy"),
                 "TTSStreamer": MagicMock(return_value=tts),

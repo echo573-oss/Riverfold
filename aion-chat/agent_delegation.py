@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import residents
 import asyncio
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -150,27 +151,8 @@ def _is_enabled() -> bool:
 
 def resolve_actor_label(actor: str) -> str:
     """动态解析人格显示名，不硬编码人格名称与数量。"""
-    norm = str(actor or "").strip()
-    if not norm:
-        return "AI"
-    try:
-        import autonomy
-        label = autonomy._actor_label(norm)
-        if label:
-            return str(label)
-    except Exception:
-        pass
-    try:
-        from chatroom import get_chatroom_names
-        _, aion_name, connor_name = get_chatroom_names()
-        low = norm.lower()
-        if low == "aion" and aion_name:
-            return aion_name
-        if low == "connor" and connor_name:
-            return connor_name
-    except Exception:
-        pass
-    return norm
+    from chatroom import get_chatroom_names
+    return residents.legacy_directory(get_chatroom_names()).history(actor).name
 
 
 def _resolve_python_executable() -> str:
@@ -491,7 +473,9 @@ class AgentDelegationManager:
         *,
         base_dir: Path | None = None,
         uploads_dir: Path | None = None,
+        require_actor: Callable[[str], str] = residents.require_actor,
     ) -> None:
+        self.require_actor = require_actor
         self.registry = ExecutorRegistry()
         self.registry.register(AntigravityDesktopAdapter())
         self._heartbeats: dict[str, float] = {}
@@ -862,7 +846,12 @@ class AgentDelegationManager:
         now: float | None = None,
     ) -> tuple[dict[str, Any] | None, str]:
         """校验权限、在线状态、频率与防重后入队，返回 (task, error_reason)。"""
-        clean_actor = str(actor or "").strip() or "aion"
+        try:
+            clean_actor = self.require_actor(actor)
+        except residents.IdentityError:
+            return None, "人格未注册或委托权限已关闭"
+        if source_type not in ("private", "chatroom") or (source_type == "chatroom" and not source_id):
+            return None, "缺少有效的委托来源"
         clean_title = (title or "").strip()[:120] or "委托任务"
         clean_intent = (intent or "").strip()[:4000]
         if not clean_intent:
@@ -1128,6 +1117,7 @@ class AgentDelegationManager:
                 conn.commit()
                 return None
 
+            self.require_actor(row["actor"])
             action = "revise" if row["status"] == "pending_revise" else "create"
             conn.execute(
                 """
@@ -1431,7 +1421,15 @@ class AgentDelegationManager:
         import autonomy
         return await autonomy._call_actor(actor, messages)
 
+    def _require_host_actor(self, task):
+        # 队列策略可以收紧准入，但不能替现役宿主授予人格或投递权限。
+        key = task.get("actor")
+        if self.require_actor(key) != key:
+            raise residents.IdentityError()
+        return residents.require_actor(key)
+
     async def _review_with_actor(self, task: dict[str, Any], report: dict[str, Any]) -> dict[str, Any]:
+        self._require_host_actor(task)
         prompt = self._build_review_prompt(task, report)
         messages: list[dict[str, Any]] = [
             {
@@ -1456,12 +1454,14 @@ class AgentDelegationManager:
         cleaned = (content or "").strip()
         if not cleaned:
             return
-        actor = str(task.get("actor") or "aion").strip()
+        actor = self._require_host_actor(task)
         source_type = str(task.get("source_type") or "private").strip()
         source_id = str(task.get("source_id") or "").strip()
 
         import autonomy
-        if source_type == "chatroom" and source_id:
+        if source_type == "chatroom":
+            if not source_id:
+                raise residents.IdentityError()
             await autonomy._save_autonomy_chatroom_message(
                 source_id,
                 actor,
@@ -1469,6 +1469,8 @@ class AgentDelegationManager:
                 attachments=attachments or [],
             )
             return
+        if source_type != "private":
+            raise residents.IdentityError()
         await autonomy._save_private_message(
             actor,
             cleaned,
@@ -1481,6 +1483,7 @@ class AgentDelegationManager:
         if not task or task["status"] in ("cancelled", "cancelling"):
             return {"ok": False, "error": "task_cancelled_or_missing"}
 
+        self._require_host_actor(task)
         reports = self.list_reports(task_id)
         report = next((r for r in reports if r["id"] == report_id), reports[-1] if reports else None)
         if not report:
@@ -1488,6 +1491,8 @@ class AgentDelegationManager:
 
         try:
             verdict = await self._review_with_actor(task, report)
+        except residents.IdentityError:
+            raise
         except Exception as exc:
             log.warning("Backstage review failed for %s: %s", task_id, exc)
             verdict = {}
@@ -1496,6 +1501,8 @@ class AgentDelegationManager:
         latest_task = self.get_task(task_id)
         if not latest_task or latest_task["status"] in ("cancelled", "cancelling"):
             return {"ok": False, "error": "task_cancelled_during_review"}
+        if self._require_host_actor(latest_task) != task["actor"]:
+            raise residents.IdentityError()
 
         cfg = self.get_config()
         max_revisions = int((cfg.get("limits") or {}).get("max_revisions", 2))
@@ -1582,6 +1589,7 @@ class AgentDelegationManager:
             try:
                 await self._deliver_actor_message(task, user_message, attachments=attachments)
             except Exception as exc:
+                notify_user = False
                 log.warning("Failed to deliver delegation message for %s: %s", task_id, exc)
 
         return {

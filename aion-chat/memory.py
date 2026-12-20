@@ -2,6 +2,8 @@
 向量记忆库：embedding、recall、手动总结、本地前置路由
 """
 
+import residents
+import resident_scenes as scenes
 from reply_timing import timed
 from collections import OrderedDict
 import contextlib
@@ -155,6 +157,7 @@ async def insert_private_memory_records(
     db, conv_id, user_msg_id, ai_msg_id, reply_ts, records,
     *, cover: bool = True, source_label: str | None = None,
 ):
+    residents.require_coverage(OWNER_MAIN)
     if not records:
         return []
 
@@ -430,7 +433,7 @@ async def _fetch_source_rows_by_ids(source_ids: list[str], user_name: str, ai_na
             prefix, raw_id = source_id.split(":", 1)
             if prefix == "private":
                 cur = await db.execute(
-                    "SELECT id, role, content, created_at FROM messages WHERE id=?",
+                    "SELECT id, role, content, created_at FROM messages WHERE id=? AND role IN ('user','assistant')",
                     (raw_id,),
                 )
                 row = await cur.fetchone()
@@ -443,7 +446,8 @@ async def _fetch_source_rows_by_ids(source_ids: list[str], user_name: str, ai_na
                     })
             elif prefix == "chatroom":
                 cur = await db.execute(
-                    "SELECT id, sender, content, created_at FROM chatroom_messages WHERE id=? AND sender != 'system'",
+                    "SELECT id, sender, content, created_at FROM chatroom_messages m WHERE id=? AND sender != 'system' "
+                    f"AND {scenes.source_filter(residents.PRIMARY)}",
                     (raw_id,),
                 )
                 row = await cur.fetchone()
@@ -831,8 +835,9 @@ async def fetch_source_details(memories: list[dict], keywords: list[str]) -> str
             group_room = await cur.fetchone()
             if group_room:
                 cur = await db.execute(
-                    "SELECT sender, content, created_at FROM chatroom_messages "
-                    "WHERE room_id = ? AND created_at >= ? AND created_at <= ? AND sender != 'system' "
+                    "SELECT sender, content, created_at FROM chatroom_messages m "
+                    f"WHERE {scenes.source_filter(residents.PRIMARY)} AND room_id = ? "
+                    "AND created_at >= ? AND created_at <= ? AND sender != 'system' "
                     "ORDER BY created_at ASC",
                     (group_room["id"], start_ts, end_ts),
                 )
@@ -1294,10 +1299,10 @@ def _resolve_local_first_responder(
     if not participant_names:
         return "random"
 
-    names = {
-        "aion": str(participant_names.get("aion") or "").strip(),
-        "connor": str(participant_names.get("connor") or "").strip(),
-    }
+    names = {key: str(participant_names.get(key) or "").strip() for key in residents.LEGACY_IDS}
+    labels = [name.casefold() for name in names.values()]
+    if len(set(labels)) != len(labels) or str(participant_names.get("user") or "").strip().casefold() in labels:
+        return "random"
     ordered = []
     for actor, name in names.items():
         ordered.extend(
@@ -2092,6 +2097,7 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False, force
             )
             for r in await cur.fetchall():
                 d = dict(r)
+                scenes.require_member(scenes.GROUP, d["sender"])
                 # 映射 sender → role（主 AI 视角）
                 d["role"] = "assistant" if d["sender"] == "aion" else "user"
                 d["_source"] = "group"

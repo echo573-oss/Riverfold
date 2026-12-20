@@ -2,6 +2,8 @@
 朋友圈 API：列表查询、发布、删除、点赞/踩、评论、AI 自动回复
 """
 
+import residents
+from memory_store import ROOM_TABLE, ROOM_SCOPE
 from generation_control import spawn_generation_task
 
 import time, json, asyncio, random, re
@@ -180,6 +182,7 @@ async def _get_recent_context_messages(who: str, limit: int = 30) -> list[dict]:
     """获取指定 AI 角色最近的聊天上下文（私聊+群聊合并排序）。
     who: 'aion' 或 'connor'
     """
+    residents.require_actor(who)
     user_name, ai_name, connor_name = _get_names()
     name_map = {"user": user_name, "aion": ai_name, "connor": connor_name}
     messages = []
@@ -234,6 +237,7 @@ async def _get_recent_context_messages(who: str, limit: int = 30) -> list[dict]:
 
 async def _get_recent_memories(who: str, limit: int = 5) -> list[str]:
     """获取指定 AI 角色最近的记忆"""
+    residents.require_actor(who)
     memories = []
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
@@ -247,8 +251,7 @@ async def _get_recent_memories(who: str, limit: int = 5) -> list[str]:
         else:
             # Connor 聊天室记忆
             cur = await db.execute(
-                "SELECT content FROM chatroom_memories "
-                "WHERE scope IN ('connor', 'group') "
+                f"SELECT content FROM {ROOM_TABLE} WHERE {ROOM_SCOPE} "
                 "ORDER BY created_at DESC LIMIT ?", (limit,)
             )
             memories.extend([row["content"] for row in await cur.fetchall()])
@@ -376,6 +379,7 @@ def _build_moment_reply_messages(
 
 async def _ai_reply_to_moment(who: str, moment_id: str, target_comment_id: str = None):
     """让指定的 AI 角色回复朋友圈或评论"""
+    residents.require_actor(who)
     moment = await _get_moment_with_comments(moment_id)
     if not moment:
         return

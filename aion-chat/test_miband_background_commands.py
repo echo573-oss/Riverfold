@@ -61,7 +61,8 @@ class MiBandBackgroundCommandTest(unittest.IsolatedAsyncioTestCase):
     async def test_chatroom_processor_dispatches_band_command(self):
         band_processor = AsyncMock(return_value="群里叫你")
         queue = asyncio.Queue()
-        with patch.object(chatroom, "process_wechat_outbound_commands", AsyncMock(return_value=("群里叫你 [BAND_NOTE_SINGLE:看手环]", []))), \
+        with patch.object(chatroom, "_get_room_type", AsyncMock(return_value="group")), \
+             patch.object(chatroom, "process_wechat_outbound_commands", AsyncMock(return_value=("群里叫你 [BAND_NOTE_SINGLE:看手环]", []))), \
              patch.object(chatroom, "process_schedule_commands", AsyncMock(side_effect=lambda text, *args, **kwargs: text)), \
              patch("routes.chat._process_home_commands", AsyncMock(side_effect=lambda text: text)), \
              patch.object(chatroom, "handle_luckin_commands", AsyncMock(side_effect=lambda text: (text, []))), \

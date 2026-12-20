@@ -121,7 +121,17 @@ class GenerationControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([queues[0].get_nowait()['type'] for _ in range(queues[0].qsize())], ['stopped', 'done'])
 
     async def test_chatroom_http_stop_closes_real_reply_pipeline_without_tools(self):
+        import aiosqlite
         from routes import chatroom
+        # 回复入口会独立核对数据库里的当前房型，不能只提供加载历史时的房间快照。
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(root) / "room.db"
+        async with aiosqlite.connect(path) as db:
+            await db.executescript("""
+                CREATE TABLE chatroom_rooms(id TEXT PRIMARY KEY, type TEXT);
+                INSERT INTO chatroom_rooms VALUES ('test-room','connor_1v1');
+            """)
+        self.enterContext(patch.object(chatroom, "get_db", lambda: aiosqlite.connect(path)))
         app = FastAPI()
         app.include_router(chatroom.router)
         ready, closed = asyncio.Event(), asyncio.Event()

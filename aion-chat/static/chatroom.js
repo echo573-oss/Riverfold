@@ -5302,6 +5302,8 @@ composer.addEventListener('submit', async (e) => {
   const text = inputEl.value.trim() || (rpsRoundId ? '来猜拳吧' : '');
   if (pendingAttachments.some(a => a.uploading)) { toast('图片或附件还在上传，请稍等'); return; }
   if ((!text && !pendingAttachments.length) || !currentRoom || isSending) return;
+  const transferProblem = crTransferProblem(text);
+  if (transferProblem) { toast(transferProblem); return; }
   if (typeof crHistoryPager !== 'undefined' && crHistoryPager?.hasNewer) {
     const submittingRoomId = currentRoom.id;
     const ok = await crHistoryPager.ensureLatestBeforeAction();
@@ -8528,8 +8530,23 @@ function crCloseWhisper() { document.getElementById('crWhisperModal').classList.
 
 let crTransferTarget = 'connor'; // 'connor' | 'aion'
 
+function crTransferProblem(text) {
+  const direct = currentRoom?.type === 'connor_1v1';
+  const names = direct ? [crConnorName] : [crConnorName, crAiName];
+  const label = name => name.trim().toLowerCase();
+  for (const [, target] of text.matchAll(/\[转账(?:给([^：:]+?))?[：:]\s*-?\d+(?:\.\d+)?\s*元\]/g)) {
+    if (!target && !direct) return '群聊转账需要指定收款人，请从转账窗口选择。';
+    if (!target) continue;
+    const count = names.filter(name => label(name) === label(target)).length;
+    if (!count) return '收款人不在当前聊天的可选范围内，请重新选择。';
+    if (count > 1 || label(target) === label(crUserName)) return '有成员同名，无法确认收款人，请先区分名字。';
+  }
+  return '';
+}
+
 function crOpenTransferDialog() {
   crTransferTarget = 'connor';
+  document.getElementById('crTransferTargetAion').hidden = currentRoom?.type !== 'group';
   document.getElementById('crTransferTargetConnor').textContent = crConnorName;
   document.getElementById('crTransferTargetAion').textContent = crAiName;
   document.getElementById('crTransferTargetConnor').classList.add('active');
@@ -8541,6 +8558,7 @@ function crOpenTransferDialog() {
 }
 
 function crSwitchTransferTarget(target) {
+  if (target !== 'connor' && !(target === 'aion' && currentRoom?.type === 'group')) return;
   crTransferTarget = target;
   const name = target === 'aion' ? crAiName : crConnorName;
   document.getElementById('crTransferDialogTitle').textContent = `给【${name}】转账`;
@@ -8558,6 +8576,8 @@ function crConfirmTransfer() {
   const n = Number(val);
   const targetName = crTransferTarget === 'aion' ? crAiName : crConnorName;
   const tag = `[转账给${targetName}：${n}元]`;
+  const problem = crTransferProblem(tag);
+  if (problem) { toast(problem); return; }
   const cur = inputEl.value;
   inputEl.value = cur ? cur + ' ' + tag : tag;
   resizeInput();

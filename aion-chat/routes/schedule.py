@@ -9,6 +9,7 @@ from typing import Optional
 
 import aiosqlite
 from database import get_db
+import residents
 from schedule import get_schedule_origin_name
 from schedule_history import fetch_schedule_history, finish_schedule
 from ws import manager
@@ -37,7 +38,10 @@ async def list_schedules(status: Optional[str] = Query(None)):
             cur = await db.execute("SELECT * FROM schedules WHERE type!='proactive' ORDER BY trigger_at")
             rows = [dict(r) for r in await cur.fetchall()]
         for row in rows:
-            row["origin_name"] = get_schedule_origin_name(row.get("origin"))
+            try:
+                row["origin_name"] = get_schedule_origin_name(row.get("origin"))
+            except residents.IdentityError:
+                row["origin_name"] = "未知来源"
         return rows
 
 

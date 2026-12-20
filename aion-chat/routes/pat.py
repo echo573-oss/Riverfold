@@ -1,5 +1,6 @@
 """Sender-authored avatar pats, stored as ordinary transcript notices."""
 
+import resident_scenes as scenes
 import time
 from typing import Literal
 from uuid import uuid4
@@ -79,9 +80,7 @@ async def save_pat(
         parent = await cursor.fetchone()
         if not parent:
             raise HTTPException(404, "聊天不存在")
-        allowed = {"user", "aion"} if private else (
-            {"user", "connor"} if parent[0] == "connor_1v1" else {"user", "aion", "connor"}
-        )
+        allowed = scenes.PRIVATE_MEMBERS if private else scenes.members(parent[0])
         if body.target not in allowed or actor not in allowed:
             raise HTTPException(400, "这个人不在当前聊天里")
         if actor != "user" and not is_capability_enabled("pat"):

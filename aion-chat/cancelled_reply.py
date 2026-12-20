@@ -1,4 +1,6 @@
 """Persist visible partial replies without invoking tools, links, or speech."""
+import residents
+import resident_scenes as scenes
 import json
 import time
 
@@ -23,6 +25,7 @@ async def save_cancelled_replies(scope, clean_text):
                 message = dict(id=partial['id'], conv_id=scope.target, role='assistant', content=text, created_at=now, attachments=[])
                 table, key, target_table = 'messages', 'conv_id', 'conversations'
             else:
+                await scenes.check_room(db, scope.target, residents.require_actor(partial["sender"]))
                 cursor = await db.execute(
                     'INSERT OR IGNORE INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)',
                     (partial['id'], scope.target, partial['sender'], text, now, '[]'))

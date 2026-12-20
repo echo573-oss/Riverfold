@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+import residents
+import resident_scenes as scenes
 import json
 from typing import Literal, Sequence
 
@@ -33,7 +35,61 @@ def store_table_and_scope(store: str | None) -> tuple[str, str]:
     checked = require_store(store)
     if checked == "main":
         return "memories", "1=1"
-    return "chatroom_memories", "scope='connor'"
+    return "chatroom_memories", f"scope='{residents.COMPANION}'"
+
+
+# 老聊天室管理接口没有 owner 参数，只能管理原有的单一作用域。
+ROOM_TABLE, ROOM_SCOPE = store_table_and_scope("chatroom")
+
+
+async def source_rows(db, store, ids=None, start=None, end=None, page=None, limit=50):
+    """按记忆库核对原文的房型、读者和作者，保留系统事件。"""
+    store = require_store(store)
+    reader = residents.PRIMARY if store == "main" else residents.COMPANION
+    residents.require_actor(reader)
+    queries, all_args = [], []
+    if ids is not None and not ids:
+        return ([], 0) if page else []
+    for namespace in (('private', 'chatroom') if store == 'main' else ('chatroom',)):
+        args = []
+        # 旧库无稳定 ID 的消息可由历史搜索回看，但不能作为可保存的原文候选。
+        where = ["m.id IS NOT NULL AND m.id != ''"]
+        if namespace == 'private':
+            where.append(scenes.PRIVATE_HISTORY)
+            sql = "SELECT 'private:'||m.id AS id,m.role,m.content,m.created_at,m.conv_id AS window_id FROM messages m"
+        else:
+            sql = "SELECT 'chatroom:'||m.id AS id,m.sender AS role,m.content,m.created_at,m.room_id AS window_id FROM chatroom_messages m JOIN chatroom_rooms r ON r.id=m.room_id"
+            where.append(scenes.history_filter(reader))
+        if ids is not None:
+            raw_ids = [v.split(':', 1)[1] for v in ids if v.startswith(namespace + ':')]
+            if not raw_ids:
+                continue
+            where.append("m.id IN (SELECT value FROM json_each(?))")
+            args.append(json.dumps(raw_ids))
+        else:
+            where.append('m.created_at>=? AND m.created_at<=?')
+            args.extend([start, end])
+        queries.append(sql + ' WHERE ' + ' AND '.join(where))
+        all_args.extend(args)
+    if not queries:
+        return ([], 0) if page else []
+    union = ' UNION ALL '.join(queries)
+    total = (await (await db.execute(f'SELECT COUNT(*) FROM ({union})', all_args)).fetchone())[0] if page else 0
+    sql = f'SELECT * FROM ({union}) ORDER BY created_at,id'
+    if page:
+        sql += ' LIMIT ? OFFSET ?'
+        all_args.extend([limit, (page-1)*limit])
+    rows = [dict(row) for row in await (await db.execute(sql, all_args)).fetchall()]
+    return (rows, total) if page else rows
+
+
+async def legacy_source_selection(db, store, requested):
+    """旧编辑器不展示系统事件；失效或越界的来源不得变成清空操作。"""
+    ids = list(dict.fromkeys(value.strip() for value in requested))
+    rows = await source_rows(db, store, ids=ids)
+    if {row["id"] for row in rows if row["role"] != "system"} != set(ids):
+        raise residents.IdentityError()
+    return (ids, rows[0]["created_at"] if rows else None, rows[-1]["created_at"] if rows else None)
 
 
 def store_select_columns(store: str | None) -> str:

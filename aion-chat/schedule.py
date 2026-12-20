@@ -5,6 +5,8 @@
 - 所有日程持久化在 SQLite schedules 表，重启后自动恢复
 """
 
+import residents
+import resident_scenes as scenes
 import asyncio, json, time, threading, logging, re
 from datetime import datetime
 
@@ -211,7 +213,7 @@ SCHEDULE_LIST_CMD = re.compile(
 def get_schedule_origin_name(origin: str | None) -> str:
     """Return the configured display name for the schedule creator."""
     wb = load_worldbook()
-    origin = (origin or "aion").strip().lower()
+    residents.schedule_actor(origin)
     if origin == "connor":
         try:
             from chatroom import load_chatroom_config
@@ -332,12 +334,20 @@ class ScheduleManager:
                 (PROACTIVE_TYPE, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
             )
             due_proactive = [dict(r) for r in await cur.fetchall()]
-        for item in due_alarms:
-            await self._fire_alarm(item)
-        for item in due_monitors:
-            await self._fire_monitor(item)
-        for item in due_proactive:
-            await self._fire_monitor(item)
+        for item in due_alarms + due_monitors + due_proactive:
+            try:
+                if item["type"] == "alarm":
+                    await self._fire_alarm(item)
+                else:
+                    await self._fire_monitor(item)
+            except residents.IdentityError:
+                # 不改投其他人。只有仍处于待执行状态的条目可以取消，已触发的闹铃不重复结算。
+                async with connect_db(DB_PATH) as db:
+                    changed = await finish_schedule(db, item["id"], "cancelled")
+                    await db.commit()
+                if changed:
+                    await manager.broadcast({"type": "schedule_changed"})
+                log.warning("日程的身份或投递窗口已失效，未向聊天发送消息")
 
     def _resolve_target(self, item: dict) -> dict:
         """根据日程来源和用户最后活跃窗口，确定响应目标。
@@ -345,7 +355,8 @@ class ScheduleManager:
           {"type": "private", "conv_id": ...}
           或 {"type": "chatroom", "room_id": ...}
         """
-        origin = item.get("origin", "aion")
+        origin = item.get("origin", residents.PRIMARY)
+        residents.schedule_actor(origin)
         if origin == "connor":
             room_id = manager.get_connor_last_active()
             if room_id:
@@ -366,6 +377,22 @@ class ScheduleManager:
                 return {"type": "chatroom", "room_id": origin_room}
             return {"type": "private"}
 
+    async def _checked_target(self, item):
+        sender = residents.schedule_actor(item.get("origin", residents.PRIMARY))
+        if item.get("type") == "monitor":
+            async with connect_db(DB_PATH) as db:
+                if not await (await db.execute(
+                    "SELECT 1 FROM schedules WHERE id=? AND status='active'", (item["id"],)
+                )).fetchone():
+                    return None
+        target = self._resolve_target(item)
+        if target["type"] == "chatroom":
+            async with get_db() as db:
+                await scenes.check_room(db, target["room_id"], sender)
+        elif sender != residents.PRIMARY:
+            raise residents.IdentityError()
+        return target, sender
+
     async def fire_app_supervision_checkpoint(
         self,
         group: dict,
@@ -374,7 +401,7 @@ class ScheduleManager:
         checkpoint_minutes: int,
     ) -> None:
         display_name = str(group.get("displayName") or group.get("groupId") or "应用")
-        role_id = "connor" if group.get("roleId") == "connor" else "aion"
+        role_id = residents.require_actor(group.get("roleId", residents.PRIMARY))
         role_name = get_schedule_origin_name(role_id)
         minutes = int(checkpoint_minutes)
         capture_requested_at = time.time()
@@ -467,6 +494,7 @@ class ScheduleManager:
         system_atts: list | None = None,
     ):
         """将系统消息和 AI 回复保存到聊天室（群聊/Connor 私聊）"""
+        residents.require_actor(sender)
         system_atts = list(system_atts or [])
         if sys_content:
             if ai_msg_id and not any(
@@ -484,34 +512,28 @@ class ScheduleManager:
             system_att_json = (
                 json.dumps(system_atts, ensure_ascii=False) if system_atts else "[]"
             )
-            async with get_db() as db:
-                await db.execute(
-                    "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-                    (
-                        sys_msg_id,
-                        room_id,
-                        "system",
-                        sys_content,
-                        now,
-                        system_att_json,
-                    ),
-                )
-                await db.commit()
             sys_msg = {"id": sys_msg_id, "room_id": room_id, "sender": "system",
-                       "content": sys_content, "created_at": now,
-                       "attachments": system_atts}
-            await manager.broadcast({"type": "chatroom_msg_created", "data": sys_msg})
+                       "content": sys_content, "created_at": now, "attachments": system_atts}
 
         now2 = time.time()
         music_atts = await with_band_vibration_attachment(ai_msg_id, music_atts)
         att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
         async with get_db() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            await scenes.check_room(db, room_id, sender)
+            if sys_content:
+                await db.execute(
+                    "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
+                    (sys_msg_id, room_id, "system", sys_content, now, system_att_json),
+                )
             await db.execute(
                 "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments, reasoning_content) VALUES (?,?,?,?,?,?,?)",
                 (ai_msg_id, room_id, sender, ai_text, now2, att_json, reasoning_content),
             )
             await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (now2, room_id))
             await db.commit()
+        if sys_content:
+            await manager.broadcast({"type": "chatroom_msg_created", "data": sys_msg})
         ai_msg = {"id": ai_msg_id, "room_id": room_id, "sender": sender,
                   "content": ai_text, "created_at": now2, "attachments": music_atts,
                   "reasoning_content": reasoning_content}
@@ -522,7 +544,7 @@ class ScheduleManager:
         sid = item["id"]
         content = item["content"]
         trigger_at = item["trigger_at"]
-        origin = item.get("origin", "aion")
+        origin = item.get("origin", residents.PRIMARY)
         is_proactive = item.get("type") == PROACTIVE_TYPE
         is_app_checkpoint = bool(item.get("_app_supervision_checkpoint"))
         checkpoint_display = str(item.get("_app_supervision_display") or "").strip()
@@ -551,11 +573,14 @@ class ScheduleManager:
             })
             await manager.broadcast({"type": "schedule_changed"})
 
-        # ── 确定响应目标 ──
-        target = self._resolve_target(item)
+        # 先兑现闹铃本身；聊天跟进需要另行核对原来的投递目标，不能改投到其他窗口。
+        try:
+            target, sender = await self._checked_target(item)
+        except residents.IdentityError:
+            log.warning("闹铃的投递窗口已失效，未向聊天发送消息")
+            return
         is_chatroom = target["type"] == "chatroom"
-        target_room_id = (target.get("room_id") or None) if is_chatroom else None
-        sender = "connor" if origin == "connor" else "aion"
+        target_room_id = target.get("room_id") if is_chatroom else None
 
         # ── 组装 Prompt 调用 Core（与 camera._call_core 一致） ──
         wb = load_worldbook()
@@ -877,8 +902,14 @@ class ScheduleManager:
         sid = item["id"]
         content = item["content"]
         trigger_at = item["trigger_at"]
-        origin = item.get("origin", "aion")
+        origin = item.get("origin", residents.PRIMARY)
         is_proactive = item.get("type") == PROACTIVE_TYPE
+        delivery = await self._checked_target(item)
+        if delivery is None:
+            return
+        target, sender = delivery
+        is_chatroom = target["type"] == "chatroom"
+        target_room_id = target.get("room_id") if is_chatroom else None
         origin_name = get_schedule_origin_name(origin)
         log.info("firing monitor %s: %s @%s (origin=%s)", sid, content, trigger_at, origin)
 
@@ -893,12 +924,6 @@ class ScheduleManager:
             if not changed:
                 return
             await manager.broadcast({"type": "schedule_changed"})
-
-        # ── 确定响应目标 ──
-        target = self._resolve_target(item)
-        is_chatroom = target["type"] == "chatroom"
-        target_room_id = (target.get("room_id") or None) if is_chatroom else None
-        sender = "connor" if origin == "connor" else "aion"
 
         # 尝试截图。手机源必须等待本轮 request_id 对应的新照片。
         from camera import (
@@ -1259,6 +1284,7 @@ async def process_schedule_commands(full_text: str, conv_id: str = None, origin:
     origin_room_id: 群聊/Connor私聊的 room_id（空=Aion私聊创建）
     after_msg_id: 由某条 AI 回复里的指令产生时，前端应把系统提示显示在该回复下方
     """
+    residents.require_actor(origin)
     text = full_text
     actor_name = get_schedule_origin_name(origin)
 
@@ -1359,6 +1385,8 @@ async def _chatroom_sys_msg(room_id: str, content: str, after_msg_id: str = None
         order_atts.append({"type": "system_notice_order", "after_msg_id": after_msg_id})
     att_json = json.dumps(order_atts, ensure_ascii=False) if order_atts else "[]"
     async with get_db() as db:
+        await db.execute("BEGIN IMMEDIATE")
+        await scenes.check_room(db, room_id, "system")
         await db.execute(
             "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
             (msg_id, room_id, "system", content, now, att_json),
@@ -1426,6 +1454,7 @@ async def _process_background_reply_commands(
     ai_msg_id: str,
 ) -> str:
     """Run lightweight shared post-processing for background AI replies."""
+    residents.require_actor(sender)
     from capabilities import is_capability_enabled
     from context_builder import extract_image_command
     from generation_control import spawn_generation_task
@@ -1488,7 +1517,7 @@ async def _process_background_reply_commands(
     cleaned = await process_schedule_commands(
         cleaned,
         conv_id if target_type == "private" else None,
-        origin="connor" if sender == "connor" else "aion",
+        origin=sender,
         origin_room_id=(source_id or "") if target_type == "chatroom" else "",
         after_msg_id=ai_msg_id,
     )
@@ -1499,14 +1528,14 @@ async def _process_background_reply_commands(
     cleaned, supervision_command = await queue_app_supervision_reply_command(
         cleaned,
         source_message_id=ai_msg_id,
-        role_id="connor" if sender == "connor" else "aion",
+        role_id=sender,
         source_kind=f"background_{target_type}",
         source_ref=source_id or "",
     )
     await broadcast_app_supervision_command(supervision_command)
     from widget_control import process_widget_control_commands
     cleaned = await process_widget_control_commands(
-        cleaned, "connor" if sender == "connor" else "aion"
+        cleaned, sender
     )
     if image_prompt and source_id and is_capability_enabled("image_gen"):
         if target_type == "chatroom":
@@ -1528,6 +1557,7 @@ async def _get_schedule_info(sid: str) -> dict | None:
 
 
 async def _add_schedule(stype: str, trigger_at: str, content: str, origin: str = "aion", origin_room_id: str = ""):
+    residents.require_actor(origin)
     sid = f"sch_{int(time.time()*1000)}"
     now = time.time()
     trigger_at = trigger_at.replace("T", " ")

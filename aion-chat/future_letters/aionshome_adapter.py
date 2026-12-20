@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import resident_scenes as scenes
 import re
 import secrets
 import sqlite3
@@ -1712,6 +1713,7 @@ async def publish_future_letter_sealed_notice(
 
     msg_id = f"cm_{time.time_ns()}_fl_sealed"
     async with get_db() as db:
+        await scenes.check_room(db, target_scope, "system")
         await db.execute(
             "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
             (msg_id, target_scope, "system", content, created_at, att_json),

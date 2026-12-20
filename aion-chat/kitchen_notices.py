@@ -1,5 +1,6 @@
 """Persist meal decisions in the ordinary chat timeline, then broadcast after commit."""
 import json
+import resident_scenes as scenes
 import logging
 import time
 
@@ -29,6 +30,7 @@ async def record_notice(db, *, menu_id, proposal_id, meal, action, origin):
     attachments = [{'type':'system_model_context'}, {'type':'kitchen_decision','action':action,
                    'menu_id':menu_id,'proposal_id':proposal_id,'meal':meal['meal']}]
     if room:
+        await scenes.check_room(db, room[0], "system")
         await db.execute('INSERT INTO chatroom_messages (id,room_id,sender,content,attachments,created_at) VALUES (?,?,?,?,?,?)',
                          (msg_id,room[0],'system',text,json.dumps(attachments),now))
         await db.execute('UPDATE chatroom_rooms SET updated_at=? WHERE id=?', (now,room[0]))

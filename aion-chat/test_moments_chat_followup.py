@@ -62,6 +62,15 @@ class MomentChatFollowupParsingTests(unittest.TestCase):
 
 
 class LastActiveChatRoutingTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        import aiosqlite
+        db = await aiosqlite.connect(":memory:")
+        self.addAsyncCleanup(db.close)
+        await db.execute("CREATE TABLE chatroom_rooms(id TEXT, type TEXT)")
+        await db.execute("INSERT INTO chatroom_rooms VALUES ('room_active','group')")
+        from contextlib import nullcontext
+        self.enterContext(patch("autonomy.get_db", return_value=nullcontext(db)))
+
     async def test_connor_followup_uses_last_active_room(self):
         save_msg = AsyncMock(return_value={"id": "cm_test"})
         with (

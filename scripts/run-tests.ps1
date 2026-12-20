@@ -1,20 +1,20 @@
 ﻿<#
 .SYNOPSIS
-    AionsHome 测试入口：定向测试、快速 CI、扩展慢测与浏览器测试。
+    AionsHome 测试入口：定向测试、快速 CI、扩展慢测、浏览器测试与断点续跑。
 .DESCRIPTION
     -Profile fast：清单内的主站 unittest、pytest、JS、会客室单测和 Android JVM。
     -Profile slow：主站剩余 Python/JS、会客室剩余 Python（不含 Playwright）。
     -Profile browser：单独运行主站 Playwright 测试，含未以 _browser 命名的文件。
     真设备回归不由本脚本启动；按 aion-chat/docs/devices.md 准备 Android 并在真机操作。
     不传 Profile 时保留主站的 -Suite / -Name / -Filter 定向调用。
+    默认启用单用例超时与套件超时，超时或异常退出一律计入失败并清理子进程树。
+    大批量运行可搭配 -ChunkSize、-CheckpointDir、-Resume 实现分片隔离、增量落盘与断点续跑。
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Profile fast
 .EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Profile slow
-.EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Profile browser
-.EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Name test_reply_timing
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Suite python -ChunkSize 18 -CheckpointDir D:\Temp\run-ckpt -Resume
 #>
 param(
     [ValidateSet('fast', 'slow', 'browser')][string]$Profile,
@@ -23,6 +23,12 @@ param(
     [string]$Filter = 'test_*',
     # 可指定 CI 已配置的会客室专用环境，不回退到主站环境。
     [string]$LoungePython,
+    [int]$TestTimeoutSeconds = 120,
+    [int]$SuiteTimeoutSeconds = 600,
+    [int]$ChunkSize = 0,
+    [string]$CheckpointDir = '',
+    [switch]$Resume,
+    [switch]$PreflightOnly,
     [switch]$FailFast,
     [switch]$Quiet,
     [switch]$VerboseOutput
@@ -37,6 +43,10 @@ if ($Profile -and ($PSBoundParameters.ContainsKey('Suite') -or
 if ($Name -and $Name -notmatch '^test_[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$') {
     throw '-Name 必须是 test_ 开头的 unittest 模块名，也可以附带类和方法名。'
 }
+if ($TestTimeoutSeconds -lt 1) { throw '-TestTimeoutSeconds 必须大于等于 1。' }
+if ($SuiteTimeoutSeconds -lt 1) { throw '-SuiteTimeoutSeconds 必须大于等于 1。' }
+if ($ChunkSize -lt 0) { throw '-ChunkSize 不能为负数。' }
+if ($Resume -and -not $CheckpointDir) { throw '-Resume 必须配合 -CheckpointDir 使用。' }
 
 $showFullOutput = $VerboseOutput -and -not $Quiet
 $workspace = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -66,10 +76,10 @@ function Test-IsBrowserFile([string]$Name) {
         (Select-String -LiteralPath $path -Pattern '\bplaywright\b|PLAYWRIGHT_PATH' -Quiet))
 }
 
-$plan = [Collections.Generic.List[object]]::new()
+$rawPlan = [Collections.Generic.List[object]]::new()
 function Add-TestSuite([string]$Label, [string]$Mode, [string]$Root, [string[]]$Targets,
         [switch]$AllowEmpty, [switch]$Browser) {
-    $plan.Add([pscustomobject]@{
+    $rawPlan.Add([pscustomobject]@{
         Label = $Label; Mode = $Mode; Root = $Root; Targets = @($Targets | Where-Object { $_ })
         AllowEmpty = [bool]$AllowEmpty; Browser = [bool]$Browser
     })
@@ -114,42 +124,216 @@ if ($Profile) {
     }
 }
 
-function Invoke-Native([string]$Exe, [string[]]$Arguments, [switch]$TailOnly) {
-    if ($showFullOutput) { Write-Host ("  {0} {1}" -f $Exe, ($Arguments -join ' ')) -ForegroundColor DarkGray }
-    $previous = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $tail = [Collections.Generic.Queue[string]]::new()
-        & $Exe @Arguments 2>&1 | ForEach-Object {
-            $line = if ($_ -is [Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ }
-            if ($TailOnly -and -not $showFullOutput) {
-                if ($tail.Count -ge 45) { $null = $tail.Dequeue() }
-                $tail.Enqueue($line)
-            } else { Write-Host $line }
+$defaultAutoChunkThreshold = 25
+$defaultAutoChunkSize = 20
+$explicitChunkSize = $PSBoundParameters.ContainsKey('ChunkSize')
+
+$plan = [Collections.Generic.List[object]]::new()
+for ($s = 0; $s -lt $rawPlan.Count; $s++) {
+    $item = $rawPlan[$s]
+    $effectiveChunk = if ($explicitChunkSize) {
+        $ChunkSize
+    } elseif ($item.Mode -ne 'android' -and $item.Targets.Count -gt $defaultAutoChunkThreshold) {
+        $defaultAutoChunkSize
+    } else { 0 }
+    if ($effectiveChunk -gt 0 -and $item.Mode -ne 'android' -and $item.Targets.Count -gt $effectiveChunk) {
+        $totalChunks = [int][Math]::Ceiling($item.Targets.Count / [double]$effectiveChunk)
+        for ($c = 0; $c -lt $totalChunks; $c++) {
+            $start = $c * $effectiveChunk
+            $end = [Math]::Min($start + $effectiveChunk - 1, $item.Targets.Count - 1)
+            $slice = @($item.Targets[$start..$end])
+            $plan.Add([pscustomobject]@{
+                UnitId = ('suite-{0:00}-chunk-{1:00}' -f $s, $c)
+                Label = ('{0} [{1}/{2}]' -f $item.Label, ($c + 1), $totalChunks)
+                Mode = $item.Mode; Root = $item.Root; Targets = $slice
+                AllowEmpty = $item.AllowEmpty; Browser = $item.Browser
+            })
         }
-        $code = $LASTEXITCODE
-        if ($code -ne 0) { foreach ($line in $tail) { Write-Host $line } }
-        return $code
-    } finally {
-        $ErrorActionPreference = $previous
+    } else {
+        $plan.Add([pscustomobject]@{
+            UnitId = ('suite-{0:00}' -f $s)
+            Label = $item.Label; Mode = $item.Mode; Root = $item.Root; Targets = $item.Targets
+            AllowEmpty = $item.AllowEmpty; Browser = $item.Browser
+        })
     }
+}
+
+function Format-WinArg([string]$Arg) {
+    if ($null -eq $Arg -or $Arg -eq '') { return '""' }
+    if ($Arg -notmatch '[\s"]') { return $Arg }
+    $sb = [Text.StringBuilder]::new('"')
+    $slashes = 0
+    foreach ($ch in $Arg.ToCharArray()) {
+        if ($ch -eq '\') {
+            $slashes++
+        } elseif ($ch -eq '"') {
+            if ($slashes -gt 0) { $null = $sb.Append('\', $slashes * 2); $slashes = 0 }
+            $null = $sb.Append('\"')
+        } else {
+            if ($slashes -gt 0) { $null = $sb.Append('\', $slashes); $slashes = 0 }
+            $null = $sb.Append($ch)
+        }
+    }
+    if ($slashes -gt 0) { $null = $sb.Append('\', $slashes * 2) }
+    $null = $sb.Append('"')
+    return $sb.ToString()
+}
+
+function Stop-ProcessTree([int]$ProcessId) {
+    try {
+        $psi = [Diagnostics.ProcessStartInfo]::new('taskkill.exe', "/PID $ProcessId /T /F")
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $killer = [Diagnostics.Process]::Start($psi)
+        if ($killer) {
+            $null = $killer.WaitForExit(5000)
+            $killer.Dispose()
+        }
+    } catch { }
+}
+
+function Write-AtomicText([string]$Path, [string]$Text) {
+    $tmp = "$Path.tmp"
+    [IO.File]::WriteAllText($tmp, $Text, [Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath $tmp -Destination $Path -Force
+}
+
+function Invoke-Native([string]$Exe, [string[]]$Arguments, [int]$TimeoutSeconds,
+        [string]$LogPath = '', [switch]$TailOnly) {
+    if ($showFullOutput) { Write-Host ("  {0} {1}" -f $Exe, ($Arguments -join ' ')) -ForegroundColor DarkGray }
+    $outFile = Join-Path $runDir ("out-{0}.tmp" -f [Guid]::NewGuid().ToString('N'))
+    $errFile = Join-Path $runDir ("err-{0}.tmp" -f [Guid]::NewGuid().ToString('N'))
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $Exe
+    $psi.Arguments = (@($Arguments | ForEach-Object { Format-WinArg ([string]$_) }) -join ' ')
+    $psi.WorkingDirectory = (Get-Location).Path
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+
+    $proc = $null
+    $outStream = $null
+    $errStream = $null
+    $cts = [Threading.CancellationTokenSource]::new()
+    $timedOut = $false
+    $code = 1
+    try {
+        $outStream = [IO.File]::Create($outFile)
+        $errStream = [IO.File]::Create($errFile)
+        $proc = [Diagnostics.Process]::Start($psi)
+        $outTask = $proc.StandardOutput.BaseStream.CopyToAsync($outStream, 8192, $cts.Token)
+        $errTask = $proc.StandardError.BaseStream.CopyToAsync($errStream, 8192, $cts.Token)
+
+        $exited = $proc.WaitForExit($TimeoutSeconds * 1000)
+        if (-not $exited) {
+            $timedOut = $true
+            Stop-ProcessTree $proc.Id
+            $null = $proc.WaitForExit(5000)
+            $code = 124
+        } else {
+            $code = $proc.ExitCode
+        }
+
+        try {
+            if (-not [Threading.Tasks.Task]::WaitAll(@($outTask, $errTask), 2000)) {
+                $cts.Cancel()
+                $null = [Threading.Tasks.Task]::WaitAll(@($outTask, $errTask), 500)
+            }
+        } catch { }
+    } finally {
+        if ($proc) {
+            try { $proc.StandardOutput.Close() } catch { }
+            try { $proc.StandardError.Close() } catch { }
+            $proc.Dispose()
+        }
+        $cts.Dispose()
+        if ($outStream) { try { $outStream.Dispose() } catch { } }
+        if ($errStream) { try { $errStream.Dispose() } catch { } }
+    }
+
+    $lines = [Collections.Generic.List[string]]::new()
+    foreach ($f in @($outFile, $errFile)) {
+        if (Test-Path -LiteralPath $f -PathType Leaf) {
+            $text = [IO.File]::ReadAllText($f, [Text.UTF8Encoding]::new($false))
+            if ($text.Length -gt 0) {
+                foreach ($line in ($text -split "`r?`n")) { $lines.Add($line) }
+                if ($lines.Count -gt 0 -and $lines[$lines.Count - 1] -eq '') { $lines.RemoveAt($lines.Count - 1) }
+            }
+            Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if ($LogPath) {
+        Write-AtomicText $LogPath ($lines -join "`r`n")
+    }
+    if ($TailOnly -and -not $showFullOutput) {
+        if ($code -ne 0 -or $timedOut) {
+            $start = [Math]::Max(0, $lines.Count - 45)
+            for ($k = $start; $k -lt $lines.Count; $k++) { Write-Host $lines[$k] }
+        }
+    } else {
+        foreach ($line in $lines) { Write-Host $line }
+    }
+    return [pscustomobject]@{ ExitCode = $code; TimedOut = $timedOut }
+}
+
+function Test-PythonImport([string]$Exe, [string]$ModuleName) {
+    $res = Invoke-Native $Exe @('-c', "import $ModuleName") 15 -TailOnly
+    return (-not $res.TimedOut -and $res.ExitCode -eq 0)
+}
+
+function Get-PlaywrightCachePath() {
+    $cache = Join-Path $HOME '.cache\codex-runtimes\codex-primary-runtime\dependencies\node\node_modules'
+    if (Test-Path -LiteralPath $cache -PathType Container) { return $cache }
+    return $null
 }
 
 function Get-MissingRuntime($Test) {
     switch ($Test.Mode) {
-        { $_ -in @('unittest', 'pytest') } {
+        'unittest' {
             if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
                 return "找不到主站 Python：$python；请先安装主站测试环境。"
+            }
+            if (-not (Test-PythonImport $python 'sys')) {
+                return "主站 Python 无法正常运行：$python；请检查虚拟环境或工作树联接。"
+            }
+        }
+        'pytest' {
+            if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+                return "找不到主站 Python：$python；请先安装主站测试环境。"
+            }
+            if (-not (Test-PythonImport $python 'pytest')) {
+                return "主站 Python 缺少 pytest：$python；请先安装 pytest。"
             }
         }
         'lounge' {
             if (-not (Test-Path -LiteralPath $LoungePython -PathType Leaf)) {
                 return "找不到会客室 Python：$LoungePython；请在会客室专用环境安装 .[test]，或用 -LoungePython 指定该环境。"
             }
+            if (-not (Test-PythonImport $LoungePython 'pytest')) {
+                return "会客室 Python 缺少 pytest：$LoungePython；请在该环境安装 .[test]。"
+            }
         }
         'node' {
-            if (-not (Get-Command node -CommandType Application -ErrorAction SilentlyContinue)) {
+            $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $nodeCmd) {
                 return 'PATH 找不到 Node.js；请安装 Node 24 或更新版本。'
+            }
+            $ver = & $nodeCmd.Source --version 2>$null
+            if ($LASTEXITCODE -ne 0 -or "$ver" -notmatch '^v(\d+)\.' -or [int]$Matches[1] -lt 24) {
+                return "Node 版本无法运行此入口：$ver；需要 Node 24 或更新版本。"
+            }
+            if ($Test.Browser) {
+                $hasPw = ($env:PLAYWRIGHT_PATH -and (Test-Path -LiteralPath $env:PLAYWRIGHT_PATH)) -or
+                    ((Get-PlaywrightCachePath) -and (Test-Path -LiteralPath (Join-Path (Get-PlaywrightCachePath) 'playwright')))
+                if (-not $hasPw) {
+                    $pwCheck = Invoke-Native $nodeCmd.Source @('-e', "require.resolve('playwright')") 15 -TailOnly
+                    if ($pwCheck.TimedOut -or $pwCheck.ExitCode -ne 0) {
+                        return '找不到 Playwright 依赖；请设置 PLAYWRIGHT_PATH 或安装 playwright 后再跑 -Profile browser。'
+                    }
+                }
             }
         }
         'android' {
@@ -176,38 +360,40 @@ function Get-MissingRuntime($Test) {
     }
 }
 
-function Invoke-PythonSuite($Test, [string]$ReportPath) {
+function Invoke-PythonSuite($Test, [string]$ReportPath, [string]$LogPath) {
     $exe = if ($Test.Mode -eq 'lounge') { $LoungePython } else { $python }
-    $arguments = @('-B', $pythonRunner, $Test.Mode, $ReportPath)
+    $arguments = @('-B', $pythonRunner, $Test.Mode, $ReportPath, '--test-timeout', [string]$TestTimeoutSeconds)
     if ($showFullOutput) { $arguments += '--verbose' }
     if ($FailFast) { $arguments += '--fail-fast' }
     $prefix = if ($Test.Mode -eq 'lounge') { 'tests/' } else { '' }
     $arguments += @($Test.Targets | ForEach-Object { $prefix + $_ })
-    return Invoke-Native $exe $arguments
+    return Invoke-Native $exe $arguments $SuiteTimeoutSeconds -LogPath $LogPath
 }
 
-function Invoke-NodeSuite($Test, [string]$ReportPath) {
+function Invoke-NodeSuite($Test, [string]$ReportPath, [string]$LogPath) {
     $node = (Get-Command node -CommandType Application | Select-Object -First 1).Source
-    $version = & $node --version
-    if ($LASTEXITCODE -ne 0 -or "$version" -notmatch '^v(\d+)\.' -or [int]$Matches[1] -lt 24) {
-        throw "Node 版本无法运行此入口：$version；需要 Node 24 或更新版本。"
-    }
     # 旧 -Suite js 仍能运行定向浏览器测试；fast/slow 不依赖 Playwright。
     if (-not $Profile -or $Test.Browser) {
-        $cache = Join-Path $HOME '.cache\codex-runtimes\codex-primary-runtime\dependencies\node\node_modules'
-        if (Test-Path -LiteralPath $cache -PathType Container) {
+        $cache = Get-PlaywrightCachePath
+        if ($cache) {
             $env:NODE_PATH = if ($env:NODE_PATH) { "$cache;$env:NODE_PATH" } else { $cache }
             if (-not $env:PLAYWRIGHT_PATH) { $env:PLAYWRIGHT_PATH = Join-Path $cache 'playwright' }
         }
     }
     $env:AIONSHOME_TEST_REPORT = $ReportPath
     $env:AIONSHOME_TEST_VERBOSE = if ($showFullOutput) { '1' } else { '0' }
-    $arguments = @('--test', "--test-reporter=$nodeReporter", '--test-reporter-destination=stdout')
+    $timeoutMs = [int64]$TestTimeoutSeconds * 1000
+    $arguments = @(
+        '--test',
+        "--test-timeout=$timeoutMs",
+        "--test-reporter=$nodeReporter",
+        '--test-reporter-destination=stdout'
+    )
     if ($showFullOutput) { $arguments += @('--test-reporter=spec', '--test-reporter-destination=stdout') }
-    return Invoke-Native $node ($arguments + $Test.Targets)
+    return Invoke-Native $node ($arguments + $Test.Targets) $SuiteTimeoutSeconds -LogPath $LogPath
 }
 
-function Invoke-AndroidSuite([string]$ReportPath) {
+function Invoke-AndroidSuite([string]$ReportPath, [string]$LogPath) {
     # 在 AGP 注册和配置任务后重定向 XML，否则 AGP 会覆盖报告路径。
     # 只读本次运行的 JUnit XML，旧报告或 Gradle 零退出码不能充当通过证据。
     $xmlDir = [IO.Path]::ChangeExtension($ReportPath, 'junit')
@@ -221,14 +407,14 @@ gradle.projectsEvaluated {
     }
 }
 '@
-    $code = Invoke-Native (Join-Path $androidDir 'gradlew.bat') @(
+    $res = Invoke-Native (Join-Path $androidDir 'gradlew.bat') @(
         '--console=plain', '--no-configuration-cache', '--no-build-cache', '-I', $initScript,
         ':app:testDebugUnitTest', '--rerun'
-    ) -TailOnly
-    if (Test-Path -LiteralPath $xmlDir -PathType Container) {
+    ) $SuiteTimeoutSeconds -LogPath $LogPath -TailOnly
+    if (-not $res.TimedOut -and (Test-Path -LiteralPath $xmlDir -PathType Container)) {
         $reports = @(Get-ChildItem -LiteralPath $xmlDir -Filter 'TEST-*.xml' -File)
         if ($reports.Count) {
-            $counts = @{ passed = 0; failed = 0; skipped = 0 }
+            $counts = @{ passed = 0; failed = 0; skipped = 0; timed_out = $false }
             foreach ($report in $reports) {
                 [xml]$xml = Get-Content -LiteralPath $report.FullName -Raw -Encoding UTF8
                 foreach ($case in $xml.SelectNodes('/testsuite/testcase')) {
@@ -239,17 +425,19 @@ gradle.projectsEvaluated {
                     else { $counts.passed++ }
                 }
             }
-            $counts | ConvertTo-Json -Compress | Set-Content -LiteralPath $ReportPath -Encoding ASCII
+            Write-AtomicText $ReportPath ($counts | ConvertTo-Json -Compress)
         }
     }
-    return $code
+    return $res
 }
 
-function Invoke-TestSuite($Test, [int]$Index) {
+function Invoke-TestSuite($Test, [string]$UnitLogPath) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $row = [pscustomobject]@{
-        Module = $Test.Label; Passed = $null; Failed = $null; Skipped = $null
-        Seconds = 0; Status = '失败'; Ok = $false
+        UnitId = $Test.UnitId; Module = $Test.Label; Mode = $Test.Mode
+        Passed = $null; Failed = $null; Skipped = $null
+        Seconds = 0; Status = '失败'; Ok = $false; TimedOut = $false
+        ExitCode = $null; LogPath = $UnitLogPath; Resumed = $false
     }
     Write-Host ''
     Write-Host ("== {0} ==" -f $Test.Label) -ForegroundColor Cyan
@@ -274,28 +462,62 @@ function Invoke-TestSuite($Test, [int]$Index) {
                 throw "测试清单引用了不存在的文件：$file"
             }
         }
-        $reportPath = Join-Path $runDir "suite-$Index.json"
+        $reportPath = Join-Path $runDir "$($Test.UnitId)-raw.json"
         $runRoot = if ($Test.Mode -eq 'lounge') { $loungeDir } else { $Test.Root }
         Push-Location -LiteralPath $runRoot
         try {
             switch ($Test.Mode) {
-                'android' { $code = Invoke-AndroidSuite $reportPath }
-                'node' { $code = Invoke-NodeSuite $Test $reportPath }
-                default { $code = Invoke-PythonSuite $Test $reportPath }
+                'android' { $exec = Invoke-AndroidSuite $reportPath $UnitLogPath }
+                'node' { $exec = Invoke-NodeSuite $Test $reportPath $UnitLogPath }
+                default { $exec = Invoke-PythonSuite $Test $reportPath $UnitLogPath }
             }
         } finally { Pop-Location }
-        if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
+
+        $code = $exec.ExitCode
+        $row.ExitCode = $code
+        $hasReport = Test-Path -LiteralPath $reportPath -PathType Leaf
+        $counts = $null
+        if ($hasReport) {
+            $counts = Get-Content -LiteralPath $reportPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($key in @('passed', 'failed', 'skipped')) {
+                if (-not $counts.PSObject.Properties[$key] -or "$($counts.$key)" -notmatch '^\d+$') {
+                    throw "测试报告缺少有效的 $key 计数。"
+                }
+            }
+            $row.Passed = [int]$counts.passed
+            $row.Failed = [int]$counts.failed
+            $row.Skipped = [int]$counts.skipped
+        }
+
+        $reportTimedOut = ($counts -and $counts.PSObject.Properties['timed_out'] -and [bool]$counts.timed_out)
+        if ($exec.TimedOut -or $code -eq 124 -or $reportTimedOut) {
+            $row.TimedOut = $true
+            $row.Status = '超时'
+            $row.Ok = $false
+            if ($null -eq $row.Passed) { $row.Passed = 0 }
+            if ($null -eq $row.Skipped) { $row.Skipped = 0 }
+            $row.Failed = [Math]::Max(1, $(if ($null -eq $row.Failed) { 0 } else { $row.Failed }))
+            $who = if ($counts -and $counts.PSObject.Properties['failed_test'] -and $counts.failed_test) {
+                "（$($counts.failed_test)）"
+            } else { '' }
+            Write-Host "测试超时${who}，已终止并计入失败（退出码 $code）。" -ForegroundColor Red
+            return $row
+        }
+        if ($code -eq 125) {
+            $row.Status = '资源泄漏'
+            $row.Ok = $false
+            if ($null -eq $row.Passed) { $row.Passed = 0 }
+            if ($null -eq $row.Skipped) { $row.Skipped = 0 }
+            $row.Failed = [Math]::Max(1, $(if ($null -eq $row.Failed) { 0 } else { $row.Failed }))
+            Write-Host "测试结束时存在未释放的非守护线程，已计入失败（退出码 125）。" -ForegroundColor Red
+            return $row
+        }
+        if (-not $hasReport) {
+            $row.Status = if ($code -ne 0) { '异常退出' } else { '失败' }
+            $row.Failed = if ($code -ne 0) { 1 } else { $null }
             throw "未生成本次测试报告（退出码 $code）。请检查上方运行环境或收集错误。"
         }
-        $counts = Get-Content -LiteralPath $reportPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        foreach ($key in @('passed', 'failed', 'skipped')) {
-            if (-not $counts.PSObject.Properties[$key] -or "$($counts.$key)" -notmatch '^\d+$') {
-                throw "测试报告缺少有效的 $key 计数。"
-            }
-        }
-        $row.Passed = [int]$counts.passed
-        $row.Failed = [int]$counts.failed
-        $row.Skipped = [int]$counts.skipped
+
         $empty = ($row.Passed + $row.Failed + $row.Skipped) -eq 0
         if ($empty -and ($code -eq 0 -or ($Test.Mode -in @('pytest', 'lounge') -and $code -eq 5))) {
             $row.Status = '无用例'
@@ -327,50 +549,415 @@ if ($driveRoot -and $driveRoot -notmatch '^C:\\?$') {
 $tempRoot = (Resolve-Path -LiteralPath $tempRoot).Path
 $runDir = Join-Path $tempRoot ("aionshome-tests-{0}-{1}" -f $PID, [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $runDir
-$envNames = @('AIONSHOME_DATA_DIR', 'AIONSHOME_LIFE_DIARY_ROOT', 'TEMP', 'TMP', 'PYTHONIOENCODING',
-    'PYTHONUNBUFFERED', 'NODE_PATH', 'PLAYWRIGHT_PATH', 'AIONSHOME_TEST_REPORT',
-    'AIONSHOME_TEST_VERBOSE', 'AIONSHOME_TEST_JUNIT_DIR')
+
+$envNames = [Collections.Generic.List[string]]::new()
+foreach ($var in @('AIONSHOME_DATA_DIR', 'AIONSHOME_LIFE_DIARY_ROOT', 'AIONSHOME_ACCESS_POLICY',
+        'AIONSHOME_TEST_CASE_TIMEOUT', 'CODEX_HOME', 'TEMP', 'TMP', 'PYTHONIOENCODING',
+        'PYTHONUTF8', 'PYTHONUNBUFFERED', 'NODE_PATH', 'PLAYWRIGHT_PATH',
+        'AIONSHOME_TEST_REPORT', 'AIONSHOME_TEST_VERBOSE', 'AIONSHOME_TEST_JUNIT_DIR')) {
+    $envNames.Add($var)
+}
+$gitConfigVars = @(Get-ChildItem Env: | Where-Object { $_.Name -match '^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$' } |
+    Select-Object -ExpandProperty Name)
+foreach ($var in $gitConfigVars) { $envNames.Add($var) }
+
 $savedEnv = @{}
 foreach ($var in $envNames) { $savedEnv[$var] = [Environment]::GetEnvironmentVariable($var, 'Process') }
 $savedEncoding = [Console]::OutputEncoding
 $rows = [Collections.Generic.List[object]]::new()
 $hasFailures = $false
+
+$fingerprintVersion = 2
+$sharedFingerprintCache = @{}
+$runtimeIdCache = @{}
+
+function Get-FileSha256Hex([string]$Path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = $null
+    try {
+        $stream = [IO.File]::OpenRead($Path)
+        $bytes = $sha.ComputeHash($stream)
+        return ([BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+    } finally {
+        if ($stream) { $stream.Dispose() }
+        $sha.Dispose()
+    }
+}
+
+function Get-TextSha256Hex([string]$Text) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = $sha.ComputeHash([Text.UTF8Encoding]::new($false).GetBytes($Text))
+        return ([BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Collect-ScopeFiles([string]$BaseDir, [string[]]$SkipDirNames, [switch]$SkipTopLevelTests) {
+    $found = [Collections.Generic.List[string]]::new()
+    if (-not (Test-Path -LiteralPath $BaseDir -PathType Container)) { return $found }
+    $skipSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($d in $SkipDirNames) { $null = $skipSet.Add($d) }
+    $stack = [Collections.Generic.Stack[string]]::new()
+    $stack.Push($BaseDir)
+    while ($stack.Count -gt 0) {
+        $dir = $stack.Pop()
+        $isTop = ($dir -eq $BaseDir)
+        foreach ($sub in [IO.Directory]::GetDirectories($dir)) {
+            $name = [IO.Path]::GetFileName($sub)
+            if (-not $skipSet.Contains($name)) { $stack.Push($sub) }
+        }
+        foreach ($file in [IO.Directory]::GetFiles($dir)) {
+            $name = [IO.Path]::GetFileName($file)
+            if ($SkipTopLevelTests -and $isTop -and $name -match '^test_.*\.(py|js)$') { continue }
+            if ($name -match '\.(pyc|pyo|log|tmp)$') { continue }
+            $found.Add($file)
+        }
+    }
+    return $found
+}
+
+function Get-RuntimeIdentity([string]$Mode) {
+    if ($runtimeIdCache.ContainsKey($Mode)) { return $runtimeIdCache[$Mode] }
+    $id = switch ($Mode) {
+        { $_ -in @('unittest', 'pytest') } {
+            if (Test-Path -LiteralPath $python -PathType Leaf) {
+                $ver = & $python --version 2>&1
+                "$python|$ver"
+            } else { 'missing-python' }
+        }
+        'lounge' {
+            if (Test-Path -LiteralPath $LoungePython -PathType Leaf) {
+                $ver = & $LoungePython --version 2>&1
+                "$LoungePython|$ver"
+            } else { 'missing-lounge-python' }
+        }
+        'node' {
+            $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($nodeCmd) {
+                $ver = & $nodeCmd.Source --version 2>&1
+                "$($nodeCmd.Source)|$ver|$($env:PLAYWRIGHT_PATH)"
+            } else { 'missing-node' }
+        }
+        'android' {
+            "$($env:JAVA_HOME)|$($env:ANDROID_HOME)|$($env:ANDROID_SDK_ROOT)"
+        }
+        default { $Mode }
+    }
+    $runtimeIdCache[$Mode] = [string]$id
+    return $runtimeIdCache[$Mode]
+}
+
+function Get-SharedScopeHash([string]$Mode) {
+    if ($sharedFingerprintCache.ContainsKey($Mode)) { return $sharedFingerprintCache[$Mode] }
+    $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $skipCommon = @('.git', '.venv', '__pycache__', '.pytest_cache', 'node_modules', 'build', '.gradle',
+        'data', 'uploads', 'logs', 'backups', '_ondemand_tts_backup', 'public', 'vendor', 'AionPet')
+
+    # 运行器与脚本
+    if (Test-Path -LiteralPath $PSScriptRoot -PathType Container) {
+        foreach ($f in [IO.Directory]::GetFiles($PSScriptRoot)) {
+            $name = [IO.Path]::GetFileName($f)
+            if ($name -notmatch '\.(pyc|pyo|log|tmp)$') { $null = $paths.Add($f) }
+        }
+    }
+    # 根目录依赖声明与配置
+    foreach ($pattern in @('requirements*.txt', 'pyproject.toml', 'package.json', 'package-lock.json',
+            'pytest.ini', 'setup.cfg', 'conftest.py')) {
+        foreach ($f in [IO.Directory]::GetFiles($workspace, $pattern)) { $null = $paths.Add($f) }
+    }
+
+    switch ($Mode) {
+        { $_ -in @('unittest', 'pytest', 'node') } {
+            foreach ($f in (Collect-ScopeFiles $serverDir $skipCommon -SkipTopLevelTests)) {
+                $null = $paths.Add($f)
+            }
+        }
+        'lounge' {
+            foreach ($f in (Collect-ScopeFiles $loungeDir $skipCommon)) {
+                $rel = $f.Substring($loungeDir.Length).TrimStart('\', '/')
+                if ($rel -notmatch '^tests[\\/]test_.*\.py$') { $null = $paths.Add($f) }
+            }
+        }
+        'android' {
+            foreach ($f in (Collect-ScopeFiles $androidDir $skipCommon)) {
+                $null = $paths.Add($f)
+            }
+        }
+    }
+
+    $sorted = @($paths) | Sort-Object -CaseSensitive:$false
+    $sb = [Text.StringBuilder]::new()
+    foreach ($p in $sorted) {
+        $rel = if ($p.StartsWith($workspace, [StringComparison]::OrdinalIgnoreCase)) {
+            $p.Substring($workspace.Length).TrimStart('\', '/')
+        } else { $p }
+        $null = $sb.Append($rel).Append("`0").Append((Get-FileSha256Hex $p)).Append("`n")
+    }
+    $hash = Get-TextSha256Hex $sb.ToString()
+    $sharedFingerprintCache[$Mode] = $hash
+    return $hash
+}
+
+function Get-UnitValidityFingerprint($Test) {
+    try {
+        $sharedHash = Get-SharedScopeHash $Test.Mode
+        $targetFiles = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $queue = [Collections.Generic.Queue[string]]::new()
+
+        foreach ($target in $Test.Targets) {
+            $file = if ($Test.Mode -eq 'unittest' -and $target -notlike '*.py') {
+                ($target -split '\.')[0] + '.py'
+            } else { $target }
+            $full = Join-Path $Test.Root $file
+            if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { return $null }
+            if ($targetFiles.Add($full)) { $queue.Enqueue($full) }
+        }
+
+        # 追踪目标测试文件直接/间接引用的同目录 test_* 辅助模块，防止改辅助测试漏跑依赖方。
+        while ($queue.Count -gt 0) {
+            $curr = $queue.Dequeue()
+            $text = [IO.File]::ReadAllText($curr, [Text.UTF8Encoding]::new($false))
+            if ($curr -like '*.py') {
+                foreach ($m in [regex]::Matches($text, '(?m)^\s*(?:from|import)\s+(test_[A-Za-z0-9_]+)')) {
+                    $dep = Join-Path $Test.Root ($m.Groups[1].Value + '.py')
+                    if ((Test-Path -LiteralPath $dep -PathType Leaf) -and $targetFiles.Add($dep)) {
+                        $queue.Enqueue($dep)
+                    }
+                }
+            } elseif ($curr -like '*.js') {
+                foreach ($m in [regex]::Matches($text, "require\(\s*['""]\.\/(test_[^'""]+)['""]\s*\)")) {
+                    $name = $m.Groups[1].Value
+                    if ($name -notlike '*.js') { $name += '.js' }
+                    $dep = Join-Path $Test.Root $name
+                    if ((Test-Path -LiteralPath $dep -PathType Leaf) -and $targetFiles.Add($dep)) {
+                        $queue.Enqueue($dep)
+                    }
+                }
+            }
+        }
+
+        $sb = [Text.StringBuilder]::new()
+        foreach ($p in (@($targetFiles) | Sort-Object -CaseSensitive:$false)) {
+            $rel = if ($p.StartsWith($workspace, [StringComparison]::OrdinalIgnoreCase)) {
+                $p.Substring($workspace.Length).TrimStart('\', '/')
+            } else { $p }
+            $null = $sb.Append($rel).Append("`0").Append((Get-FileSha256Hex $p)).Append("`n")
+        }
+        $targetHash = Get-TextSha256Hex $sb.ToString()
+        $meta = [ordered]@{
+            v = $fingerprintVersion
+            unitId = $Test.UnitId
+            mode = $Test.Mode
+            browser = [bool]$Test.Browser
+            targets = @($Test.Targets)
+            testTimeoutSeconds = $TestTimeoutSeconds
+            suiteTimeoutSeconds = $SuiteTimeoutSeconds
+            failFast = [bool]$FailFast
+            runtime = (Get-RuntimeIdentity $Test.Mode)
+            sharedHash = $sharedHash
+            targetHash = $targetHash
+        }
+        return Get-TextSha256Hex ($meta | ConvertTo-Json -Depth 4 -Compress)
+    } catch {
+        return $null
+    }
+}
+
+function Save-CheckpointSummary([string]$Dir, $AllRows) {
+    $sumPassed = 0; $sumFailed = 0; $sumSkipped = 0; $timedOutUnits = 0; $unitSecSum = 0.0
+    $reused = [Collections.Generic.List[string]]::new()
+    $rerun = [Collections.Generic.List[string]]::new()
+    foreach ($r in $AllRows) {
+        if ($null -ne $r.Passed) { $sumPassed += [int]$r.Passed }
+        if ($null -ne $r.Failed) { $sumFailed += [int]$r.Failed }
+        if ($null -ne $r.Skipped) { $sumSkipped += [int]$r.Skipped }
+        if ($r.TimedOut) { $timedOutUnits++ }
+        $unitSecSum += [double]$r.Seconds
+        if ($r.Resumed) { $reused.Add($r.UnitId) } else { $rerun.Add($r.UnitId) }
+    }
+    $payload = [ordered]@{
+        updatedAt = [DateTimeOffset]::Now.ToString('o')
+        fingerprintVersion = $fingerprintVersion
+        elapsedSeconds = [Math]::Round($total.Elapsed.TotalSeconds, 2)
+        unitSecondsSum = [Math]::Round($unitSecSum, 2)
+        reusedUnits = @($reused)
+        rerunUnits = @($rerun)
+        totals = [ordered]@{
+            passed = $sumPassed; failed = $sumFailed; skipped = $sumSkipped
+            timedOutUnits = $timedOutUnits
+            units = $AllRows.Count
+            failedUnits = @($AllRows | Where-Object { -not $_.Ok }).Count
+        }
+        units = @($AllRows | ForEach-Object {
+            [ordered]@{
+                unitId = $_.UnitId; module = $_.Module; mode = $_.Mode
+                passed = $_.Passed; failed = $_.Failed; skipped = $_.Skipped
+                seconds = [Math]::Round([double]$_.Seconds, 2)
+                status = $_.Status; ok = [bool]$_.Ok; timedOut = [bool]$_.TimedOut
+                exitCode = $_.ExitCode; resumed = [bool]$_.Resumed; logPath = $_.LogPath
+            }
+        })
+    }
+    Write-AtomicText (Join-Path $Dir 'summary.json') ($payload | ConvertTo-Json -Depth 6)
+}
+
 try {
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     $OutputEncoding = [Console]::OutputEncoding
     $env:PYTHONIOENCODING = 'utf-8'
+    $env:PYTHONUTF8 = '1'
     $env:PYTHONUNBUFFERED = '1'
+    $env:AIONSHOME_TEST_CASE_TIMEOUT = [string]$TestTimeoutSeconds
+    [Environment]::SetEnvironmentVariable('AIONSHOME_ACCESS_POLICY', $null, 'Process')
+    foreach ($var in $gitConfigVars) {
+        [Environment]::SetEnvironmentVariable($var, $null, 'Process')
+    }
     $env:TEMP = $runDir
     $env:TMP = $runDir
-    for ($i = 0; $i -lt $plan.Count; $i++) {
-        $test = $plan[$i]
-        if ($FailFast -and $hasFailures) {
-            $rows.Add([pscustomobject]@{
-                Module = $test.Label; Passed = $null; Failed = $null; Skipped = $null
-                Seconds = 0; Status = '未运行'; Ok = $false
-            })
-            continue
+
+    if ($PreflightOnly) {
+        $seen = @{}
+        $preflightFailed = $false
+        foreach ($item in $plan) {
+            $key = "$($item.Mode):$($item.Browser)"
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+            $missing = Get-MissingRuntime $item
+            if ($missing) {
+                $preflightFailed = $true
+                Write-Host ("PREFLIGHT FAIL [{0}]: {1}" -f $item.Label, $missing) -ForegroundColor Red
+            } else {
+                Write-Host ("PREFLIGHT OK [{0}]" -f $item.Label) -ForegroundColor Green
+            }
         }
-        # 每个子套件单独的数据目录；不会触碰正式 chat.db 或 Obsidian。
-        $env:AIONSHOME_DATA_DIR = Join-Path $runDir "data-$i"
-        $env:AIONSHOME_LIFE_DIARY_ROOT = Join-Path $runDir "life-diary-$i"
-        $null = New-Item -ItemType Directory -Path $env:AIONSHOME_DATA_DIR
-        $row = Invoke-TestSuite $test $i
-        $rows.Add($row)
-        if (-not $row.Ok) { $hasFailures = $true }
+        $hasFailures = $preflightFailed
+    } else {
+        if ($CheckpointDir) {
+            $null = New-Item -ItemType Directory -Path $CheckpointDir -Force
+            $CheckpointDir = (Resolve-Path -LiteralPath $CheckpointDir).Path
+            $manifestPath = Join-Path $CheckpointDir 'manifest.json'
+            $currentManifest = @($plan | ForEach-Object {
+                [ordered]@{ unitId = $_.UnitId; mode = $_.Mode; targets = @($_.Targets) }
+            })
+            $currentJson = ConvertTo-Json -InputObject $currentManifest -Depth 4 -Compress
+            if ($Resume) {
+                if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+                    throw "断点续跑失败：找不到检查点清单 $manifestPath。"
+                }
+                $savedObj = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                $savedJson = ConvertTo-Json -InputObject @($savedObj) -Depth 4 -Compress
+                if ($savedJson -ne $currentJson) {
+                    throw "断点续跑失败：当前测试计划与检查点清单 $manifestPath 不一致，请更换新目录。"
+                }
+            } else {
+                Write-AtomicText $manifestPath (ConvertTo-Json -InputObject $currentManifest -Depth 4)
+            }
+        }
+
+        for ($i = 0; $i -lt $plan.Count; $i++) {
+            $test = $plan[$i]
+            $unitCheckpoint = if ($CheckpointDir) { Join-Path $CheckpointDir "$($test.UnitId).json" } else { '' }
+            $unitLog = if ($CheckpointDir) { Join-Path $CheckpointDir "$($test.UnitId).log" } else { '' }
+            $unitFingerprint = if ($CheckpointDir) { Get-UnitValidityFingerprint $test } else { $null }
+
+            if ($Resume -and $unitCheckpoint -and (Test-Path -LiteralPath $unitCheckpoint -PathType Leaf)) {
+                $cached = $null
+                $reuseReason = ''
+                try {
+                    $cached = Get-Content -LiteralPath $unitCheckpoint -Raw -Encoding UTF8 | ConvertFrom-Json
+                } catch {
+                    $reuseReason = '检查点文件损坏，重新执行'
+                }
+                $canReuse = $false
+                if ($cached) {
+                    $hasFp = $cached.PSObject.Properties['fingerprint'] -and $cached.fingerprint -and
+                        $cached.PSObject.Properties['fingerprintVersion'] -and ([int]$cached.fingerprintVersion -eq $fingerprintVersion)
+                    if (-not [bool]$cached.ok) {
+                        $reuseReason = '上次未通过，重新执行'
+                    } elseif (-not $unitFingerprint -or -not $hasFp) {
+                        $reuseReason = '缺少有效指纹，重新执行'
+                    } elseif ([string]$cached.fingerprint -ne $unitFingerprint) {
+                        $reuseReason = '代码/配置/参数已变化，重新执行'
+                    } else {
+                        $canReuse = $true
+                    }
+                }
+                if ($canReuse) {
+                    $row = [pscustomobject]@{
+                        UnitId = $test.UnitId; Module = $test.Label; Mode = $test.Mode
+                        Passed = $cached.passed; Failed = $cached.failed; Skipped = $cached.skipped
+                        Seconds = [double]$cached.seconds; Status = "$($cached.status) (续跑复用)"
+                        Ok = $true; TimedOut = $false
+                        ExitCode = $cached.exitCode; LogPath = $cached.logPath; Resumed = $true
+                    }
+                    $rows.Add($row)
+                    Write-Host ''
+                    Write-Host ("== {0} == [续跑复用有效检查点]" -f $test.Label) -ForegroundColor DarkCyan
+                    continue
+                } elseif ($reuseReason) {
+                    Write-Host ''
+                    Write-Host ("[{0}] {1}" -f $test.Label, $reuseReason) -ForegroundColor Yellow
+                }
+            }
+
+            if ($FailFast -and $hasFailures) {
+                $rows.Add([pscustomobject]@{
+                    UnitId = $test.UnitId; Module = $test.Label; Mode = $test.Mode
+                    Passed = $null; Failed = $null; Skipped = $null
+                    Seconds = 0; Status = '未运行'; Ok = $false; TimedOut = $false
+                    ExitCode = $null; LogPath = ''; Resumed = $false
+                })
+                continue
+            }
+
+            # 每个子套件/分片单独的数据、日记和 Codex 临时目录；不会触碰正式 chat.db 或 Obsidian。
+            $unitTemp = Join-Path $runDir ("unit-{0:000}" -f $i)
+            $env:TEMP = $unitTemp
+            $env:TMP = $unitTemp
+            $env:AIONSHOME_DATA_DIR = Join-Path $unitTemp 'data'
+            $env:AIONSHOME_LIFE_DIARY_ROOT = Join-Path $unitTemp 'life-diary'
+            $env:CODEX_HOME = Join-Path $unitTemp 'codex'
+            $null = New-Item -ItemType Directory -Path $env:AIONSHOME_DATA_DIR, $env:AIONSHOME_LIFE_DIARY_ROOT, $env:CODEX_HOME -Force
+
+            $row = Invoke-TestSuite $test $unitLog
+            $rows.Add($row)
+            if (-not $row.Ok) { $hasFailures = $true }
+
+            if ($unitCheckpoint) {
+                $unitPayload = [ordered]@{
+                    unitId = $row.UnitId; module = $row.Module; mode = $row.Mode
+                    targets = @($test.Targets)
+                    fingerprintVersion = $fingerprintVersion
+                    fingerprint = $unitFingerprint
+                    passed = $row.Passed; failed = $row.Failed; skipped = $row.Skipped
+                    seconds = [Math]::Round([double]$row.Seconds, 2)
+                    status = $row.Status; ok = [bool]$row.Ok; timedOut = [bool]$row.TimedOut
+                    exitCode = $row.ExitCode; logPath = $row.LogPath
+                }
+                Write-AtomicText $unitCheckpoint ($unitPayload | ConvertTo-Json -Depth 4)
+                Save-CheckpointSummary $CheckpointDir $rows
+            }
+        }
+
+        Write-Host ''
+        $rows | Format-Table -AutoSize -Property @(
+            @{ Label = '模块'; Expression = { $_.Module } },
+            @{ Label = '通过'; Expression = { if ($null -eq $_.Passed) { '-' } else { $_.Passed } } },
+            @{ Label = '失败'; Expression = { if ($null -eq $_.Failed) { '-' } else { $_.Failed } } },
+            @{ Label = '跳过'; Expression = { if ($null -eq $_.Skipped) { '-' } else { $_.Skipped } } },
+            @{ Label = '耗时'; Expression = { '{0:N2}s' -f $_.Seconds } },
+            @{ Label = '状态'; Expression = { $_.Status } }
+        ) | Out-Host
+        if (-not @($rows | Where-Object { $_.Passed -gt 0 }).Count) { $hasFailures = $true }
+        if ($CheckpointDir) {
+            Save-CheckpointSummary $CheckpointDir $rows
+            Write-Host ("CHECKPOINT: {0}" -f (Join-Path $CheckpointDir 'summary.json'))
+        }
+        $outcome = if ($hasFailures) { 'FAIL' } else { 'PASS' }
+        Write-Host ('RESULT: {0} ({1:N2}s)' -f $outcome, $total.Elapsed.TotalSeconds)
     }
-    Write-Host ''
-    $rows | Format-Table -AutoSize -Property @(
-        @{ Label = '模块'; Expression = { $_.Module } },
-        @{ Label = '通过'; Expression = { if ($null -eq $_.Passed) { '-' } else { $_.Passed } } },
-        @{ Label = '失败'; Expression = { if ($null -eq $_.Failed) { '-' } else { $_.Failed } } },
-        @{ Label = '跳过'; Expression = { if ($null -eq $_.Skipped) { '-' } else { $_.Skipped } } },
-        @{ Label = '耗时'; Expression = { '{0:N2}s' -f $_.Seconds } },
-        @{ Label = '状态'; Expression = { $_.Status } }
-    ) | Out-Host
-    if (-not @($rows | Where-Object { $_.Passed -gt 0 }).Count) { $hasFailures = $true }
-    $outcome = if ($hasFailures) { 'FAIL' } else { 'PASS' }
-    Write-Host ('RESULT: {0} ({1:N2}s)' -f $outcome, $total.Elapsed.TotalSeconds)
 } finally {
     [Console]::OutputEncoding = $savedEncoding
     foreach ($var in $envNames) { [Environment]::SetEnvironmentVariable($var, $savedEnv[$var], 'Process') }

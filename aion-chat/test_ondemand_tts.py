@@ -74,7 +74,7 @@ class OnDemandTtsRouteTests(unittest.TestCase):
     def setUp(self):
         from fastapi.testclient import TestClient
         from main import app
-        self.client = TestClient(app)
+        self.client = TestClient(app, base_url="http://127.0.0.1:8080", client=("127.0.0.1", 50000))
 
     def test_unknown_message_returns_404(self):
         response = self.client.get('/api/tts/audio/does-not-exist-anywhere')
