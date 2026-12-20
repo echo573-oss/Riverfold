@@ -131,6 +131,7 @@ async def _event(db, row, content, *, kind, notify=False, after_msg_id=''):
     if private:
         from private_messages import insert_private_message
         return await insert_private_message(db, message)
+    await scenes.check_room(db, row['source_id'], residents.require_actor(row['actor']))
     await db.execute('INSERT INTO chatroom_messages (id,room_id,sender,content,created_at,attachments) VALUES (?,?,?,?,?,?)',
                      (message['id'], row['source_id'], 'system', content, message['created_at'], json.dumps(attachments, ensure_ascii=False)))
     await db.execute('UPDATE chatroom_rooms SET updated_at=? WHERE id=?', (message['created_at'], row['source_id']))

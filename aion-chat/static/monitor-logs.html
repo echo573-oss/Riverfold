@@ -154,7 +154,8 @@ async function loadLogDate() {
 function renderMonitorEntry(e) {
   const isCore = e.monitoringlog && e.monitoringlog.startsWith("🧠");
   const cls = isCore ? "log-core" : "log-text";
-  const callTag = e.call_core ? ' <span style="color:#d32f2f;font-size:11px">[唤醒Core]</span>' : '';
+  const dispatched = e.call_core && (!Array.isArray(e.final_wake_targets) || e.final_wake_targets.length > 0);
+  const callTag = dispatched ? ' <span style="color:#d32f2f;font-size:11px">[唤醒Core]</span>' : '';
   const summaryTag = e.summary ? `<div style="color:#1a73e8;font-size:11px;margin-top:2px">📋 概况: ${escHtml(e.summary)}</div>` : '';
   const reasonTag = e.core_reason ? `<div style="color:#e65100;font-size:11px;margin-top:2px">⚡ 唤醒原因: ${escHtml(e.core_reason)}</div>` : '';
   const wakeTargets = Array.isArray(e.final_wake_targets) ? e.final_wake_targets : [];
@@ -162,7 +163,7 @@ function renderMonitorEntry(e) {
   const dispatchTargetTag = e.call_core && wakeNames.length
     ? `<div class="log-dispatch">🎯 唤醒对象: ${escHtml(wakeNames.join("、"))}</div>`
     : '';
-  const dispatchReasonTag = e.call_core && e.wake_reason
+  const dispatchReasonTag = dispatched && e.wake_reason
     ? `<div class="log-dispatch-reason">💡 唤醒理由: ${escHtml(e.wake_reason)}</div>`
     : '';
   const debugParts = [];

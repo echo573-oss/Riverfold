@@ -104,6 +104,7 @@ async def insert_pat_message(db, message):
     if "conv_id" in message:
         from private_messages import insert_private_message
         return await insert_private_message(db, message)
+    await scenes.check_room(db, message["room_id"], "system")
     await db.execute(
         "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) "
         "VALUES (?,?,?,?,?,?)",

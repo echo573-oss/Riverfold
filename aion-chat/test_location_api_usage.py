@@ -872,6 +872,7 @@ class LocationPromptFreshnessTest(unittest.IsolatedAsyncioTestCase):
                         "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
                         ("conv-loc-1", "test", "gemini-3-flash", 100.0, 100.0),
                     )
+                    await db.execute("INSERT INTO chatroom_rooms(id,title,type,created_at,updated_at) VALUES('r1','测试','group',1,1)")
                     await db.commit()
                 await location.process_heartbeat(101.0, 30.0, is_gcj02=True)
                 old_outside = location.load_location_status()

@@ -265,6 +265,7 @@ def check_ctx_transcript(repo_root: Path, targets: Iterable[str]) -> list[Violat
 
 
 _PRIVATE_SQL = re.compile(r"\b(?:(?:insert(?:\s+or\s+\w+)?|replace)\s+into|update|delete\s+from)\s+[\x60\"\[]?messages\b", re.I)
+_ROOM_INSERT = re.compile(r"\b(?:insert(?:\s+or\s+\w+)?|replace)\s+into\s+[\x60\"\[]?chatroom_messages\b", re.I)
 _MEMORY_SQL = re.compile(r"\b(?:from|join|into|update)\s+[\x60\"\[]?(?:chatroom_)?memories\b", re.I)
 _ID_FIELD = re.compile(r"(?:^|[._])(actor|who|resident|sender|speaker|author|owner|ai_name|display_name)(?:_id)?$")
 
@@ -286,16 +287,23 @@ def check_resident_boundaries(repo_root: Path, targets: Iterable[str]) -> list[V
             continue
         seen = {}
         scopes = {tree: ""}
+        # 只认当前函数显式等待的房间校验，嵌套函数或写入后的检查不能抵扣。
+        room_checks = {}
         for node in ast.walk(tree):
             scope = scopes[node]
             if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
                 scope += "." + node.name
             for child in ast.iter_child_nodes(node):
                 scopes[child] = scope
+            if (isinstance(node, ast.Await) and isinstance(node.value, ast.Call)
+                    and ast.unparse(node.value.func) in ("scenes.check_room", "resident_scenes.check_room")):
+                room_checks[scope] = min(room_checks.get(scope, node.lineno), node.lineno)
             reason = ""
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 if _PRIVATE_SQL.search(node.value) and rel != "aion-chat/private_messages.py":
                     reason = "private_write"
+                elif _ROOM_INSERT.search(node.value) and room_checks.get(scope, node.lineno) >= node.lineno:
+                    reason = "room_write"
                 elif _MEMORY_SQL.search(node.value) and rel != "aion-chat/memory_store.py":
                     reason = "memory_sql"
             elif isinstance(node, (ast.Tuple, ast.List, ast.Set)):

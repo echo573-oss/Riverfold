@@ -1,14 +1,10 @@
 """Read real digest queries against isolated data, stopping before AI generation."""
-import ast
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import aiosqlite
-
-
-ROOT = Path(__file__).resolve().parent
 
 
 class MessagesCaptured(BaseException):
@@ -51,22 +47,26 @@ class DigestWindowScopeTests(unittest.IsolatedAsyncioTestCase):
         return aiosqlite.connect(self.db_path)
 
     async def collect(self, filename, function_name):
-        # Load the complete production function without unrelated hardware imports.
-        tree = ast.parse((ROOT / filename).read_text(encoding='utf-8'))
-        node = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == function_name)
-        env = {'get_db': self.connect, 'aiosqlite': aiosqlite, 'load_digest_anchor': lambda: 10}
-        exec(compile(ast.Module(body=[node], type_ignores=[]), filename, 'exec'), env)
+        import chatroom
+        import memory
+
+        module = memory if filename == 'memory.py' else chatroom
+        fn = getattr(module, function_name)
         captured = {}
 
         async def capture(db, target, messages):
             captured.update(target=target, messages=messages)
             raise MessagesCaptured()
 
-        with patch('homecoming.summary_coverage.filter_uncovered', side_effect=capture), patch(
-            'ai_providers.simple_ai_call', new_callable=AsyncMock
-        ) as model:
+        anchor_patch = (
+            patch.object(memory, 'load_digest_anchor', return_value=10)
+            if module is memory else patch.object(chatroom, 'simple_connor_cli_call', new_callable=AsyncMock)
+        )
+        with patch.object(module, 'get_db', self.connect), anchor_patch, patch(
+            'homecoming.summary_coverage.filter_uncovered', side_effect=capture
+        ), patch('ai_providers.simple_ai_call', new_callable=AsyncMock) as model:
             with self.assertRaises(MessagesCaptured):
-                await env[function_name]()
+                await fn()
             model.assert_not_awaited()
         return captured
 

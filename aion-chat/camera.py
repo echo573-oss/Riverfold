@@ -1514,6 +1514,8 @@ class CameraMonitor:
             inference = ""
             confidence = ""
 
+        if call_core and not dispatch["final_wake_targets"]:
+            monitoring_log = f"未派单：无法确认唤醒对象。{monitoring_log}"
         print(f"[Monitor] 分析完成, call_core={call_core}, log长度={len(monitoring_log)}")
         now = time.time()
         log_entry = {
@@ -1534,7 +1536,7 @@ class CameraMonitor:
         append_monitor_log(log_entry)
         await manager.broadcast({"type": "monitor_log", "data": log_entry})
 
-        if call_core:
+        if call_core and dispatch["final_wake_targets"]:
             dispatch_reason = dispatch.get("wake_reason", "")
             actor_reason = core_reason
             if dispatch_reason:
@@ -1950,6 +1952,8 @@ class CameraMonitor:
         is_chatroom = target["type"] == "chatroom"
         target_room_id = (target.get("room_id") or None) if is_chatroom else None
         if is_chatroom:
+            async with get_db() as db:
+                await scenes.check_room(db, target_room_id, residents.PRIMARY)
             try:
                 from chatroom import load_chatroom_config
                 chatroom_model = (load_chatroom_config().get("aion_model") or "").strip()

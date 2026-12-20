@@ -281,6 +281,49 @@ class ScheduleHistoryRuntimeRaceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         self.tempdir.cleanup()
 
+    async def test_due_items_with_no_legal_chat_finish_once_without_impersonation(self):
+        import schedule
+        import proactive_companionship as pc
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.executescript("""
+                CREATE TABLE chatroom_rooms(id TEXT PRIMARY KEY, type TEXT);
+                INSERT INTO chatroom_rooms VALUES ('direct','connor_1v1');
+                INSERT INTO schedules VALUES
+                  ('alarm','alarm','2001-01-01 00:00','起床',1,'active','connor','',NULL),
+                  ('gone','alarm','2001-01-01 00:00','早餐',1,'active','aion','missing',NULL),
+                  ('monitor','monitor','2001-01-01 00:00','测试',1,'active','aion','direct',NULL),
+                  ('invalid','alarm','2001-01-01 00:00','无效',1,'active','foreign','',NULL);
+            """)
+            await db.execute("INSERT INTO schedules VALUES ('idle',?,'2001-01-01 00:00','',1,'active','connor','',NULL)",
+                             (pc.PROACTIVE_TYPE,))
+            await db.commit()
+        worker = schedule.ScheduleManager()
+        with (patch.object(schedule, "DB_PATH", self.db_path), patch.object(pc, "DB_PATH", self.db_path),
+              patch.object(schedule, "get_db", lambda: aiosqlite.connect(self.db_path)),
+              patch.object(schedule.manager, "get_aion_last_active", return_value=None),
+              patch.object(schedule.manager, "get_connor_last_active", return_value=None),
+              patch.object(schedule.manager, "broadcast", AsyncMock()) as broadcast,
+              patch("camera.acquire_prompt_monitor_context", AsyncMock()) as camera,
+              patch.object(schedule, "load_worldbook", return_value={}),
+              patch("external_activity.last_interaction", return_value=0)):
+            await worker._tick()
+            count = broadcast.await_count
+            await worker._tick()
+            self.assertEqual(count, broadcast.await_count)
+            camera.assert_not_awaited()
+        events = [c.args[0] for c in broadcast.await_args_list]
+        self.assertEqual(sorted(e["data"]["id"] for e in events if e["type"] == "schedule_alarm"), ["alarm","gone"])
+        self.assertFalse(any(e["type"] in ("chatroom_msg_created", "msg_created", "monitor_alert") for e in events))
+        async with aiosqlite.connect(self.db_path) as db:
+            states = dict(await (await db.execute("SELECT id,status FROM schedules")).fetchall())
+        self.assertNotIn("active", states.values())
+        from routes import schedule as route
+        with patch.object(route, "get_db", lambda: aiosqlite.connect(self.db_path)):
+            history = await route.list_schedules("history")
+        self.assertEqual("未知来源", next(row["origin_name"] for row in history if row["id"] == "invalid"))
+        self.assertEqual((states["alarm"], states["gone"], states["monitor"], states["invalid"]),
+                         ("triggered","triggered","cancelled","cancelled"))
+
     async def test_cancelled_alarm_snapshot_does_not_broadcast_or_continue(self):
         import schedule
 

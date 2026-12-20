@@ -182,6 +182,87 @@ class RoomBoundaryTests(unittest.IsolatedAsyncioTestCase):
         preview.assert_not_called()
         self.broadcast.assert_not_called()
 
+    async def test_user_transfer_errors_are_specific_and_precede_message_creation(self):
+        before = await self.snapshot()
+        with patch.object(self.cr, "get_chatroom_names", return_value=("读者","甲","乙")):
+            for room, tag, why in (("g","[转账：3元]","指定收款人"), ("d","[转账给甲：2元]","可选范围")):
+                with self.assertRaisesRegex(scenes.TransferError, why):
+                    await self.cr.send_message(room, self.cr.MsgSend(content=tag))
+        self.assertEqual(before, await self.snapshot())
+        self.broadcast.assert_not_called()
+
+    async def test_background_delivery_rechecks_room_inside_write_transaction(self):
+        import schedule
+        worker = schedule.ScheduleManager()
+        before = await self.snapshot()
+        for room in ("missing", "x", "d"):
+            with self.subTest(room=room), self.assertRaises(r.IdentityError):
+                await worker._save_to_chatroom(room, r.PRIMARY, "通知", "回复", "late", "[]", [])
+        with self.assertRaises(sqlite3.IntegrityError):
+            await worker._save_to_chatroom("g", r.PRIMARY, "通知", "回复", "m", "[]", [])
+        self.assertEqual(before, await self.snapshot())
+        self.broadcast.assert_not_called()
+
+    async def test_private_generated_image_is_not_a_family_photo(self):
+        import album
+        import image_gen
+        from routes import chat
+        from test_image_gen import FakeAsyncClient
+        store = album.AlbumStore(self.root / "album")
+        async with self.db.get_db() as db:
+            await db.execute("INSERT INTO conversations(id,title,created_at,updated_at) VALUES('p','P',1,1)")
+            await db.commit()
+        with (patch.dict(image_gen.SETTINGS, {}, clear=True),
+              patch("image_gen.get_key", return_value="test-key"),
+              patch("image_gen.httpx.AsyncClient", FakeAsyncClient),
+              patch("album.get_album_store", return_value=store),
+              patch.object(chat, "export_conversation", AsyncMock())):
+            await chat._do_image_gen("p", "trigger", "paper boat", False)
+        photo, = store.list_photos()["photos"]
+        self.assertEqual((photo["actor"], photo["album_id"]), (r.PRIMARY, r.PRIMARY))
+        self.assertEqual(store.random_unseen_photos(r.COMPANION), [])
+        async with self.db.get_db() as db:
+            self.assertEqual([("assistant",)], await (await db.execute("SELECT role FROM messages WHERE conv_id='p'")).fetchall())
+
+    async def test_bad_action_preserves_real_group_and_direct_turns(self):
+        cr = self.cr
+        async def stream(*args, **kwargs):
+            yield "晚安。[转账给陌生人：9元]"
+        for name in ("build_aion_group_context", "build_connor_group_context", "build_connor_1v1_context"):
+            self.enterContext(patch.object(cr, name, AsyncMock(return_value=([], {}))))
+        for name in ("stream_ai", "_stream_connor_model"):
+            self.enterContext(patch.object(cr, name, stream))
+        self.enterContext(patch.object(cr, "resolve_model_transport_mode", return_value="buffered"))
+        self.enterContext(patch.object(cr, "instant_digest", AsyncMock(return_value={"first_responder": r.PRIMARY})))
+        self.enterContext(patch.object(cr, "load_chatroom_config", return_value={"reply_order": r.PRIMARY}))
+        self.enterContext(patch.object(cr.cam, "reset_patrol_timer"))
+        for room, expected in (("g", [r.PRIMARY, r.COMPANION]), ("d", [r.COMPANION])):
+            with self.subTest(room=room):
+                response = await cr.send_message(room, cr.MsgSend(content="睡吧"))
+                events = [line async for line in response.body_iterator]
+                async with self.db.get_db() as db:
+                    rows = await (await db.execute("SELECT sender,content FROM chatroom_messages WHERE room_id=? "
+                                                   "AND sender!='user' ORDER BY rowid", (room,))).fetchall()
+                    self.assertEqual(0, (await (await db.execute("SELECT COUNT(*) FROM bookkeeping")).fetchone())[0])
+                self.assertEqual([(key, "晚安。") for key in expected], [row for row in rows if row[0] != "system"])
+                self.assertTrue(any(key == "system" and "转账" in text for key, text in rows))
+                for key in expected:
+                    self.assertTrue(any(key + "_done" in line for line in events))
+
+        async def stale(*args, **kwargs):
+            async with self.db.get_db() as db:
+                await db.execute("DELETE FROM chatroom_messages WHERE room_id='g' AND sender='user'")
+                await db.commit()
+            yield "早点休息。[MEMORY:失效原文]"
+        with patch.object(cr, "stream_ai", stale):
+            response = await cr.reply_once("g", cr.ReplyOnceTrigger(speaker="  Aion "))
+            events = [line async for line in response.body_iterator]
+        self.assertTrue(any("aion_done" in line for line in events))
+        async with self.db.get_db() as db:
+            self.assertTrue(await (await db.execute("SELECT 1 FROM chatroom_messages WHERE sender='aion' AND content='早点休息。'")).fetchone())
+            self.assertEqual(0, (await (await db.execute("SELECT COUNT(*) FROM memories")).fetchone())[0])
+        self.assertIn("error", await cr.reply_once("g", cr.ReplyOnceTrigger(speaker="assistant")))
+
     async def test_only_the_speakers_wallet_pays_the_user(self):
         with patch.object(self.cr, "get_chatroom_names", return_value=("读者", "同名", "同名")):
             await self.cr._process_chatroom_commands("[转账给读者：3元]", "g", r.COMPANION, "pay", asyncio.Queue())

@@ -30,6 +30,8 @@ async def _database():
             created_at REAL NOT NULL,
             attachments TEXT DEFAULT ''
         );
+        CREATE TABLE chatroom_rooms(id TEXT PRIMARY KEY, type TEXT);
+        INSERT INTO chatroom_rooms VALUES ('room-1','group');
         CREATE TABLE chatroom_messages (
             id TEXT PRIMARY KEY,
             room_id TEXT NOT NULL,

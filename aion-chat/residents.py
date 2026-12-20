@@ -4,8 +4,8 @@ from uuid import UUID, uuid4
 
 
 class IdentityError(ValueError):
-    def __init__(self):
-        super().__init__("身份或场景不受支持")
+    def __init__(self, message="身份或场景不受支持"):
+        super().__init__(message)
 
 
 # 唯一保留旧标识和旧字段含义的适配边界。新居民不分配这些槽位。

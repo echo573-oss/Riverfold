@@ -598,6 +598,8 @@ async def _chatroom_sys_msg(room_id: str, text: str, _q: asyncio.Queue | None = 
         order_atts.append({"type": "system_notice_order", "after_msg_id": after_msg_id})
     att_json = json.dumps(order_atts, ensure_ascii=False) if order_atts else "[]"
     async with get_db() as db:
+        await db.execute("BEGIN IMMEDIATE")
+        await scenes.check_room(db, room_id, "system")
         await db.execute(
             "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
             (msg_id, room_id, "system", text, now, att_json),
@@ -918,6 +920,7 @@ async def _process_chatroom_commands(
     *,
     user_text: str = "",
     trigger_id: str | None = None,
+    rejected_actions: list[str] | None = None,
 ) -> tuple[str, dict]:
     """处理 AI 回复中的工具指令，执行副作用，返回 (清理后的文本, 触发的后续动作信息)。
     who: 内部身份 aion 或 connor"""
@@ -927,12 +930,23 @@ async def _process_chatroom_commands(
     room_type = await _get_room_type(room_id)
     scenes.require_member(room_type, who_identity)
     who_label = _name_for_identity(who_identity)
-    # 先核完整轮的具名收款人，避免前面的记忆、转账已写入才发现后面的对象无效。
-    original_transfers = TRANSFER_CMD_PATTERN.findall(full_text)
-    if original_transfers:
+    # 执行前核对收款人。严格调用方收到错误；聊天入口只剔除被拒的指令，另发提示。
+    original_transfers = Counter()
+    if TRANSFER_CMD_PATTERN.search(full_text):
         names = get_chatroom_names()
-        for recipient, _ in original_transfers:
-            scenes.transfer_recipient(recipient, names, room_type, sender=who_identity)
+
+        def validate_transfer(match):
+            try:
+                scenes.transfer_recipient(match.group(1) or "", names, room_type, sender=who_identity)
+            except scenes.TransferError:
+                if rejected_actions is None:
+                    raise
+                rejected_actions.append("未能确认收款人，这笔转账没有执行。")
+                return ""
+            original_transfers[match.groups("")] += 1
+            return match.group(0)
+
+        full_text = TRANSFER_CMD_PATTERN.sub(validate_transfer, full_text)
 
     memory_clean_text, memory_requests = _chatroom_memory_search_parse(full_text)
     if memory_requests:
@@ -1259,7 +1273,10 @@ async def _process_chatroom_commands(
                                 (room_id, trigger_id),
                             )).fetchone()
                         if not row:
-                            raise residents.IdentityError()
+                            if rejected_actions is None:
+                                raise residents.IdentityError()
+                            rejected_actions.append("原消息已失效，这条记忆没有保存。")
+                            continue
                         source_ids = [f"chatroom:{trigger_id}", f"chatroom:{msg_id}"]
                     else:
                         source_ids = await _explicit_memory_source_ids(room_id, msg_id)
@@ -1358,8 +1375,13 @@ async def _process_chatroom_commands(
 
     # ── 钱包转账（AI 侧） ──
     transfer_matches = TRANSFER_CMD_PATTERN.findall(full_text)
-    if transfer_matches and Counter(transfer_matches) - Counter(original_transfers):
-        raise residents.IdentityError()
+    if transfer_matches and Counter(transfer_matches) - original_transfers:
+        # 不执行清洗其他指令后才拼出的转账，也不能把它渲染成已到账的卡片。
+        if rejected_actions is None:
+            raise residents.IdentityError()
+        rejected_actions.append("转账内容不完整，本次转账没有执行。")
+        full_text = TRANSFER_CMD_PATTERN.sub("", full_text)
+        transfer_matches = []
     for _, t_amount_str in transfer_matches:
         try:
             t_val = float(t_amount_str)
@@ -1426,6 +1448,34 @@ async def _process_chatroom_commands(
     except Exception as exc:
         print(f"[music_presence] 聊天室听歌记录失败: {type(exc).__name__}: {exc}")
     return visible, triggered
+
+
+async def _process_model_reply(full_text, room_id, sender, msg_id, queue, query_text, msgs, turn_tools):
+    """三个聊天回复入口共用。只隔离附属动作失败，不绕开发言和投递校验。"""
+    rejected = []
+    try:
+        with collect_turn_tools(turn_tools):
+            text, triggered = await _process_chatroom_commands(
+                full_text, room_id, sender, msg_id, queue, user_text=query_text,
+                trigger_id=next((m["id"] for m in reversed(msgs) if m.get("sender") == "user" and m.get("id")), None),
+                rejected_actions=rejected,
+            )
+    except residents.IdentityError:
+        raise
+    except Exception as exc:
+        print(f"[CHATROOM] 附属动作处理失败: {type(exc).__name__}")
+        text = _visible_chatroom_text(TRANSFER_CMD_PATTERN.sub("", full_text))
+        triggered = {}
+    for notice in dict.fromkeys(rejected):
+        try:
+            await _chatroom_sys_msg(room_id, notice, queue, after_msg_id=msg_id if text else None)
+        except residents.IdentityError:
+            raise
+        except Exception as exc:
+            print(f"[CHATROOM] 动作提示发送失败: {type(exc).__name__}")
+    if rejected:
+        triggered["action_rejected"] = True
+    return text, triggered
 
 
 async def _start_chatroom_lounge_visit(
@@ -4814,7 +4864,7 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
     if room["type"] != "group":
         return {"error": "仅群聊支持指定回复"}
 
-    speaker = body.speaker
+    speaker = body.speaker.strip().lower()
     if speaker not in scenes.members(room["type"])[1:]:
         return {"error": "speaker must be 'aion' or 'connor'"}
     residents.require_actor(speaker)
@@ -5310,25 +5360,9 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
     raw_model_output = full_text
 
     # 工具指令处理（从文本中剥离并执行，与群聊保持一致）
-    try:
-        with collect_turn_tools(turn_tools):
-            clean_text, triggered = await _process_chatroom_commands(
-                full_text,
-                room_id,
-                "connor",
-                connor_msg_id,
-                _q,
-                user_text=query_text,
-                trigger_id=next((m["id"] for m in reversed(msgs) if m.get("sender") == "user" and m.get("id")), None),
-            )
-    except residents.IdentityError:
-        raise
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        print(f"[CHATROOM] _process_chatroom_commands 异常: {e}")
-        clean_text = _visible_chatroom_text(full_text)
-        triggered = {}
+    clean_text, triggered = await _process_model_reply(
+        full_text, room_id, "connor", connor_msg_id, _q, query_text, msgs, turn_tools,
+    )
 
     with collect_turn_tools(turn_tools):
         clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor='connor', state=kitchen_state)
@@ -5345,7 +5379,7 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
         has_error=has_error,
     )
 
-    if triggered.get("memory_search") and not clean_text:
+    if not clean_text and (triggered.get("memory_search") or (triggered == {"action_rejected": True} and not kitchen_atts)):
         await _q.put({"type": "connor_done", "message": None})
         _fire_chatroom_followups(
             triggered, room_id, "connor", connor_model_key, connor_msg_id
@@ -5594,25 +5628,9 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
     # 工具指令处理（从文本中剥离并执行）
     from autonomy_state import check_wake_delivery
     await check_wake_delivery()
-    try:
-        with collect_turn_tools(turn_tools):
-            clean_text, triggered = await _process_chatroom_commands(
-                full_text,
-                room_id,
-                "aion",
-                aion_msg_id,
-                _q,
-                user_text=query_text,
-                trigger_id=next((m["id"] for m in reversed(msgs) if m.get("sender") == "user" and m.get("id")), None),
-            )
-    except residents.IdentityError:
-        raise
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        print(f"[CHATROOM] _process_chatroom_commands 异常: {e}")
-        clean_text = _visible_chatroom_text(full_text)
-        triggered = {}
+    clean_text, triggered = await _process_model_reply(
+        full_text, room_id, "aion", aion_msg_id, _q, query_text, msgs, turn_tools,
+    )
 
     with collect_turn_tools(turn_tools):
         clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor='aion', state=kitchen_state)
@@ -5629,7 +5647,7 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
         has_error=has_error,
     )
 
-    if triggered.get("memory_search") and not clean_text:
+    if not clean_text and (triggered.get("memory_search") or (triggered == {"action_rejected": True} and not kitchen_atts)):
         await _q.put({"type": "aion_done", "message": None})
         _fire_chatroom_followups(triggered, room_id, "aion", model_key, aion_msg_id)
         return digest_out
@@ -5800,25 +5818,9 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     # 工具指令处理
     from autonomy_state import check_wake_delivery
     await check_wake_delivery()
-    try:
-        with collect_turn_tools(turn_tools):
-            clean_text, triggered = await _process_chatroom_commands(
-                full_text,
-                room_id,
-                "connor",
-                connor_msg_id,
-                _q,
-                user_text=query_text,
-                trigger_id=next((m["id"] for m in reversed(msgs) if m.get("sender") == "user" and m.get("id")), None),
-            )
-    except residents.IdentityError:
-        raise
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        print(f"[CHATROOM] _process_chatroom_commands 异常: {e}")
-        clean_text = _visible_chatroom_text(full_text)
-        triggered = {}
+    clean_text, triggered = await _process_model_reply(
+        full_text, room_id, "connor", connor_msg_id, _q, query_text, msgs, turn_tools,
+    )
 
     with collect_turn_tools(turn_tools):
         clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor='connor', state=kitchen_state)
@@ -5835,7 +5837,7 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
         has_error=has_error,
     )
 
-    if triggered.get("memory_search") and not clean_text:
+    if not clean_text and (triggered.get("memory_search") or (triggered == {"action_rejected": True} and not kitchen_atts)):
         await _q.put({"type": "connor_done", "message": None})
         _fire_chatroom_followups(
             triggered, room_id, "connor", connor_model_key, connor_msg_id

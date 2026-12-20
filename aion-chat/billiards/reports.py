@@ -1,5 +1,6 @@
 """Only a settled result card enters daily chat; table dialogue stays local."""
 import json
+import resident_scenes as scenes
 import time
 
 
@@ -87,8 +88,9 @@ async def save_chat_card(message_id, content, attachments, target):
             await db.execute('UPDATE conversations SET updated_at=? WHERE id=?', (now, target['id']))
             event_type = 'msg_created'
         else:
-            cur = await db.execute('SELECT id FROM chatroom_rooms WHERE id=?', (target['id'],))
-            if not await cur.fetchone():
+            try:
+                await scenes.check_room(db, target['id'], "system")
+            except scenes.IdentityError:
                 return False
             message.update(room_id=target['id'], sender='system')
             await db.execute('INSERT INTO chatroom_messages (id,room_id,sender,content,created_at,attachments) VALUES (?,?,?,?,?,?)',

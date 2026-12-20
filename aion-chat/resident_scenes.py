@@ -68,6 +68,10 @@ def source_filter(actor: str) -> str:
             + history_filter(actor) + ")")
 
 
+class TransferError(IdentityError):
+    """收款人无法确认，不等于发言者失去发言权限。"""
+
+
 def transfer_recipient(name: str, names, room_type: str, *, sender: str = "user") -> str:
     """用户只能转给本房居民，居民只能转给用户；指定名字必须在房内唯一。"""
     require_member(room_type, sender)
@@ -77,9 +81,13 @@ def transfer_recipient(name: str, names, room_type: str, *, sender: str = "user"
     if name:
         label = name.strip().casefold()
         if not label:
-            raise IdentityError()
+            raise TransferError("请在转账窗口选择收款人。")
         candidates = [key for key, display in zip(("user", *LEGACY_IDS), names, strict=True)
                       if key in audience and display.strip().casefold() == label]
-    if len(candidates) != 1 or candidates[0] not in allowed:
-        raise IdentityError()
+    if not name and len(allowed) > 1:
+        raise TransferError("群聊转账需要指定收款人，请从转账窗口选择。")
+    if len(candidates) > 1:
+        raise TransferError("有成员同名，无法确认收款人，请先区分名字。")
+    if not candidates or candidates[0] not in allowed:
+        raise TransferError("收款人不在当前聊天的可选范围内，请重新选择。")
     return require_member(room_type, candidates[0])

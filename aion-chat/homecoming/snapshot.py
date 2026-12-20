@@ -128,7 +128,7 @@ async def _timeline_messages(
             SELECT m.id, m.conv_id AS container_id, m.role AS sender,
                    m.content, m.attachments, m.created_at
             FROM messages m
-            WHERE m.created_at >= ?
+            WHERE m.role IN ('user','assistant','system') AND m.created_at >= ?
             ORDER BY m.created_at DESC
             LIMIT ?
         """
@@ -318,7 +318,9 @@ async def build_snapshot_sections(
 
     # v2 不能安全表达混合成员及其引用；拒绝整个快照，不能默默导出半包。
     for row in await _rows(db, "SELECT DISTINCT role FROM messages"):
-        residents.private_author(row["role"])
+        # 监控、位置唤醒和旧相机事件不是聊天，既不认作居民也不携带到离线端。
+        if row["role"] not in ("cam_trigger", "cam_user", "cam_log"):
+            residents.private_author(row["role"])
     for room in await _rows(db, "SELECT DISTINCT r.type, m.sender FROM chatroom_messages m "
                                 "JOIN chatroom_rooms r ON r.id=m.room_id WHERE r.type IN (?,?)",
                             (scenes.GROUP, scenes.DIRECT)):

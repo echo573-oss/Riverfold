@@ -191,6 +191,28 @@ class CameraActorRouteTests(unittest.IsolatedAsyncioTestCase):
 
         return connection()
 
+    async def test_invalid_smart_wake_records_a_visible_non_dispatch(self):
+        monitor = camera.CameraMonitor()
+        root = Path(self.tmp.name)
+        (root / "sample.jpg").write_bytes(b"synthetic")
+        with (patch.dict(monitor.cfg, {"wake_mode": "smart"}),
+              patch.object(camera, "SCREENSHOTS_DIR", root),
+              patch.object(camera, "get_db", side_effect=self._get_db),
+              patch.object(camera, "cleanup_old_logs"),
+              patch.object(camera, "read_logs_since", return_value=[]),
+              patch.object(camera, "get_sentinel_config", return_value={"ready":True, "model":"test"}),
+              patch("memory._call_sentinel_vision", AsyncMock(return_value='{"call_core":true,"monitoringlog":"观察"}')),
+              patch("post_sentinel.build_context", AsyncMock(return_value="")),
+              patch.object(camera, "append_monitor_log") as append,
+              patch.object(camera.manager, "broadcast", AsyncMock()) as broadcast,
+              patch.object(monitor, "_wake_core_targets", AsyncMock()) as wake):
+            await monitor._analyze_and_log("sample.jpg")
+        wake.assert_not_awaited()
+        entry = append.call_args.args[0]
+        self.assertEqual(entry["final_wake_targets"], [])
+        self.assertIn("未派单", entry["monitoringlog"])
+        broadcast.assert_awaited_once_with({"type": "monitor_log", "data": entry})
+
     async def test_aion_resolves_private_and_group_windows(self):
         monitor = camera.CameraMonitor()
         with (

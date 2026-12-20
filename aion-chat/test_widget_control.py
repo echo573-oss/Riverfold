@@ -131,8 +131,7 @@ class WidgetControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(
             "process_widget_control_commands(full_text, who_identity)", room_source
         )
-        self.assertIn("process_widget_control_commands(", background_source)
-        self.assertIn('"connor" if sender == "connor" else "aion"', background_source)
+        self.assertIn("process_widget_control_commands(\n        cleaned, sender", background_source)
 
 
 if __name__ == "__main__":

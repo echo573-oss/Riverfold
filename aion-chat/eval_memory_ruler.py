@@ -13,6 +13,7 @@ from contextlib import ExitStack
 from datetime import datetime, timedelta
 import hashlib
 import json
+import resident_scenes as scenes
 import math
 import os
 from pathlib import Path
@@ -233,6 +234,7 @@ async def _run_benchmark_in_isolated_dir(tmp_dir: str) -> dict:
                     ("cm_2", "room_bench", "connor", "收到！正好那里挨着北向百叶窗，晾羊绒围巾也不会被太阳晒褪色。", now_ts - 5990),
                 ]
                 for mid, rid, sender, content, ts in cr_msgs:
+                    await scenes.check_room(db, rid, sender)
                     await db.execute(
                         "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at) VALUES (?, ?, ?, ?, ?)",
                         (mid, rid, sender, content, ts),

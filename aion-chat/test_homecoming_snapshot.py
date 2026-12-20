@@ -167,6 +167,17 @@ class HomecomingSnapshotTests(unittest.IsolatedAsyncioTestCase):
             digest_anchor={"last_ts": self.now - 20},
         )
 
+    async def test_camera_trigger_is_not_a_resident_or_a_portable_message(self):
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("INSERT INTO messages VALUES ('trigger','conv-main','cam_trigger','内部触发词','[]',?)",
+                             (self.now,))
+            before = db.total_changes
+            sections = await self.build(db)
+            self.assertEqual(before, db.total_changes)
+        main = sections["timelines"]["main_private"]["messages"]
+        self.assertEqual((len(main), main[0]["id"], main[-1]["id"]), (500, "msg-2502", "msg-3001"))
+        self.assertNotIn("内部触发词", json.dumps(sections, ensure_ascii=False))
+
     async def test_selects_only_supported_timelines_and_limits_main_history(self):
         async with aiosqlite.connect(self.db_path) as db:
             sections = await self.build(db)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import resident_scenes as scenes
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -384,6 +385,7 @@ async def _insert_message(db, effect, events):
         sender = {"main": "aion", "second": "connor"}.get(
             raw_sender, raw_sender
         )
+        await scenes.check_room(db, effect["container_id"], sender)
         await db.execute(
             "INSERT INTO chatroom_messages "
             "(id,room_id,sender,content,attachments,created_at) "

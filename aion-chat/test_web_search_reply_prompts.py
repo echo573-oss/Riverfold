@@ -72,7 +72,7 @@ class ChatroomWebSearchPersonaTests(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 chatroom_routes,
                 "_load_room_and_messages",
-                new=AsyncMock(return_value=({"id": "room-1"}, [])),
+                new=AsyncMock(return_value=({"id": "room-1", "type": "connor_1v1"}, [])),
             ),
             patch.object(chatroom_routes, "_stream_connor_model", new=fake_connor_stream),
             patch.object(chatroom_routes, "_save_msg", new=AsyncMock()),
@@ -130,7 +130,7 @@ class WebSearchFollowupExecutionTests(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 chatroom_routes,
                 "_load_room_and_messages",
-                new=AsyncMock(return_value=({"id": "room-1"}, [])),
+                new=AsyncMock(return_value=({"id": "room-1", "type": "connor_1v1"}, [])),
             ),
             patch.object(chatroom_routes, "_stream_connor_model", new=fake_connor_stream),
             patch.object(chatroom_routes, "_save_msg", new=fake_save_msg),

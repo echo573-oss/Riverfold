@@ -114,6 +114,19 @@ class TestAgentDelegationCore(unittest.IsolatedAsyncioTestCase):
         self.assertIn("antigravity_desktop", prompt)
         self.assertIn("codex_app_server", prompt)
 
+    async def test_revoked_queue_permission_blocks_review_and_delivery(self):
+        import residents
+        task = {"actor": residents.PRIMARY, "source_type": "private"}
+        with (patch.object(self.mgr, "require_actor", side_effect=residents.IdentityError()),
+              patch.object(self.mgr, "_call_actor_ephemeral", AsyncMock()) as model,
+              patch("autonomy._save_private_message", AsyncMock()) as delivery):
+            with self.assertRaises(residents.IdentityError):
+                await self.mgr._review_with_actor(task, {})
+            with self.assertRaises(residents.IdentityError):
+                await self.mgr._deliver_actor_message(task, "回执")
+        model.assert_not_awaited()
+        delivery.assert_not_awaited()
+
     def test_executor_offline_and_dedup_and_rate_limit(self):
         self.mgr.reset_heartbeats()
         task, err = self.mgr.create_task(actor="aion", title="画画", intent="画只小猫")

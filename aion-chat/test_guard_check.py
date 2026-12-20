@@ -130,6 +130,24 @@ def bad(actor):
             self._write(root, path, "scenes.require_member(kind, actor)\nawait insert_private_message(db, data)")
             self.assertEqual(check(root, [path]), [])
 
+    def test_room_writes_require_a_preceding_room_check_in_the_same_function(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, path = Path(tmp), "aion-chat/example.py"
+            self._write(root, path, """
+async def ok():
+    await scenes.check_room(db, room_id, actor)
+    await db.execute("INSERT INTO chatroom_messages VALUES (?)")
+async def late():
+    await db.execute("INSERT OR IGNORE INTO chatroom_messages VALUES (?)")
+    await scenes.check_room(db, room_id, actor)
+async def other():
+    async def nested():
+        await scenes.check_room(db, room_id, actor)
+    await db.execute("REPLACE INTO chatroom_messages VALUES (?)")
+""")
+            hits = self.guard.check_resident_boundaries(root, [path])
+            self.assertEqual([(v.message, v.line) for v in hits], [("room_write", 6), ("room_write", 11)])
+
     def test_private_broadcast_requires_transaction_event(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

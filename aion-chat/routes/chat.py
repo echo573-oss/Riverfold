@@ -3507,7 +3507,9 @@ async def _do_image_gen(
 
     started_at = time.time()
     try:
-        filename = await generate_chat_image(prompt, is_selfie=is_selfie)
+        filename = await generate_chat_image(
+            prompt, is_selfie=is_selfie, source_identity=residents.private_author("assistant"),
+        )
         finished_at = time.time()
         if filename:
             if source_log_id and call_id:

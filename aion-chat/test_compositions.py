@@ -108,6 +108,7 @@ class CompositionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_autonomous_private_gift_becomes_a_playable_card(self):
         import autonomy
+        self.enterContext(patch.object(autonomy, 'get_db', self.music.get_db))
         with patch.object(autonomy.manager, 'get_connor_last_active', return_value='companion'), \
              patch('routes.chatroom._save_msg', AsyncMock(return_value={'id': 'gift'})) as save:
             await autonomy._save_private_message('connor', '送你一首。' + self.block, auto_tts=False)

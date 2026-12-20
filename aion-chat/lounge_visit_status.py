@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import resident_scenes as scenes
 import time
 import uuid
 from dataclasses import dataclass
@@ -91,6 +92,7 @@ async def create_chatroom_status(
     created_at = time.time()
     attachments = _attachments(status_id, actor, friend, after_msg_id)
     content = f"{actor} 正在前往拜访 {friend}…"
+    await scenes.check_room(db, room_id, "system")
     await db.execute(
         "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
         (
