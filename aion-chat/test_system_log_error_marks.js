@@ -82,9 +82,11 @@ test('chatroom renders muted errors without the red error style', () => {
   assert.match(CHATROOM_JS, /d\.has_error && !muted \? 'cr-syslog-entry error-entry' : 'cr-syslog-entry'/);
 });
 
-test('both system log panels expose the clear-error-marks button', () => {
+test('both system log panels expose the clear-error-marks button and omit the clear-all button', () => {
   assert.match(CHAT_HTML, /id="sysLogClearMarksBtn"[^>]*onclick="clearSystemLogErrorMarks\(\)"/);
   assert.match(CHATROOM_HTML, /id="crSysLogClearMarksBtn"[^>]*onclick="crClearSystemLogErrorMarks\(\)"/);
+  assert.equal(/onclick="clearSystemLog\(\)"/.test(CHAT_HTML), false);
+  assert.equal(/onclick="crClearSystemLog\(\)"/.test(CHATROOM_HTML), false);
   assert.match(CHAT_JS, /function clearSystemLogErrorMarks\(\)/);
   assert.match(CHATROOM_JS, /function crClearSystemLogErrorMarks\(\)/);
 });
