@@ -58,6 +58,14 @@
 - **定稿设计**：已完成与 Codex 双盲对审后的完整蓝图（共享适配底座 `memory_store.py` + 5 张独立共享新表 + 日历压缩顺手分流留锚点 + 历史旧卡只读回溯 + 个人思想脉络与自然召回），详见 [memory-topics-and-thought-graph-design.md](memory-topics-and-thought-graph-design.md)。
 - **Obsidian 后续待办**：第一阶段暂不接 Obsidian 笔记同步，待小家内主题与思想脉络跑稳后再按 [obsidian-thought-graph-backlog.md](obsidian-thought-graph-backlog.md) 分两期接入（手选段落导出/导入 → 白名单只读增量索引 + 可选收件箱导出），绝不改写已有手写笔记。
 
+### 10. 居民通用化第二批前置与非阻断跟进清单（第一批验收后登记）
+- **第二批开工顺序与前置（从合并后的 `main` 新开分支，不在第一批分支叠加）**：按 `2A 兼容演练与成员回填 → 2B → 2C` 推进；第一笔新格式数据写入之前必须先确定最低兼容版本；群聊写口保持“先提交再广播”契约；`2A` 切换成员来源时补齐成员版本变更、撤权重放与旧数据降级验证。
+- **非阻断跟进项**：
+  - **覆盖编码收口（2C 前）**：`residents.COVERAGE` 与 `memory_coverage._known_owner` 的 `resident:` 规则分在两处，2C 开工前按“一项事实只在一处决定”统一收进 `memory_store` 适配层。
+  - **`room_write` 守卫局限（2A 配合运行时断言）**：当前静态检查只比较函数内字面 SQL `INSERT` 的行号先后，不校验必经分支且未覆盖 `UPDATE`/`DELETE`，2A 切换成员来源时需配合运行时断言并按需补强规则。
+  - **前端两槽转账校验（第三批替换）**：[chatroom.js](../aion-chat/static/chatroom.js) 的 `crTransferProblem` 暂复刻了两槽收款人规则（后端已独立核验），第三批改造通用居民界面时替换。
+  - **测试超时孙进程硬隔离（R3 后续按需）**：`test-runner-python.py` 单用例超时当前用 `psutil` 尽力终止派生子进程，`release-check.py` 外层超时仅终止直接子进程；如后续仍遇到 Node / Playwright / Gradle 孙进程残留，再评估引入 Windows Job Object 硬隔离。
+
 ---
 
 ## 最近已完成的一批性能与稳定性基线（2026-11 归档记录）
