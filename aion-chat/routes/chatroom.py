@@ -913,7 +913,7 @@ async def _register_explicit_memory_coverage(
     memory_id: str = "",
 ) -> None:
     """仅接受目录适配后的覆盖键。"""
-    residents.require_coverage(owner_id)
+    memory_store.coverage_actor(owner_id)
     try:
         async with get_db() as db:
             await mark_covered(db, owner_id, source_ids, memory_id=memory_id, origin="explicit")
@@ -1302,7 +1302,7 @@ async def _process_chatroom_commands(
                     if not mem_content:
                         continue
                     # 回复尚未落库，不能依赖回复时间反查或把并发新消息算进本轮。
-                    coverage_owner = residents.coverage_key(who_identity)
+                    coverage_owner = memory_store.coverage_key(who_identity)
                     if trigger_id:
                         async with get_db() as db:
                             row = await (await db.execute(

@@ -81,8 +81,15 @@ class DirectoryTests(unittest.TestCase):
             store = album.AlbumStore(Path(folder) / "album")
             queue = agent_delegation.AgentDelegationManager(base_dir=Path(folder) / "queue")
             queue.record_heartbeat(agent_delegation.DEFAULT_EXECUTOR_ID)
+            # 第二批 2C 起覆盖键归 memory_store：在住的已登记居民有自己的 resident:<ID>，其余照旧拒绝。
+            import memory_store
+            self.assertEqual(memory_store.coverage_key(guest.id), "resident:" + guest.id)
+            self.assertEqual(memory_store.coverage_actor("resident:" + guest.id), guest.id)
+            for key in ("unknown", "userX", "", stopped.id):
+                with self.subTest(key=key), self.assertRaises(r.IdentityError):
+                    memory_store.coverage_key(key)
             for key in ("unknown", "userX", "", guest.id, stopped.id):
-                for operation in (r.require_actor, r.coverage_key, r.other, wish_pool.normalize_author,
+                for operation in (r.require_actor, r.other, wish_pool.normalize_author,
                                   proactive_companionship.is_proactive_enabled, schedule.get_schedule_origin_name,
                                   lambda k: store.save_photo(b"x", source="generated", actor=k),
                                   lambda k: scene_migration.default_roster("g", scenes.GROUP).require(k)):
@@ -152,7 +159,6 @@ class RoomBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 (autonomy._save_autonomy_chatroom_message, ("g", key, "[PAT:x]")),
                 (moments._get_recent_memories, (key, 1)),
                 (lounge_actor_context.build_lounge_actor_context, (key, "test", [])),
-                (chatroom.recall_chatroom_memories, ("test", "g", key)),
                 (chatroom.save_chatroom_memory, ("g", key, "test")),
                 (schedule.process_schedule_commands, ("test", None, key)),
                 (agent_delegation.agent_delegation_mgr._deliver_actor_message, ({"actor": key}, "test")),
@@ -160,6 +166,11 @@ class RoomBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 kwargs = {"rps_actor": key} if fn == cr._dispatch_group_reply else {}
                 with self.subTest(fn=fn, key=key), self.assertRaises(r.IdentityError):
                     await fn(*args, **kwargs)
+        # 第二批 2C 起：在住的已登记居民有自己的聊天室记忆作用域，召回只读本人作用域；未知标识照旧拒绝。
+        with patch.object(chatroom, "get_embedding", AsyncMock(return_value=None)):
+            self.assertEqual(await chatroom.recall_chatroom_memories("test", "g", guest.id), [])
+        with self.assertRaises(r.IdentityError):
+            await chatroom.recall_chatroom_memories("test", "g", "unknown")
         for room in ("d", "missing", "x"):
             with self.assertRaises(r.IdentityError):
                 await cr._save_msg(room, r.PRIMARY, "test")

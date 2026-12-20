@@ -600,9 +600,12 @@ async def recall_chatroom_memories(
     *,
     recall_trace=None,
 ) -> list[dict]:
-    """从 Connor 记忆库召回相关摘要记忆（所有聊天窗口共享）；向量超时时降级词法召回。"""
-    if scope != residents.COMPANION:
-        raise residents.IdentityError()
+    """从聊天室记忆库召回本人作用域的摘要记忆；向量超时时降级词法召回。
+
+    作用域只能是原第二槽或在住新居民的规范 ID（memory_store.room_scope）；新居民的作用域不走
+    原第二槽的共享向量快照，按作用域直算，记录全文检索也带作用域。
+    """
+    memory_store.room_scope(scope)
     return await run_recall(
         lambda budget: _recall_chatroom_memories(
             query_text, scope, query_keywords, top_k, threshold, min_results,
@@ -1111,7 +1114,7 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
     from profile_digest import prepare as prepare_profile_digest, store_result as store_profile_result
 
     # 读取统一锚点（以 "connor_unified" 为 key）
-    residents.require_coverage(OWNER_SECOND)
+    memory_store.coverage_actor(OWNER_SECOND)
     anchor_key = "connor_unified"
     covered_ids = set()
     digest_window_last_ts = 0
@@ -1238,7 +1241,7 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
         formatted = []
         for m in group:
             ts = time.strftime("%m-%d %H:%M", time.localtime(m["created_at"]))
-            name = {"user": user_name, "aion": ai_name, "connor": connor_name}.get(m["sender"], m["sender"])
+            name = residents.display_name(m["sender"], {"user": user_name, "aion": ai_name, "connor": connor_name})
             tag = f"[{'群聊' if m.get('_source') == 'group' else '私聊'}]" if has_mixed else ""
             formatted.append(f"[{ts}][id={m.get('_source_id', '')}]{tag} {name}: {m['content']}")
         messages_text = date_header + "\n".join(formatted)

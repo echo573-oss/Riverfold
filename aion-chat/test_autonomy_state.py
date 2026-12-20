@@ -93,6 +93,7 @@ class AutonomyStateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_renaming_and_equal_names_preserve_relationship_permission_and_memory(self):
         from unittest.mock import patch
+        import memory_store
         import residents as r
         from memory_coverage import mark_covered, covered_message_ids
 
@@ -100,7 +101,7 @@ class AutonomyStateTests(unittest.IsolatedAsyncioTestCase):
             r.PRIMARY, relationship_started_on="2025-06-09", monitor_enabled=False, db=self.db
         )
         await autonomy_state.update_actor_config(r.COMPANION, monitor_enabled=True, db=self.db)
-        await mark_covered(self.db, r.coverage_key(r.PRIMARY), ["chatroom:one"])
+        await mark_covered(self.db, memory_store.coverage_key(r.PRIMARY), ["chatroom:one"])
         for names in (("用户", "甲", "乙"), ("用户", "乙", "乙"), ("用户", "乙", "甲")):
             directory = r.legacy_directory(names)
             with patch.object(r, "DIRECTORY", directory):
@@ -111,7 +112,7 @@ class AutonomyStateTests(unittest.IsolatedAsyncioTestCase):
                     actor = directory.require(key)
                     cfg = await autonomy_state.get_actor_config(actor, db=self.db)
                     self.assertEqual((cfg["relationship_started_on"], cfg["monitor_enabled"]), (date, permission))
-                    self.assertEqual(await covered_message_ids(self.db, r.coverage_key(actor), ["chatroom:one"]), covered)
+                    self.assertEqual(await covered_message_ids(self.db, memory_store.coverage_key(actor), ["chatroom:one"]), covered)
 
     async def test_each_actor_keeps_an_independent_persistent_wake_timer(self):
         await autonomy_state.update_actor_config(

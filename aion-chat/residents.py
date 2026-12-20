@@ -14,7 +14,6 @@ class IdentityError(ValueError):
 # 唯一保留旧标识和旧字段含义的适配边界。新居民不分配这些槽位。
 PRIMARY, COMPANION = "aion", "connor"
 LEGACY_IDS = (PRIMARY, COMPANION)
-COVERAGE = {PRIMARY: "main", COMPANION: "second"}
 SENTINEL_KEYS = {PRIMARY: "main_ai", COMPANION: "second_ai"}
 
 
@@ -148,6 +147,17 @@ def private_reply_actor(message: dict) -> str:
     return actor
 
 
+def display_name(key: str, configured: dict | None = None) -> str:
+    """显示名：configured 里有的（原两人与主人读原配置）照用；其余登记过的居民（含已停用）
+    按目录显示名；未知标识原样返回。"""
+    if configured and key in configured:
+        return configured[key]
+    try:
+        return DIRECTORY.history(key).name
+    except IdentityError:
+        return key
+
+
 def stream_prefix(actor: str) -> str:
     """流式事件名前缀：旧客户端只认原两个槽位的 aion_/connor_ 事件，其余居民用通用名并带 sender。"""
     DIRECTORY.require(actor)
@@ -191,17 +201,7 @@ def voice_actor(sender: str) -> str:
     return require_actor(sender)
 
 
-def coverage_key(actor: str) -> str:
-    return COVERAGE[require_actor(actor)]
-
-
 def schedule_actor(origin: str) -> str:
     # 主人建立的日程沿用旧主私聊的提醒线路，不改作者。
     return require_actor(PRIMARY if origin == "user" else origin)
 
-
-def require_coverage(owner: str) -> str:
-    for key, value in COVERAGE.items():
-        if owner == value:
-            return coverage_key(key)
-    raise IdentityError()

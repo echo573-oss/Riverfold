@@ -2,6 +2,7 @@
 向量记忆库：embedding、recall、手动总结、本地前置路由
 """
 
+import memory_store
 import residents
 import resident_scenes as scenes
 from reply_timing import timed
@@ -157,7 +158,7 @@ async def insert_private_memory_records(
     db, conv_id, user_msg_id, ai_msg_id, reply_ts, records,
     *, cover: bool = True, source_label: str | None = None,
 ):
-    residents.require_coverage(OWNER_MAIN)
+    memory_store.coverage_actor(OWNER_MAIN)
     if not records:
         return []
 
@@ -856,7 +857,7 @@ async def fetch_source_details(memories: list[dict], keywords: list[str]) -> str
                     sender = row["_sender"] if isinstance(row, dict) and "_sender" in row else ""
                     if sender:
                         connor_name = _connor_display_name()
-                        name = {"user": user_name, "aion": ai_name, "connor": connor_name}.get(sender, sender)
+                        name = residents.display_name(sender, {"user": user_name, "aion": ai_name, "connor": connor_name})
                     else:
                         name = user_name if row["role"] == "user" else ai_name
                     matched_rows.append({
@@ -1771,7 +1772,7 @@ def _format_reflection_line(
     src = msg.get("_source", "private")
     sender = msg.get("sender")
     if sender:
-        name = {"user": user_name, "aion": ai_name, "connor": connor_name}.get(sender, sender)
+        name = residents.display_name(sender, {"user": user_name, "aion": ai_name, "connor": connor_name})
     else:
         name = user_name if msg.get("role") == "user" else ai_name
     source_label = "群聊" if src == "group" else "私聊"
@@ -2196,7 +2197,7 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False, force
             src = m.get("_source", "private")
             sender = m.get("sender", "")
             if src == "group":
-                name = {"user": user_name, "aion": ai_name, "connor": connor_name}.get(sender, sender)
+                name = residents.display_name(sender, {"user": user_name, "aion": ai_name, "connor": connor_name})
             else:
                 name = user_name if m["role"] == "user" else ai_name
             tag = f"[{'群聊' if src == 'group' else '私聊'}]" if has_mixed else ""

@@ -40,16 +40,54 @@ def store_table_and_scope(store: str | None) -> tuple[str, str]:
 
 # 老聊天室管理接口没有 owner 参数，只能管理原有的单一作用域。
 ROOM_TABLE, ROOM_SCOPE = store_table_and_scope("chatroom")
-# 记忆归属的物理位置：原主槽是主记忆库整表，原第二槽是聊天室记忆库的 connor 作用域。
+# 记忆归属的物理位置：原主槽是主记忆库整表，原第二槽是聊天室记忆库的 connor 作用域；
+# 其他在住居民统一放聊天室记忆库、作用域为规范 ID，不逐人配表。
 _LEGACY_OWNERS = {residents.PRIMARY: ("main", None), residents.COMPANION: ("chatroom", residents.COMPANION)}
+# 覆盖登记的物理键：原两人沿用旧编码，其他居民一律 resident:<规范 ID>（与同步线一致）。
+# 旧编码与角色名是保留字：新居民拿不到它们，原两人也不能再拿第二套键。
+_LEGACY_COVERAGE = {residents.PRIMARY: "main", residents.COMPANION: "second"}
+RESIDENT_COVERAGE = "resident:"
 
 
 def owner_binding(actor: str) -> tuple[Store, str | None]:
     """由规范居民 ID 得到 (记忆库, 聊天室作用域)；名字、房间和模型输出都不参与归属。"""
     residents.DIRECTORY.require(actor)
-    if actor not in _LEGACY_OWNERS:
+    if actor in _LEGACY_OWNERS:
+        return _LEGACY_OWNERS[actor]
+    return "chatroom", actor
+
+
+def room_scope(scope: str) -> str:
+    """聊天室记忆库里合法的作用域：原第二槽，或在住新居民的规范 ID；其余（含 group 孤儿）拒绝。"""
+    if scope == residents.COMPANION or (isinstance(scope, str) and scope not in residents.LEGACY_IDS
+                                        and owner_binding(scope) == ("chatroom", scope)):
+        return scope
+    raise residents.IdentityError()
+
+
+def coverage_key(actor: str) -> str:
+    residents.DIRECTORY.require(actor)
+    return _LEGACY_COVERAGE.get(actor) or RESIDENT_COVERAGE + actor
+
+
+def coverage_actor(owner_id: str) -> str:
+    """覆盖键还原成规范居民 ID；未知、停用、伪造或给原两人的第二套键一律拒绝。"""
+    if isinstance(owner_id, str):
+        for actor, key in _LEGACY_COVERAGE.items():
+            if owner_id == key:
+                return residents.DIRECTORY.require(actor)
+        actor = owner_id.removeprefix(RESIDENT_COVERAGE)
+        if actor != owner_id and actor not in residents.LEGACY_IDS and coverage_key(actor) == owner_id:
+            return actor
+    raise residents.IdentityError()
+
+
+def legacy_coverage(owner_id: str) -> str:
+    """归巢等只认原两人的旧通道：覆盖键必须属于原两人。"""
+    actor = coverage_actor(owner_id)
+    if actor not in residents.LEGACY_IDS:
         raise residents.IdentityError()
-    return _LEGACY_OWNERS[actor]
+    return actor
 
 
 async def source_rows(db, store, ids=None, start=None, end=None, page=None, limit=50):
