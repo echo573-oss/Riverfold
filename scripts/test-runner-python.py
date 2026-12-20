@@ -45,6 +45,28 @@ def write_report(path, passed, failed, skipped, *, timed_out=False, failed_test=
     os.replace(tmp, path)
 
 
+def terminate_child_processes():
+    """尽力清理当前测试进程派生的子进程树（如 node / 浏览器 / 辅助脚本）。"""
+    try:
+        import psutil
+    except Exception:
+        return
+    try:
+        children = psutil.Process(os.getpid()).children(recursive=True)
+    except Exception:
+        return
+    for child in children:
+        try:
+            child.kill()
+        except Exception:
+            pass
+    if children:
+        try:
+            psutil.wait_procs(children, timeout=2.0)
+        except Exception:
+            pass
+
+
 class CaseWatchdog:
     """为单个用例设置硬超时；超时时输出全线程堆栈、落盘失败报告并立即退出。"""
 
@@ -100,6 +122,7 @@ class CaseWatchdog:
             )
         except Exception:
             pass
+        terminate_child_processes()
         os._exit(124)
 
 
@@ -213,6 +236,7 @@ def run_unittest(args):
                 skipped,
                 leaked_threads=leaked,
             )
+            terminate_child_processes()
             os._exit(125)
 
     # 子测试或类级 fixture 错误不一定与 testsRun 一一对应，成功数由框架回调计数。
@@ -298,6 +322,7 @@ def run_pytest(args):
             live_counts["skipped"],
             leaked_threads=leaked,
         )
+        terminate_child_processes()
         os._exit(125)
     return code
 

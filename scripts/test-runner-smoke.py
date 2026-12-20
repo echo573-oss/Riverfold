@@ -202,15 +202,15 @@ class RunnerSmokeTests(unittest.TestCase):
         self.assertEqual(summary["totals"]["timedOutUnits"], 1)
         self.assertEqual(len(marker.read_text(encoding="utf-8").splitlines()), 1)
 
-        # 删除失败分片 checkpoint 后用 -Resume 续跑，验证已通过分片不会被重复执行。
-        (ckpt / "suite-00-chunk-01.json").unlink()
+        # 不手动删失败分片缓存，只修复失败测试文件并用相同参数 -Resume 续跑：
+        # 失败分片自动重跑通过，未改动的已通过分片按有效指纹复用（不被重复执行）。
         (self.server / "test_b_hang.py").write_text(
             "import unittest\nclass HangTests(unittest.TestCase):\n    def test_fixed(self): self.assertTrue(True)\n",
             encoding="utf-8",
         )
         resumed = self.invoke(
             "-Suite", "python", "-ChunkSize", "1", "-CheckpointDir", str(ckpt), "-Resume",
-            "-TestTimeoutSeconds", "5", "-SuiteTimeoutSeconds", "15",
+            "-TestTimeoutSeconds", "2", "-SuiteTimeoutSeconds", "15",
             env=polluted_env,
         )
         self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
@@ -218,6 +218,99 @@ class RunnerSmokeTests(unittest.TestCase):
         summary2 = json.loads((ckpt / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual(summary2["totals"]["passed"], 3)
         self.assertEqual(summary2["totals"]["failed"], 0)
+        self.assertEqual(set(summary2["reusedUnits"]), {"suite-00-chunk-00", "suite-00-chunk-02"})
+        self.assertEqual(summary2["rerunUnits"], ["suite-00-chunk-01"])
+
+    def test_r1_resume_never_reuses_stale_pass_when_code_config_or_params_change(self):
+        self.attach_python_venv()
+        (self.root / "requirements.txt").write_text("pytest==9.2.0\n", encoding="utf-8")
+        (self.server / "app_mod.py").write_text("VALUE = 42\n", encoding="utf-8")
+        counter = self.root / "runs.txt"
+        for idx, name in enumerate(("test_one.py", "test_two.py")):
+            (self.server / name).write_text(
+                "import pathlib, unittest, app_mod\n"
+                "class AppTests(unittest.TestCase):\n"
+                "    def test_val(self):\n"
+                f"        p = pathlib.Path({str(counter)!r})\n"
+                f"        p.write_text((p.read_text() if p.exists() else '') + '{idx}\\n', encoding='utf-8')\n"
+                "        self.assertEqual(app_mod.VALUE, 42)\n",
+                encoding="utf-8",
+            )
+        ckpt = self.root / "ckpt-r1"
+        base_args = ("-Suite", "python", "-ChunkSize", "1", "-CheckpointDir", str(ckpt), "-SuiteTimeoutSeconds", "20")
+        ok_run = self.invoke(*base_args, "-TestTimeoutSeconds", "5")
+        self.assertEqual(ok_run.returncode, 0, ok_run.stdout + ok_run.stderr)
+        self.assertEqual(len(counter.read_text(encoding="utf-8").splitlines()), 2)
+
+        # 反例 1：改坏被测生产代码后 -Resume，必须全部失效重跑并返回 FAIL，绝不能假通过。
+        (self.server / "app_mod.py").write_text("VALUE = 0\n", encoding="utf-8")
+        broken_resume = self.invoke(*base_args, "-TestTimeoutSeconds", "5", "-Resume")
+        self.assertEqual(broken_resume.returncode, 1, broken_resume.stdout + broken_resume.stderr)
+        broken_summary = json.loads((ckpt / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(broken_summary["reusedUnits"], [])
+        self.assertEqual(broken_summary["totals"]["failed"], 2)
+
+        # 恢复生产代码并重跑通过，再验证运行参数、依赖声明和缺失指纹都会使缓存失效。
+        (self.server / "app_mod.py").write_text("VALUE = 42\n", encoding="utf-8")
+        recovered = self.invoke(*base_args, "-TestTimeoutSeconds", "5", "-Resume")
+        self.assertEqual(recovered.returncode, 0, recovered.stdout + recovered.stderr)
+        runs_before = len(counter.read_text(encoding="utf-8").splitlines())
+
+        # 反例 2：修改运行参数（-TestTimeoutSeconds）必须重跑。
+        param_changed = self.invoke(*base_args, "-TestTimeoutSeconds", "8", "-Resume")
+        self.assertEqual(param_changed.returncode, 0, param_changed.stdout + param_changed.stderr)
+        self.assertEqual(len(counter.read_text(encoding="utf-8").splitlines()), runs_before + 2)
+        runs_before += 2
+
+        # 反例 3：修改依赖声明（requirements.txt）必须重跑。
+        (self.root / "requirements.txt").write_text("pytest==9.2.0\npsutil==7.2.2\n", encoding="utf-8")
+        dep_changed = self.invoke(*base_args, "-TestTimeoutSeconds", "8", "-Resume")
+        self.assertEqual(dep_changed.returncode, 0, dep_changed.stdout + dep_changed.stderr)
+        self.assertEqual(len(counter.read_text(encoding="utf-8").splitlines()), runs_before + 2)
+        runs_before += 2
+
+        # 反例 4：删除缓存指纹字段后无法确认有效，必须重跑。
+        unit0 = ckpt / "suite-00-chunk-00.json"
+        data = json.loads(unit0.read_text(encoding="utf-8"))
+        data.pop("fingerprint", None)
+        unit0.write_text(json.dumps(data), encoding="utf-8")
+        missing_fp = self.invoke(*base_args, "-TestTimeoutSeconds", "8", "-Resume")
+        self.assertEqual(missing_fp.returncode, 0, missing_fp.stdout + missing_fp.stderr)
+        self.assertEqual(len(counter.read_text(encoding="utf-8").splitlines()), runs_before + 1)
+
+    def test_r2_large_suite_auto_chunks_by_default(self):
+        for i in range(26):
+            (self.server / f"test_auto_{i:02d}.js").write_text(
+                f"require('node:test')('auto-{i}', () => {{}});\n",
+                encoding="utf-8",
+            )
+        result = self.invoke("-Suite", "js", "-TestTimeoutSeconds", "10", "-SuiteTimeoutSeconds", "30")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[1/2]", result.stdout)
+        self.assertIn("[2/2]", result.stdout)
+
+    def test_r3_python_case_timeout_terminates_spawned_child_process(self):
+        self.attach_python_venv()
+        pid_file = self.root / "child.pid"
+        (self.server / "test_spawn_hang.py").write_text(
+            "import pathlib, subprocess, sys, time, unittest\n"
+            "class SpawnHangTests(unittest.TestCase):\n"
+            "    def test_spawns_and_hangs(self):\n"
+            "        p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            f"        pathlib.Path({str(pid_file)!r}).write_text(str(p.pid), encoding='utf-8')\n"
+            "        time.sleep(60)\n",
+            encoding="utf-8",
+        )
+        result = self.invoke("-Name", "test_spawn_hang", "-TestTimeoutSeconds", "2", "-SuiteTimeoutSeconds", "15")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("TIMEOUT:", result.stdout)
+        self.assertTrue(pid_file.exists(), "子进程 PID 未写入")
+        child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        try:
+            import psutil
+            self.assertFalse(psutil.pid_exists(child_pid), f"超时后子进程 {child_pid} 仍存活")
+        except ImportError:
+            pass
 
 
 if __name__ == "__main__":

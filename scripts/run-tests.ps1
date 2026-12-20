@@ -124,14 +124,23 @@ if ($Profile) {
     }
 }
 
+$defaultAutoChunkThreshold = 25
+$defaultAutoChunkSize = 20
+$explicitChunkSize = $PSBoundParameters.ContainsKey('ChunkSize')
+
 $plan = [Collections.Generic.List[object]]::new()
 for ($s = 0; $s -lt $rawPlan.Count; $s++) {
     $item = $rawPlan[$s]
-    if ($ChunkSize -gt 0 -and $item.Mode -ne 'android' -and $item.Targets.Count -gt $ChunkSize) {
-        $totalChunks = [int][Math]::Ceiling($item.Targets.Count / [double]$ChunkSize)
+    $effectiveChunk = if ($explicitChunkSize) {
+        $ChunkSize
+    } elseif ($item.Mode -ne 'android' -and $item.Targets.Count -gt $defaultAutoChunkThreshold) {
+        $defaultAutoChunkSize
+    } else { 0 }
+    if ($effectiveChunk -gt 0 -and $item.Mode -ne 'android' -and $item.Targets.Count -gt $effectiveChunk) {
+        $totalChunks = [int][Math]::Ceiling($item.Targets.Count / [double]$effectiveChunk)
         for ($c = 0; $c -lt $totalChunks; $c++) {
-            $start = $c * $ChunkSize
-            $end = [Math]::Min($start + $ChunkSize - 1, $item.Targets.Count - 1)
+            $start = $c * $effectiveChunk
+            $end = [Math]::Min($start + $effectiveChunk - 1, $item.Targets.Count - 1)
             $slice = @($item.Targets[$start..$end])
             $plan.Add([pscustomobject]@{
                 UnitId = ('suite-{0:00}-chunk-{1:00}' -f $s, $c)
@@ -558,17 +567,223 @@ $savedEncoding = [Console]::OutputEncoding
 $rows = [Collections.Generic.List[object]]::new()
 $hasFailures = $false
 
+$fingerprintVersion = 2
+$sharedFingerprintCache = @{}
+$runtimeIdCache = @{}
+
+function Get-FileSha256Hex([string]$Path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = $null
+    try {
+        $stream = [IO.File]::OpenRead($Path)
+        $bytes = $sha.ComputeHash($stream)
+        return ([BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+    } finally {
+        if ($stream) { $stream.Dispose() }
+        $sha.Dispose()
+    }
+}
+
+function Get-TextSha256Hex([string]$Text) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = $sha.ComputeHash([Text.UTF8Encoding]::new($false).GetBytes($Text))
+        return ([BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Collect-ScopeFiles([string]$BaseDir, [string[]]$SkipDirNames, [switch]$SkipTopLevelTests) {
+    $found = [Collections.Generic.List[string]]::new()
+    if (-not (Test-Path -LiteralPath $BaseDir -PathType Container)) { return $found }
+    $skipSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($d in $SkipDirNames) { $null = $skipSet.Add($d) }
+    $stack = [Collections.Generic.Stack[string]]::new()
+    $stack.Push($BaseDir)
+    while ($stack.Count -gt 0) {
+        $dir = $stack.Pop()
+        $isTop = ($dir -eq $BaseDir)
+        foreach ($sub in [IO.Directory]::GetDirectories($dir)) {
+            $name = [IO.Path]::GetFileName($sub)
+            if (-not $skipSet.Contains($name)) { $stack.Push($sub) }
+        }
+        foreach ($file in [IO.Directory]::GetFiles($dir)) {
+            $name = [IO.Path]::GetFileName($file)
+            if ($SkipTopLevelTests -and $isTop -and $name -match '^test_.*\.(py|js)$') { continue }
+            if ($name -match '\.(pyc|pyo|log|tmp)$') { continue }
+            $found.Add($file)
+        }
+    }
+    return $found
+}
+
+function Get-RuntimeIdentity([string]$Mode) {
+    if ($runtimeIdCache.ContainsKey($Mode)) { return $runtimeIdCache[$Mode] }
+    $id = switch ($Mode) {
+        { $_ -in @('unittest', 'pytest') } {
+            if (Test-Path -LiteralPath $python -PathType Leaf) {
+                $ver = & $python --version 2>&1
+                "$python|$ver"
+            } else { 'missing-python' }
+        }
+        'lounge' {
+            if (Test-Path -LiteralPath $LoungePython -PathType Leaf) {
+                $ver = & $LoungePython --version 2>&1
+                "$LoungePython|$ver"
+            } else { 'missing-lounge-python' }
+        }
+        'node' {
+            $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($nodeCmd) {
+                $ver = & $nodeCmd.Source --version 2>&1
+                "$($nodeCmd.Source)|$ver|$($env:PLAYWRIGHT_PATH)"
+            } else { 'missing-node' }
+        }
+        'android' {
+            "$($env:JAVA_HOME)|$($env:ANDROID_HOME)|$($env:ANDROID_SDK_ROOT)"
+        }
+        default { $Mode }
+    }
+    $runtimeIdCache[$Mode] = [string]$id
+    return $runtimeIdCache[$Mode]
+}
+
+function Get-SharedScopeHash([string]$Mode) {
+    if ($sharedFingerprintCache.ContainsKey($Mode)) { return $sharedFingerprintCache[$Mode] }
+    $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $skipCommon = @('.git', '.venv', '__pycache__', '.pytest_cache', 'node_modules', 'build', '.gradle',
+        'data', 'uploads', 'logs', 'backups', '_ondemand_tts_backup', 'public', 'vendor', 'AionPet')
+
+    # 运行器与脚本
+    if (Test-Path -LiteralPath $PSScriptRoot -PathType Container) {
+        foreach ($f in [IO.Directory]::GetFiles($PSScriptRoot)) {
+            $name = [IO.Path]::GetFileName($f)
+            if ($name -notmatch '\.(pyc|pyo|log|tmp)$') { $null = $paths.Add($f) }
+        }
+    }
+    # 根目录依赖声明与配置
+    foreach ($pattern in @('requirements*.txt', 'pyproject.toml', 'package.json', 'package-lock.json',
+            'pytest.ini', 'setup.cfg', 'conftest.py')) {
+        foreach ($f in [IO.Directory]::GetFiles($workspace, $pattern)) { $null = $paths.Add($f) }
+    }
+
+    switch ($Mode) {
+        { $_ -in @('unittest', 'pytest', 'node') } {
+            foreach ($f in (Collect-ScopeFiles $serverDir $skipCommon -SkipTopLevelTests)) {
+                $null = $paths.Add($f)
+            }
+        }
+        'lounge' {
+            foreach ($f in (Collect-ScopeFiles $loungeDir $skipCommon)) {
+                $rel = $f.Substring($loungeDir.Length).TrimStart('\', '/')
+                if ($rel -notmatch '^tests[\\/]test_.*\.py$') { $null = $paths.Add($f) }
+            }
+        }
+        'android' {
+            foreach ($f in (Collect-ScopeFiles $androidDir $skipCommon)) {
+                $null = $paths.Add($f)
+            }
+        }
+    }
+
+    $sorted = @($paths) | Sort-Object -CaseSensitive:$false
+    $sb = [Text.StringBuilder]::new()
+    foreach ($p in $sorted) {
+        $rel = if ($p.StartsWith($workspace, [StringComparison]::OrdinalIgnoreCase)) {
+            $p.Substring($workspace.Length).TrimStart('\', '/')
+        } else { $p }
+        $null = $sb.Append($rel).Append("`0").Append((Get-FileSha256Hex $p)).Append("`n")
+    }
+    $hash = Get-TextSha256Hex $sb.ToString()
+    $sharedFingerprintCache[$Mode] = $hash
+    return $hash
+}
+
+function Get-UnitValidityFingerprint($Test) {
+    try {
+        $sharedHash = Get-SharedScopeHash $Test.Mode
+        $targetFiles = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $queue = [Collections.Generic.Queue[string]]::new()
+
+        foreach ($target in $Test.Targets) {
+            $file = if ($Test.Mode -eq 'unittest' -and $target -notlike '*.py') {
+                ($target -split '\.')[0] + '.py'
+            } else { $target }
+            $full = Join-Path $Test.Root $file
+            if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { return $null }
+            if ($targetFiles.Add($full)) { $queue.Enqueue($full) }
+        }
+
+        # 追踪目标测试文件直接/间接引用的同目录 test_* 辅助模块，防止改辅助测试漏跑依赖方。
+        while ($queue.Count -gt 0) {
+            $curr = $queue.Dequeue()
+            $text = [IO.File]::ReadAllText($curr, [Text.UTF8Encoding]::new($false))
+            if ($curr -like '*.py') {
+                foreach ($m in [regex]::Matches($text, '(?m)^\s*(?:from|import)\s+(test_[A-Za-z0-9_]+)')) {
+                    $dep = Join-Path $Test.Root ($m.Groups[1].Value + '.py')
+                    if ((Test-Path -LiteralPath $dep -PathType Leaf) -and $targetFiles.Add($dep)) {
+                        $queue.Enqueue($dep)
+                    }
+                }
+            } elseif ($curr -like '*.js') {
+                foreach ($m in [regex]::Matches($text, "require\(\s*['""]\.\/(test_[^'""]+)['""]\s*\)")) {
+                    $name = $m.Groups[1].Value
+                    if ($name -notlike '*.js') { $name += '.js' }
+                    $dep = Join-Path $Test.Root $name
+                    if ((Test-Path -LiteralPath $dep -PathType Leaf) -and $targetFiles.Add($dep)) {
+                        $queue.Enqueue($dep)
+                    }
+                }
+            }
+        }
+
+        $sb = [Text.StringBuilder]::new()
+        foreach ($p in (@($targetFiles) | Sort-Object -CaseSensitive:$false)) {
+            $rel = if ($p.StartsWith($workspace, [StringComparison]::OrdinalIgnoreCase)) {
+                $p.Substring($workspace.Length).TrimStart('\', '/')
+            } else { $p }
+            $null = $sb.Append($rel).Append("`0").Append((Get-FileSha256Hex $p)).Append("`n")
+        }
+        $targetHash = Get-TextSha256Hex $sb.ToString()
+        $meta = [ordered]@{
+            v = $fingerprintVersion
+            unitId = $Test.UnitId
+            mode = $Test.Mode
+            browser = [bool]$Test.Browser
+            targets = @($Test.Targets)
+            testTimeoutSeconds = $TestTimeoutSeconds
+            suiteTimeoutSeconds = $SuiteTimeoutSeconds
+            failFast = [bool]$FailFast
+            runtime = (Get-RuntimeIdentity $Test.Mode)
+            sharedHash = $sharedHash
+            targetHash = $targetHash
+        }
+        return Get-TextSha256Hex ($meta | ConvertTo-Json -Depth 4 -Compress)
+    } catch {
+        return $null
+    }
+}
+
 function Save-CheckpointSummary([string]$Dir, $AllRows) {
-    $sumPassed = 0; $sumFailed = 0; $sumSkipped = 0; $timedOutUnits = 0
+    $sumPassed = 0; $sumFailed = 0; $sumSkipped = 0; $timedOutUnits = 0; $unitSecSum = 0.0
+    $reused = [Collections.Generic.List[string]]::new()
+    $rerun = [Collections.Generic.List[string]]::new()
     foreach ($r in $AllRows) {
         if ($null -ne $r.Passed) { $sumPassed += [int]$r.Passed }
         if ($null -ne $r.Failed) { $sumFailed += [int]$r.Failed }
         if ($null -ne $r.Skipped) { $sumSkipped += [int]$r.Skipped }
         if ($r.TimedOut) { $timedOutUnits++ }
+        $unitSecSum += [double]$r.Seconds
+        if ($r.Resumed) { $reused.Add($r.UnitId) } else { $rerun.Add($r.UnitId) }
     }
     $payload = [ordered]@{
         updatedAt = [DateTimeOffset]::Now.ToString('o')
+        fingerprintVersion = $fingerprintVersion
         elapsedSeconds = [Math]::Round($total.Elapsed.TotalSeconds, 2)
+        unitSecondsSum = [Math]::Round($unitSecSum, 2)
+        reusedUnits = @($reused)
+        rerunUnits = @($rerun)
         totals = [ordered]@{
             passed = $sumPassed; failed = $sumFailed; skipped = $sumSkipped
             timedOutUnits = $timedOutUnits
@@ -645,19 +860,46 @@ try {
             $test = $plan[$i]
             $unitCheckpoint = if ($CheckpointDir) { Join-Path $CheckpointDir "$($test.UnitId).json" } else { '' }
             $unitLog = if ($CheckpointDir) { Join-Path $CheckpointDir "$($test.UnitId).log" } else { '' }
+            $unitFingerprint = if ($CheckpointDir) { Get-UnitValidityFingerprint $test } else { $null }
 
             if ($Resume -and $unitCheckpoint -and (Test-Path -LiteralPath $unitCheckpoint -PathType Leaf)) {
-                $cached = Get-Content -LiteralPath $unitCheckpoint -Raw -Encoding UTF8 | ConvertFrom-Json
-                $row = [pscustomobject]@{
-                    UnitId = $test.UnitId; Module = $test.Label; Mode = $test.Mode
-                    Passed = $cached.passed; Failed = $cached.failed; Skipped = $cached.skipped
-                    Seconds = [double]$cached.seconds; Status = "$($cached.status) (续跑复用)"
-                    Ok = [bool]$cached.ok; TimedOut = [bool]$cached.timedOut
-                    ExitCode = $cached.exitCode; LogPath = $cached.logPath; Resumed = $true
+                $cached = $null
+                $reuseReason = ''
+                try {
+                    $cached = Get-Content -LiteralPath $unitCheckpoint -Raw -Encoding UTF8 | ConvertFrom-Json
+                } catch {
+                    $reuseReason = '检查点文件损坏，重新执行'
                 }
-                $rows.Add($row)
-                if (-not $row.Ok) { $hasFailures = $true }
-                continue
+                $canReuse = $false
+                if ($cached) {
+                    $hasFp = $cached.PSObject.Properties['fingerprint'] -and $cached.fingerprint -and
+                        $cached.PSObject.Properties['fingerprintVersion'] -and ([int]$cached.fingerprintVersion -eq $fingerprintVersion)
+                    if (-not [bool]$cached.ok) {
+                        $reuseReason = '上次未通过，重新执行'
+                    } elseif (-not $unitFingerprint -or -not $hasFp) {
+                        $reuseReason = '缺少有效指纹，重新执行'
+                    } elseif ([string]$cached.fingerprint -ne $unitFingerprint) {
+                        $reuseReason = '代码/配置/参数已变化，重新执行'
+                    } else {
+                        $canReuse = $true
+                    }
+                }
+                if ($canReuse) {
+                    $row = [pscustomobject]@{
+                        UnitId = $test.UnitId; Module = $test.Label; Mode = $test.Mode
+                        Passed = $cached.passed; Failed = $cached.failed; Skipped = $cached.skipped
+                        Seconds = [double]$cached.seconds; Status = "$($cached.status) (续跑复用)"
+                        Ok = $true; TimedOut = $false
+                        ExitCode = $cached.exitCode; LogPath = $cached.logPath; Resumed = $true
+                    }
+                    $rows.Add($row)
+                    Write-Host ''
+                    Write-Host ("== {0} == [续跑复用有效检查点]" -f $test.Label) -ForegroundColor DarkCyan
+                    continue
+                } elseif ($reuseReason) {
+                    Write-Host ''
+                    Write-Host ("[{0}] {1}" -f $test.Label, $reuseReason) -ForegroundColor Yellow
+                }
             }
 
             if ($FailFast -and $hasFailures) {
@@ -687,6 +929,8 @@ try {
                 $unitPayload = [ordered]@{
                     unitId = $row.UnitId; module = $row.Module; mode = $row.Mode
                     targets = @($test.Targets)
+                    fingerprintVersion = $fingerprintVersion
+                    fingerprint = $unitFingerprint
                     passed = $row.Passed; failed = $row.Failed; skipped = $row.Skipped
                     seconds = [Math]::Round([double]$row.Seconds, 2)
                     status = $row.Status; ok = [bool]$row.Ok; timedOut = [bool]$row.TimedOut

@@ -101,18 +101,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Suite
 | `-Suite js` | 只跑 JavaScript（Node 24 内置 `node:test`）；找不到 Node 会报错并返回非零退出码 |
 | `-Suite all` | unittest + pytest + JavaScript |
 | `-Name test_reply_timing` / `-Filter "test_theater*"` | `-Name` 仅筛 unittest；`-Filter` 按不带扩展名的文件名筛选所选套件，支持通配符 |
-| `-TestTimeoutSeconds` / `-SuiteTimeoutSeconds` | 单用例超时（默认 120s，覆盖 Python 与 `node --test`）与单套件/分片墙钟超时（默认 600s）；超时自动输出堆栈、清理进程树并计入失败 |
-| `-ChunkSize N -CheckpointDir <dir> [-Resume]` | 按 N 文件分片隔离执行、逐片落盘结果与原始日志、支持断点续跑和最终汇总 |
+| `-TestTimeoutSeconds` / `-SuiteTimeoutSeconds` | 单用例超时（默认 120s，覆盖 Python 与 `node --test`）与单套件/分片墙钟超时（默认 600s）；超过 25 个文件的长套件在未指定 `-ChunkSize` 时默认按 20 文件自动分片隔离 |
+| `-ChunkSize N -CheckpointDir <dir> [-Resume]` | 按 N 文件分片隔离执行、逐片落盘结果与原始日志、支持基于内容与参数指纹的有效性校验和断点续跑（无法确认有效或上次未通过时自动重跑） |
 | `-PreflightOnly` | 仅校验目标套件的运行环境依赖（Python/pytest/Node 24+/Playwright/JDK） |
 | `-VerboseOutput` / `-Quiet` | 查看完整日志 / 保留旧用法，默认已精简 |
 | `-FailFast` | Python 套件在首个失败后停止；`-Suite all` 有套件失败时不再运行后续套件，不会中止已启动的 JS 套件 |
 
 ### 测试运行稳定性与生命周期红线
 
-- **强制超时与进程清理**：所有测试子进程调用（`subprocess.run`/`check_output`）必须显式设置合理 `timeout`；通过 `scripts/run-tests.ps1` 运行测试时，超时、非守护线程泄漏与异常退出一律计入失败并清理子进程树，不得视为通过，严禁以删用例、弱化断言、盲目拉长等待或吞异常来消绿。
+- **强制超时与进程清理**：所有测试子进程调用（`subprocess.run`/`check_output`）必须显式设置合理 `timeout`；通过 `scripts/run-tests.ps1` 运行测试时，超时、非守护线程泄漏与异常退出一律计入失败，不得视为通过，严禁以删用例、弱化断言、盲目拉长等待或吞异常来消绿。进程清理口径：`run-tests.ps1` 单套件/分片超时会以 `taskkill /T /F` 清理子进程树；`test-runner-python.py` 单用例超时会先尽力终止可枚举的派生子进程再以退出码 `124` 退出；`release-check.py` 外层超时仅终止直接子进程（强隔离 Job Object 见待办清单）。
+- **断点续跑有效性**：`-Resume` 仅在检查点包含匹配的有效性指纹（覆盖被测源码、目标测试文件及引用的测试辅助文件、运行器、配置与依赖声明、运行时与运行参数）且上次结果为通过时才复用；任意依赖变化、指纹缺失或上次失败均自动重跑，禁止复用失效结果。
 - **异步与替身生命周期**：测试内创建的后台 `asyncio.Task`、非守护线程与轮询计时器（如 `setInterval`）必须在当前测试的 `patch` 作用域结束前显式等待完成或取消清理；等待后台事件时须带超时并感知后台任务提前异常退出，防止死等。
 - **普通单测与集成测试分层**：普通单元测试必须补齐外部 CLI/网络/服务边界替身，不得无意触发真实外部进程或远端调用；浏览器/真实集成测试统一归入独立入口（如 `-Profile browser`）并由预检确认依赖。
-- **独立 worktree 可复现隔离**：独立工作树测试统一经由 `scripts/run-tests.ps1` 执行（自动预检依赖、使用 `aionshome-tests-*` 与独立 `CODEX_HOME`、并清理继承的 `GIT_CONFIG_*` 污染）；大批量回归优先使用 `-ChunkSize` + `-CheckpointDir` + `-Resume`。
+- **独立 worktree 可复现隔离**：独立工作树测试统一经由 `scripts/run-tests.ps1` 执行（自动预检依赖、使用 `aionshome-tests-*` 与独立 `CODEX_HOME`、并清理继承的 `GIT_CONFIG_*` 污染）；长套件默认自动分片，跨中断续跑可显式配合 `-CheckpointDir` 与 `-Resume`。
 
 - **pytest 环境**：`pytest` 已装进 `.venv` 但**不在 `vendor/`**（新机器离线安装后需联网补装）。
 - **规模与基线**：当前约 283 个 `test_*.py` + 113 个 `test_*.js`。历史有一小批随页面演进产生漂移的既有失败用例，排查时对照 `HEAD` 区分是否本次引入。
