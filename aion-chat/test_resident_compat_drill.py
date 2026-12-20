@@ -411,8 +411,11 @@ async def build_states(root: Path, phase1_reader: Path):
         await scenes.leave(db, "c", residents.COMPANION)
         await say("c", "user", ABSENCE, "c-absence")
         await say("c", residents.PRIMARY, "主槽在缺席群里的回应", "c-aion")
-        await db.execute("INSERT INTO chatroom_memories(id,room_id,scope,content,created_at) VALUES (?,?,?,?,?)",
-                         ("canary", "a", GUEST, CANARY, 2))
+        await db.execute("INSERT INTO chatroom_memories(id,room_id,scope,content,source_msg_id,created_at) "
+                         "VALUES (?,?,?,?,?,?)", ("canary", "a", GUEST, CANARY, json.dumps(["chatroom:a-guest"]), 2))
+        # 第三人的覆盖登记（2C 的新格式键）：旧读者按 main/second 取数，不得因此跳过或误读。
+        from memory_coverage import mark_covered
+        await mark_covered(db, "resident:" + GUEST, ["chatroom:a-guest", "chatroom:a-user"], memory_id="canary")
         await db.execute("INSERT INTO chatroom_memories(id,room_id,scope,content,source_msg_id,created_at) "
                          "VALUES ('derived','c','connor','引用离开期间的派生记录',?,3)", (json.dumps(["chatroom:c-absence"]),))
 

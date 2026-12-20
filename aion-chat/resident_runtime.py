@@ -34,14 +34,27 @@ def full_access(roster, actor: str) -> bool:
     return actor in residents.LEGACY_IDS and legacy_scene(roster)
 
 
-def resident_route(roster, actor: str) -> str:
-    """房间覆盖优先于居民自己的线路绑定；任一处无效都显式失败。"""
+def _record(actor: str):
     if actor in residents.LEGACY_IDS:
         raise IdentityError()
-    record = residents.DIRECTORY.history(residents.DIRECTORY.require(actor))
-    key = (roster.stint(actor).model or record.route).strip()
+    return residents.DIRECTORY.history(residents.DIRECTORY.require(actor))
+
+
+def _checked(key: str) -> str:
     from config import MODELS, is_model_deprecated
+    key = (key or "").strip()
     cfg = MODELS.get(key)
     if not key or cfg is None or is_model_deprecated(key) or cfg.get("provider") not in API_PROVIDERS:
         raise RouteError()
     return key
+
+
+def resident_route(roster, actor: str) -> str:
+    """房间覆盖优先于居民自己的线路绑定；任一处无效都显式失败。"""
+    record = _record(actor)
+    return _checked(roster.stint(actor).model or record.route)
+
+
+def binding_route(actor: str) -> str:
+    """不在某个房间里的调用（如整理记忆）用居民自己的线路绑定；无效即显式失败。"""
+    return _checked(_record(actor).route)

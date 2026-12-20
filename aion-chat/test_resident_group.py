@@ -255,9 +255,12 @@ class SceneScopeTests(GroupBase):
         self.assertEqual([(row[1], row[2]) for row in await self.replies("A")],
                          [(GUEST, "好呀"), (r.PRIMARY, "我也来")])
         async with self.database.get_db() as db:
-            for table in ("memories", "chatroom_memories", "bookkeeping"):
+            for table in ("memories", "bookkeeping"):
                 with self.subTest(table=table):
                     self.assertEqual((0,), await (await db.execute(f"SELECT COUNT(*) FROM {table}")).fetchone())
+            notes = await (await db.execute("SELECT scope, content FROM chatroom_memories")).fetchall()
+        # 新居民只开放记下自己的事（2C）：小满那条进了她自己的记忆；其他动作、甲在扩员房里的记忆都不执行。
+        self.assertEqual([tuple(row) for row in notes], [(GUEST, "秘密")])
 
     async def test_ambient_voice_does_not_enter_an_expanded_room(self):
         with patch.object(self.cr, "load_chatroom_config", lambda: {**SETTINGS, "ambient_voice_enabled": True}), \

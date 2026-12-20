@@ -1850,7 +1850,7 @@ async def _group_context(
                 participants = (await scenes.roster(db, room_id)).speakers
         return await scene_group_context(
             actor, room_id, context_limit, participants=participants,
-            include_image_attachments=include_image_attachments, model_key=model_key,
+            include_image_attachments=include_image_attachments, model_key=model_key, query_text=query_text,
         )
     context_limit = max(1, int(context_limit or 30))
     # 上下文分两条通道：instructions 是模型该照做的，data 只是记录与资料。
@@ -1992,11 +1992,13 @@ async def scene_group_context(
     participants,
     include_image_attachments: bool = True,
     model_key: str = "",
+    query_text: str = "",
 ) -> tuple[list[dict], dict]:
     """扩员房或新居民的群聊上下文：人格、群聊说明和本房里自己在场期间的记录（含其中的文档）。
 
     不带跨窗与私聊、全家感知、工具能力、互动玩法、窗口目录和联想；成员默认不补看加入前的
-    历史。记忆召回等各居民记忆隔离验证后再开放。返回 (history, digest_result)。
+    历史。新居民另带自己的记忆，每条来源都要能带进这个房间（resident_memory.scene_memories）；
+    原两人的记忆库在扩员房里暂不召回。返回 (history, digest_result)。
     """
     context_limit = max(1, int(context_limit or 30))
     wb = load_worldbook()
@@ -2019,6 +2021,13 @@ async def scene_group_context(
         latest_user_text=latest_user_text,
         scope_key=f"room:{room_id}:{actor}",
     ) or [])
+    if actor not in residents.LEGACY_IDS:
+        import resident_memory
+        remembered = await resident_memory.scene_memories(actor, room_id, query_text or latest_user_text)
+        block = context_message(CTX_MEMORY, "[你记得的事]\n" + "\n".join(f"- {m['content']}" for m in remembered)) \
+            if remembered else None
+        if block is not None:
+            data.insert(0, block)
     transcript_note = render_transcript_note()
     if transcript_note is not None:
         timeline_history.insert(0, transcript_note)

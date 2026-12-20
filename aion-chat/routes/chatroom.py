@@ -3,6 +3,7 @@ from collections import Counter
 import residents
 import resident_scenes as scenes
 import resident_runtime
+import resident_memory
 import group_turns
 import memory_store
 from memory_store import ROOM_TABLE, ROOM_SCOPE, legacy_source_selection, source_rows
@@ -5725,6 +5726,22 @@ def _scene_reply_text(text: str) -> str:
     return _visible_chatroom_text(text)
 
 
+async def _write_scene_notes(actor, room_id, version, msg_id, msgs, notes, query_text) -> None:
+    """新居民在群聊里记下的事：回复落库后与覆盖登记同一事务写入，不在房里公布内容；
+    写入失败只记日志，不影响已经发出的回复。"""
+    items = []
+    for note in notes:
+        kind, content = resolve_memory_kind(note.strip(), user_text=query_text)
+        if content:
+            items.append((kind, content))
+    trigger = next((m.get("id") for m in reversed(msgs) if m.get("sender") == "user"), None)
+    try:
+        await resident_memory.write_explicit(actor, room_id, version=version, reply_msg_id=msg_id,
+                                             trigger_msg_id=trigger, items=items)
+    except Exception as exc:
+        print(f"[RESIDENT_MEMORY] 没有记下：{type(exc).__name__}")
+
+
 async def _require_roster_version(room_id: str, version: int) -> None:
     if (await _room_roster(room_id)).version != version:
         native_working_memory.clear("room", room_id)
@@ -5772,6 +5789,7 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
     else:
         history, digest_out = await scene_group_context(
             actor, room_id, context_limit, participants=room_roster.speakers, model_key=route.key,
+            query_text=query_text,
         )
     if ambient_context:
         history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
@@ -5889,6 +5907,7 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
     # 工具指令处理（从文本中剥离并执行）
     from autonomy_state import check_wake_delivery
     await check_wake_delivery()
+    scene_notes: list[str] = []
     if full:
         clean_text, triggered = await _process_model_reply(
             full_text, room_id, actor, msg_id, _q, query_text, msgs, turn_tools,
@@ -5896,7 +5915,8 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
         with collect_turn_tools(turn_tools):
             clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor=actor, state=kitchen_state)
     else:
-        # 未开放的动作即使模型输出也不执行，只从正文里去掉。
+        # 未开放的动作即使模型输出也不执行，只从正文里去掉；新居民只开放记下自己的事（落库后写入）。
+        scene_notes = MEMORY_CMD_PATTERN.findall(full_text) if actor not in residents.LEGACY_IDS else []
         clean_text, triggered, kitchen_atts = _scene_reply_text(full_text), {}, []
     clean_text = _normalize_cli_bubble_breaks(clean_text, route.key)
 
@@ -5945,6 +5965,8 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
         raise
     if not has_error and saved_msg:
         native_working_memory.commit(usage_meta, saved_msg.get("content"))
+    if scene_notes and saved_msg:
+        await _write_scene_notes(actor, room_id, room_roster.version, msg_id, msgs, scene_notes, query_text)
     await _q.put({"type": f"{prefix}_done", "message": saved_msg, "sender": actor})
     # 保持 SSE 开放到音频发完，也保留群聊语音的先后顺序。
     if tts_flush_task:
@@ -6136,9 +6158,23 @@ async def list_room_memories(room_id: str):
 
 @router.post("/rooms/{room_id}/digest")
 async def trigger_digest(room_id: str, body: Optional[DigestTrigger] = None):
-    (await _room_roster(room_id)).require(residents.COMPANION)
-    connor_model_key = _resolve_connor_model(body.connor_model if body else None)
-    result = await digest_chatroom(model_key=connor_model_key)
+    room_roster = await _room_roster(room_id)
+    newcomers = [key for key in room_roster.speakers if key not in residents.LEGACY_IDS]
+    if not newcomers:
+        room_roster.require(residents.COMPANION)
+    result = {}
+    if residents.COMPANION in room_roster.speakers:
+        connor_model_key = _resolve_connor_model(body.connor_model if body else None)
+        result = await digest_chatroom(model_key=connor_model_key)
+    if newcomers:
+        # 房里的新居民各自整理自己的记忆；一位失败不影响其他人。
+        outcomes = {}
+        for key in newcomers:
+            try:
+                outcomes[key] = await resident_memory.digest(key, minimum=1)
+            except Exception as exc:
+                outcomes[key] = {"ok": False, "message": f"整理失败：{type(exc).__name__}"}
+        result = {**result, "residents": outcomes}
     return result
 
 

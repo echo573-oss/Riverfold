@@ -90,6 +90,30 @@ def legacy_coverage(owner_id: str) -> str:
     return actor
 
 
+async def insert_room_memory(db, actor: str, *, memory_id: str, room_id: str, content: str,
+                             created_at: float, source_msg_id: str | None = None, keywords: str = "",
+                             importance: float = 0.5, memory_kind: str = "long_term",
+                             embedding: bytes | None = None, embedding_model: str = "") -> bool:
+    """在调用方事务里写一条新居民的聊天室记忆；同 ID 重放不重复。返回是否新写入。
+
+    只给原两人之外的居民用：原第二槽的旧写口保持原样，原主槽的记忆在主记忆库。
+    """
+    store, scope = owner_binding(actor)
+    if store != "chatroom" or scope in residents.LEGACY_IDS:
+        raise residents.IdentityError()
+    kind = memory_kind if memory_kind in ("daily", "friend", "long_term") else "long_term"
+    cursor = await db.execute(
+        "INSERT OR IGNORE INTO chatroom_memories (id, room_id, scope, content, keywords, importance, embedding, "
+        "embedding_model, created_at, unresolved, source_msg_id, memory_kind) VALUES (?,?,?,?,?,?,?,?,?,0,?,?)",
+        (memory_id, room_id, scope, content, keywords, importance, embedding, embedding_model, created_at,
+         source_msg_id, kind),
+    )
+    if cursor.rowcount and embedding is None:
+        from memory_vectors import record_pending_vector
+        await record_pending_vector(db, "chatroom", memory_id, "write_time_unavailable")
+    return bool(cursor.rowcount)
+
+
 async def source_rows(db, store, ids=None, start=None, end=None, page=None, limit=50):
     """按记忆库核对原文的房型、读者和作者，保留系统事件。"""
     store = require_store(store)
