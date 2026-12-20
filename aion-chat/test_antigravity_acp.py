@@ -446,6 +446,12 @@ class AcpExperimentTests(unittest.IsolatedAsyncioTestCase):
             [event async for event in self.turn("普通文字")]
         self.assertFalse(any(r.get("method") == "session/prompt" for r in self.wires[-1].requests))
 
+    async def test_agy_1_6_companion_commands_include_usage(self):
+        # AGY 1.6.1 无工具陪伴 agent 公布 plan/learn/usage，应允许文字轮正常对话。
+        self.commands = ("plan", "learn", "usage")
+        events = [event async for event in self.turn("普通文字")]
+        self.assertIn(("text", "正文"), events)
+
     async def test_audio_can_recover_once_without_replaying_chat_and_error_is_sanitized(self):
         voice = self.box / "voice.wav"
         voice.write_bytes(b"synthetic voice fixture")

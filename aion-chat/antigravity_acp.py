@@ -28,8 +28,8 @@ _VIDEO_EXT_MIME = {
     ".webm": "video/webm",
     ".mov": "video/quicktime",
 }
-# AGY 1.5 的无工具陪伴 agent 仍会公布这三个内置斜杠命令。
-_COMPANION_COMMANDS = {"plan", "grill-me", "learn"}
+# AGY 1.5 / 1.6 的无工具陪伴 agent 仍会公布这些内置斜杠命令。
+_COMPANION_COMMANDS = {"plan", "grill-me", "learn", "usage"}
 
 
 def _video_mime_type(path: Path) -> str:
