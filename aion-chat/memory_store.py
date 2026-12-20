@@ -40,6 +40,16 @@ def store_table_and_scope(store: str | None) -> tuple[str, str]:
 
 # 老聊天室管理接口没有 owner 参数，只能管理原有的单一作用域。
 ROOM_TABLE, ROOM_SCOPE = store_table_and_scope("chatroom")
+# 记忆归属的物理位置：原主槽是主记忆库整表，原第二槽是聊天室记忆库的 connor 作用域。
+_LEGACY_OWNERS = {residents.PRIMARY: ("main", None), residents.COMPANION: ("chatroom", residents.COMPANION)}
+
+
+def owner_binding(actor: str) -> tuple[Store, str | None]:
+    """由规范居民 ID 得到 (记忆库, 聊天室作用域)；名字、房间和模型输出都不参与归属。"""
+    residents.DIRECTORY.require(actor)
+    if actor not in _LEGACY_OWNERS:
+        raise residents.IdentityError()
+    return _LEGACY_OWNERS[actor]
 
 
 async def source_rows(db, store, ids=None, start=None, end=None, page=None, limit=50):

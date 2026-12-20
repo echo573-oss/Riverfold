@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+import scene_migration
 import tempfile
 from pathlib import Path
 from contextlib import asynccontextmanager
@@ -131,6 +132,9 @@ class GenerationControlTests(unittest.IsolatedAsyncioTestCase):
                 CREATE TABLE chatroom_rooms(id TEXT PRIMARY KEY, type TEXT);
                 INSERT INTO chatroom_rooms VALUES ('test-room','connor_1v1');
             """)
+            await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
         self.enterContext(patch.object(chatroom, "get_db", lambda: aiosqlite.connect(path)))
         app = FastAPI()
         app.include_router(chatroom.router)
@@ -152,6 +156,7 @@ class GenerationControlTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='http://test') as client:
             with patch.object(chatroom, '_save_msg', AsyncMock(return_value={'id': 'user'})), \
                  patch.object(chatroom, '_load_room_and_messages', AsyncMock(return_value=({'type': 'connor_1v1'}, [{'content': 'hello'}]))), \
+                 patch.object(chatroom, '_room_roster', new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, 'connor_1v1'))), \
                  patch.object(chatroom, 'record_chatroom_active', AsyncMock()), \
                  patch.object(chatroom, 'build_connor_1v1_context', AsyncMock(return_value=([{'role': 'user', 'content': 'hello'}], {}))), \
                  patch.object(chatroom, '_stream_connor_model', source), \

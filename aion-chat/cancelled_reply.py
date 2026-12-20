@@ -25,7 +25,12 @@ async def save_cancelled_replies(scope, clean_text):
                 message = dict(id=partial['id'], conv_id=scope.target, role='assistant', content=text, created_at=now, attachments=[])
                 table, key, target_table = 'messages', 'conv_id', 'conversations'
             else:
-                await scenes.check_room(db, scope.target, residents.require_actor(partial["sender"]))
+                # 正常手动停止且成员未变才保存半截；撤权或成员变化的那位跳过，不影响其他人的半截。
+                try:
+                    await scenes.check_room(db, scope.target, partial["sender"],
+                                            version=partial.get("roster_version"))
+                except residents.IdentityError:
+                    continue
                 cursor = await db.execute(
                     'INSERT OR IGNORE INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)',
                     (partial['id'], scope.target, partial['sender'], text, now, '[]'))

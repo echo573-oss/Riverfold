@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import residents
 import resident_scenes as scenes
 import sqlite3
 import time
@@ -386,6 +387,10 @@ async def _insert_message(db, effect, events):
             raw_sender, raw_sender
         )
         await scenes.check_room(db, effect["container_id"], sender)
+        # v2 离线包只导出过默认两人名单的房间；成员已变化的房间来的回传出自过期快照，不能落库。
+        import scene_migration
+        if await scene_migration.deviates(db, effect["container_id"]):
+            raise residents.IdentityError()
         await db.execute(
             "INSERT INTO chatroom_messages "
             "(id,room_id,sender,content,attachments,created_at) "

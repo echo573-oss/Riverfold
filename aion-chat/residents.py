@@ -96,6 +96,36 @@ def private_reply_actor(message: dict) -> str:
     return actor
 
 
+def stream_prefix(actor: str) -> str:
+    """流式事件名前缀：旧客户端只认原两个槽位的 aion_/connor_ 事件，其余居民用通用名并带 sender。"""
+    DIRECTORY.require(actor)
+    return actor if actor in LEGACY_IDS else "resident"
+
+
+def message_id(actor: str, now: float) -> str:
+    """回复消息 ID：旧两人沿用原格式；其余居民带随机后缀，首字母相同也不会撞号。"""
+    DIRECTORY.require(actor)
+    if actor in LEGACY_IDS:
+        return f"cm_{int(now * 1000)}_{actor[:1]}"
+    return f"cm_{int(now * 1000)}_r{uuid4().hex[:12]}"
+
+
+def is_self(sender: str, actor: str) -> bool:
+    """时间线里的这条发言是否出自 actor 本人；旧私聊的 assistant 只代表原主槽。"""
+    return sender == actor or (sender == "assistant" and actor == PRIMARY)
+
+
+# 旧两人的人格来源是具名兼容绑定：原主槽读世界书（含系统提示与本机个性化指令），
+# 原第二槽读聊天室配置的人设。新居民没有这类绑定。
+WORLDBOOK_PERSONA, CHATROOM_PERSONA = "worldbook", "chatroom_config"
+_PERSONA_SOURCES = {PRIMARY: WORLDBOOK_PERSONA, COMPANION: CHATROOM_PERSONA}
+
+
+def persona_source(actor: str) -> str:
+    DIRECTORY.require(actor)
+    return _PERSONA_SOURCES.get(actor, "")
+
+
 def voice_actor(sender: str) -> str:
     if sender in ("assistant", "ai"):
         return require_actor(PRIMARY)

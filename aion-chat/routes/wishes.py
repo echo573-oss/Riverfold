@@ -106,9 +106,9 @@ async def _get_or_create_group_room() -> str:
         room_id = f"cr_{time.time_ns()}"
         title = "群聊"
         await db.execute(
-            "INSERT INTO chatroom_rooms (id, title, type, aion_persona, connor_persona, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (room_id, title, "group", "", "", now, now),
+            "INSERT INTO chatroom_rooms (id, title, type, created_at, updated_at) "
+            "VALUES (?,?,?,?,?)",
+            (room_id, title, "group", now, now),
         )
         await db.commit()
 

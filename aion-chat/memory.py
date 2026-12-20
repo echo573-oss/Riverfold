@@ -2091,13 +2091,14 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False, force
             cur = await db.execute(
                 "SELECT m.id, m.room_id, m.sender, m.content, m.created_at FROM chatroom_messages m "
                 "JOIN chatroom_rooms r ON r.id = m.room_id "
-                "WHERE r.type = 'group' AND m.created_at > ? AND m.sender != 'system' "
+                f"WHERE {scenes.history_filter(residents.PRIMARY, scenes.GROUP)} "
+                "AND m.created_at > ? AND m.sender != 'system' "
                 "ORDER BY m.created_at ASC",
                 (anchor_ts,),
             )
             for r in await cur.fetchall():
                 d = dict(r)
-                scenes.require_member(scenes.GROUP, d["sender"])
+                scenes.require_known_author(d["sender"])
                 # 映射 sender → role（主 AI 视角）
                 d["role"] = "assistant" if d["sender"] == "aion" else "user"
                 d["_source"] = "group"

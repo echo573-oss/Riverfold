@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import scene_migration
 import inspect
 import ast
 import textwrap
@@ -177,6 +178,9 @@ class CameraActorRouteTests(unittest.IsolatedAsyncioTestCase):
                 """
             )
             await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
+            await db.commit()
 
     async def asyncTearDown(self):
         self.tmp.cleanup()
@@ -331,7 +335,8 @@ class CameraActorRouteTests(unittest.IsolatedAsyncioTestCase):
             "room_id": "connor-private",
             "room_type": "connor_1v1",
         }
-        with patch.object(
+        # 房间成员读成员表；本用例没有建库，替身给出旧伴侣单聊的默认成员。
+        with patch("resident_scenes.roster", new=AsyncMock(side_effect=lambda db, room_id: scene_migration.default_roster(room_id, 'connor_1v1'))), patch.object(
             monitor,
             "_call_connor_core",
             new=AsyncMock(return_value="reply"),

@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+import scene_migration
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from contextlib import ExitStack
@@ -30,11 +31,14 @@ class MemoryEvidenceTests(unittest.IsolatedAsyncioTestCase):
             await db.execute('CREATE TABLE messages (id TEXT, conv_id TEXT, role TEXT, content TEXT, created_at REAL)')
             await db.execute('CREATE TABLE chatroom_rooms (id TEXT, type TEXT)')
             await db.execute('CREATE TABLE chatroom_messages (id TEXT, room_id TEXT, sender TEXT, content TEXT, created_at REAL)')
-            await db.executemany('INSERT INTO chatroom_rooms VALUES (?,?)', [('group','group'), ('private','connor_1v1')])
+            await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
+            await db.executemany('INSERT INTO chatroom_rooms(id, type) VALUES (?,?)', [('group','group'), ('private','connor_1v1')])
             await db.executemany('INSERT INTO messages VALUES (?,?,?,?,?)', [
                 ('a','one','user','那家店叫星河面馆',100), ('b','one','assistant','就在车站旁边',101),
                 ('other','two','user','不应展开别的窗口',101)])
-            await db.executemany('INSERT INTO chatroom_messages VALUES (?,?,?,?,?)', [
+            await db.executemany('INSERT INTO chatroom_messages(id, room_id, sender, content, created_at) VALUES (?,?,?,?,?)', [
                 ('c','private','user','私聊提过星河面馆',100),
                 ('g','group','system','点歌：星河面馆',102)])
             await db.execute('CREATE TABLE memory_compression_batch_inputs (batch_id TEXT, store TEXT, memory_id TEXT)')

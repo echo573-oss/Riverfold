@@ -1,3 +1,4 @@
+import scene_migration
 import json
 import sys
 import tempfile
@@ -150,6 +151,8 @@ class ChatroomSettingsBehaviorTests(unittest.IsolatedAsyncioTestCase):
                 ("room-1", "旧标题", "group", 30, 1, 1.0, 1.0),
             )
             await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
 
     async def asyncTearDown(self):
         self.tmp.cleanup()

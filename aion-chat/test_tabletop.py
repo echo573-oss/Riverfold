@@ -4,10 +4,28 @@ import asyncio
 import json
 import tempfile
 import unittest
+import scene_migration
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import tabletop as game
+
+
+def _migrate_sync(conn):
+    """同步建库的测试夹具：按文件路径执行与启动相同的成员迁移；放到独立线程，不占用当前事件循环。"""
+    import threading
+    path = conn.execute('PRAGMA database_list').fetchone()[2]
+    errors = []
+    def run():
+        try:
+            asyncio.run(scene_migration.migrate_file(path))
+        except BaseException as exc:  # noqa: BLE001 - 原样交给调用方
+            errors.append(exc)
+    worker = threading.Thread(target=run)
+    worker.start()
+    worker.join(60)
+    if errors:
+        raise errors[0]
 
 
 class DiceTests(unittest.TestCase):
@@ -448,6 +466,9 @@ class TableReportTests(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO chatroom_rooms VALUES ('group','group',1);
                 INSERT INTO chatroom_messages VALUES ('group-message','group','user','hi',20,'[]');
             ''')
+            db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            _migrate_sync(db)
         self.assertEqual(await last_active_window(), {'type': 'chatroom', 'id': 'group'})
         state = money.open_table(path, 'liars-dice', ['user', 'aion'], True, 0)
         for round_number in range(1, 4):

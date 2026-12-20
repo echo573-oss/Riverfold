@@ -1340,14 +1340,14 @@ def render_merged_timeline(
                 if target:
                     if source == "private" and who == residents.PRIMARY:
                         return match.group(0)  # 旧主私聊不解析具名转账。
-                    names = (user_name, ai_name, connor_name)
+                    labels = dict(zip(("user", *residents.LEGACY_IDS), (user_name, ai_name, connor_name)))
+                    # 钱包只开给原有两个槽位：还原旧转账记录时按钱包持有者解析，不代表房内成员。
+                    wallets = ("user", *residents.LEGACY_IDS) if source == "group" else ("user", residents.COMPANION)
                     try:
-                        key = scenes.transfer_recipient(
-                            target, names, scenes.GROUP if source == "group" else scenes.DIRECT, sender=sender,
-                        )
+                        key = scenes.transfer_recipient(target, labels, wallets, sender=sender)
                     except residents.IdentityError:
                         return match.group(0)
-                    recipient = dict(zip(("user", *residents.LEGACY_IDS), names))[key]
+                    recipient = labels[key]
                 elif sender == "user":
                     # 旧群聊无名转账曾入伴侣钱包；仅还原存量记录，不用于新转账。
                     recipient = ai_name if source == "private" and who == "aion" else connor_name

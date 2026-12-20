@@ -364,7 +364,17 @@ def create_snapshot(
         log_db_copy = out_dir / f".tmp-syslog-{stamp}"
         archive_db_copy = out_dir / f".tmp-syslog-archive-{stamp}"
         extra_db_copies: list[tuple[str, Path]] = []
+        state_copies: list[tuple[str, Path]] = []
         try:
+            # 一致切点：状态文件（digest_anchor.json 等）先于数据库快照读取。整理只在记忆提交后推进
+            # 锚点，所以恢复后的锚点只会落后于库、靠覆盖登记重放补齐，不会超前跳过一段消息。
+            for name in EXTRA_FILES:
+                src = DATA_DIR / name
+                if not src.exists() or not src.is_file():
+                    continue
+                tmp_state = out_dir / f".tmp-file-{name.replace('/', '_')}-{stamp}"
+                shutil.copy2(src, tmp_state)
+                state_copies.append((name, tmp_state))
             _snapshot_database(db_path, db_copy)
 
             for rel_db in EXTRA_DBS:
@@ -421,10 +431,7 @@ def create_snapshot(
                         }
                     )
 
-                for name in EXTRA_FILES:
-                    src = DATA_DIR / name
-                    if not src.exists() or not src.is_file():
-                        continue
+                for name, src in state_copies:
                     archive.write(src, f"files/{name}")
                     files_meta.append(
                         {"name": f"files/{name}", "size": src.stat().st_size, "sha256": _sha256_file(src)}
@@ -457,7 +464,8 @@ def create_snapshot(
                 }
                 archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
         finally:
-            for tmp_file in (db_copy, log_db_copy, archive_db_copy, *(p for _, p in extra_db_copies)):
+            for tmp_file in (db_copy, log_db_copy, archive_db_copy, *(p for _, p in extra_db_copies),
+                             *(p for _, p in state_copies)):
                 if tmp_file.exists():
                     tmp_file.unlink(missing_ok=True)
 

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import residents
 import resident_scenes as scenes
 import asyncio
 from datetime import datetime
@@ -203,7 +204,8 @@ async def _fetch_messages_window(
             "SELECT m.id, m.room_id, m.sender, m.content, m.created_at "
             "FROM chatroom_messages m "
             "JOIN chatroom_rooms r ON r.id = m.room_id "
-            "WHERE r.type = 'group' AND m.created_at > ? AND m.sender != 'system'"
+            f"WHERE {scenes.history_filter(residents.PRIMARY, scenes.GROUP)} "
+            "AND m.created_at > ? AND m.sender != 'system'"
         )
         args = [after_ts]
         if up_to_ts is not None:
@@ -215,7 +217,7 @@ async def _fetch_messages_window(
             rows = await (await db.execute(sql, args)).fetchall()
             for r in rows:
                 d = dict(r)
-                scenes.require_member(scenes.GROUP, d["sender"])
+                scenes.require_known_author(d["sender"])
                 d["role"] = "assistant" if d.get("sender") == "aion" else "user"
                 d["_source"] = "group"
                 d["_source_id"] = f"chatroom:{d['id']}"

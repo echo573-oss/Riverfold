@@ -1,3 +1,4 @@
+import scene_migration
 import asyncio
 import json
 import sys
@@ -45,6 +46,7 @@ class ChatroomWeChatSystemDisplayTests(unittest.IsolatedAsyncioTestCase):
         broadcast = AsyncMock()
 
         with patch.object(chatroom_routes, "get_db", return_value=_FakeDbContext(fake_db)), \
+             patch("resident_scenes.roster", new=AsyncMock(side_effect=lambda db, room_id: scene_migration.default_roster(room_id, 'connor_1v1'))), \
              patch.object(chatroom_routes.manager, "broadcast", broadcast):
             await chatroom_routes._chatroom_sys_msg(
                 "room-1",
@@ -79,6 +81,7 @@ class ChatroomWeChatSystemDisplayTests(unittest.IsolatedAsyncioTestCase):
         fake_db = _FakeDb()
         broadcast = AsyncMock()
         with patch.object(schedule, "get_db", return_value=_FakeDbContext(fake_db)), \
+             patch("resident_scenes.roster", new=AsyncMock(side_effect=lambda db, room_id: scene_migration.default_roster(room_id, 'connor_1v1'))), \
              patch.object(schedule.manager, "broadcast", broadcast):
             await schedule._chatroom_sys_msg(
                 "room-1",

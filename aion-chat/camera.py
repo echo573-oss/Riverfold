@@ -1620,7 +1620,8 @@ class CameraMonitor:
     ):
         residents.require_actor(actor)
         if target.get("type") == "chatroom":
-            scenes.require_member(target.get("room_type"), actor)
+            async with get_db() as db:
+                await scenes.check_room(db, target.get("room_id"), actor, expected=target.get("room_type"))
         elif target.get("type") != "private" or actor not in scenes.PRIVATE_MEMBERS:
             raise residents.IdentityError()
         if actor == "connor":

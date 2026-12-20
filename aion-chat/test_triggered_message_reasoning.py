@@ -1,3 +1,4 @@
+import scene_migration
 import sys
 import unittest
 from contextlib import ExitStack
@@ -172,6 +173,7 @@ class TriggeredMessageReasoningTests(unittest.IsolatedAsyncioTestCase):
 
         with ExitStack() as stack:
             stack.enter_context(patch("location.get_db", new=fake_get_db))
+            stack.enter_context(patch("resident_scenes.roster", new=AsyncMock(side_effect=lambda db, room_id: scene_migration.default_roster(room_id, 'group'))))
             stack.enter_context(patch("location.load_worldbook", return_value={
                 "ai_name": "Airi",
                 "user_name": "User",
@@ -224,6 +226,7 @@ class TriggeredMessageReasoningTests(unittest.IsolatedAsyncioTestCase):
 
         with ExitStack() as stack:
             stack.enter_context(patch("location.get_db", new=fake_get_db))
+            stack.enter_context(patch("resident_scenes.roster", new=AsyncMock(side_effect=lambda db, room_id: scene_migration.default_roster(room_id, 'group'))))
             stack.enter_context(patch("location.load_worldbook", return_value={
                 "ai_name": "Airi",
                 "user_name": "User",

@@ -517,9 +517,9 @@ async def _create_connor_private_target(db, *, connor_name: str) -> dict:
     room_id = now_id("cr")
     name = _display_name(connor_name)
     await db.execute(
-        "INSERT INTO chatroom_rooms (id, title, type, aion_persona, connor_persona, created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?,?)",
-        (room_id, f"和 {name} 私聊", "connor_1v1", "", "", now, now),
+        "INSERT INTO chatroom_rooms (id, title, type, created_at, updated_at) "
+        "VALUES (?,?,?,?,?)",
+        (room_id, f"和 {name} 私聊", "connor_1v1", now, now),
     )
     return {
         "type": "chatroom",

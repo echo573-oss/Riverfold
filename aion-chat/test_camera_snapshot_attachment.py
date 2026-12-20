@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+import scene_migration
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -155,6 +156,9 @@ class MonitorSystemAttachmentTests(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO chatroom_rooms (id, updated_at) VALUES ('room-1', 0);
                 """
             )
+            await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
             await db.commit()
 
     async def asyncTearDown(self):

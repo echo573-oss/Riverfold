@@ -1,6 +1,7 @@
 """Read real digest queries against isolated data, stopping before AI generation."""
 import tempfile
 import unittest
+import scene_migration
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -29,14 +30,17 @@ class DigestWindowScopeTests(unittest.IsolatedAsyncioTestCase):
                     ('p-new', 'new', 'assistant', 'new window', NULL, 30),
                     ('p-boundary', 'old', 'user', 'already summarized', NULL, 10);
             """)
+            await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
             for room, kind, updated in (
                 ('g-old', 'group', 1), ('g-new', 'group', 100),
                 ('c-old', 'connor_1v1', 1), ('c-new', 'connor_1v1', 100),
                 ('excluded', 'other', 200),
             ):
-                await db.execute("INSERT INTO chatroom_rooms VALUES (?,?,?)", (room, kind, updated))
+                await db.execute("INSERT INTO chatroom_rooms(id, type, updated_at) VALUES (?,?,?)", (room, kind, updated))
                 for ts, sender in ((10, 'user'), (15, 'user'), (20, 'user'), (25, 'connor'), (26, 'system')):
-                    await db.execute("INSERT INTO chatroom_messages VALUES (?,?,?,?,?)",
+                    await db.execute("INSERT INTO chatroom_messages(id, room_id, sender, content, created_at) VALUES (?,?,?,?,?)",
                                      (f'{room}-{ts}', room, sender, 'message', ts))
             await db.commit()
 
@@ -100,7 +104,7 @@ class DigestWindowScopeTests(unittest.IsolatedAsyncioTestCase):
                 ('long-user', 'new', 'user', user_text, None, 40),
                 ('long-ai', 'new', 'assistant', assistant_text, None, 41),
             ])
-            await db.executemany('INSERT INTO chatroom_messages VALUES (?,?,?,?,?)', [
+            await db.executemany('INSERT INTO chatroom_messages(id, room_id, sender, content, created_at) VALUES (?,?,?,?,?)', [
                 ('long-c-user', 'c-new', 'user', user_text, 40),
                 ('long-c-ai', 'c-new', 'connor', assistant_text, 41),
                 ('long-g-user', 'g-new', 'user', user_text, 42),

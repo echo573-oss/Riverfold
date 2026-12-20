@@ -41,7 +41,8 @@ def build_pat_ability_text(who: str, *, group: bool = False) -> str:
     user_name, ai_name, companion_name = get_chatroom_names()
     names = {"user": user_name, "aion": ai_name, "connor": companion_name}
     actor = residents.require_actor(who)
-    targets = scenes.members(scenes.GROUP) if group else ("user", actor)
+    # 能力说明只面向原有两个槽位；执行时仍按当前房间成员核对目标。
+    targets = ("user", *residents.LEGACY_IDS) if group else ("user", actor)
     target_labels = "、".join(f"{key}={names[key]}" for key in targets)
     example_target = residents.other(actor) if group else "user"
     return (

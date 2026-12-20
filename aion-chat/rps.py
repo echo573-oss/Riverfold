@@ -102,7 +102,7 @@ async def _validate_source(db, scope, source_id, actor=None):
     row = await cursor.fetchone()
     if not row:
         raise HTTPException(404, '聊天不存在')
-    allowed = scenes.PRIVATE_MEMBERS if private else scenes.members(row[0])
+    allowed = scenes.PRIVATE_MEMBERS if private else (await scenes.roster(db, source_id)).ids
     if actor is not None and residents.require_actor(actor) not in allowed:
         raise HTTPException(400, '这个人不在当前聊天里')
 

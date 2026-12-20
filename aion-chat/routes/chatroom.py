@@ -2,6 +2,7 @@ from collections import Counter
 
 import residents
 import resident_scenes as scenes
+import memory_store
 from memory_store import ROOM_TABLE, ROOM_SCOPE, legacy_source_selection, source_rows
 from toy_profiles import allow_legacy as allow_legacy_toy, state as toy_selection_state
 """
@@ -9,7 +10,7 @@ from toy_profiles import allow_legacy as allow_legacy_toy, state as toy_selectio
 """
 
 import json, time, asyncio, inspect, random, re, mimetypes
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import wraps
 from typing import Optional, List, Dict
 from pathlib import Path
@@ -204,25 +205,28 @@ async def _consume_chatroom_stream(
     *,
     chunk_type: str,
     model_key: str = "",
+    event_fields: dict | None = None,
 ) -> StreamSafetyResult:
     stream_filter = WebCommandStreamFilter()
     lounge_filter = LoungeVisitCommandStreamFilter()
+    fields = event_fields or {}
 
     async def on_commit(chunk: str) -> None:
         visible = lounge_filter.feed(stream_filter.feed(chunk))
         if visible:
-            await queue.put({"type": chunk_type, "content": visible})
+            await queue.put({"type": chunk_type, "content": visible, **fields})
 
     idle_timeout = model_chat_idle_timeout(model_key)
     policy = replace(CHAT_STREAM_POLICY, idle_timeout=idle_timeout) if idle_timeout is not None else CHAT_STREAM_POLICY
     result = await consume_safe_stream(source, policy, on_commit)
     visible_tail = lounge_filter.feed(stream_filter.flush()) + lounge_filter.flush()
     if visible_tail:
-        await queue.put({"type": chunk_type, "content": visible_tail})
+        await queue.put({"type": chunk_type, "content": visible_tail, **fields})
     if result.notice:
         await queue.put({
             "type": chunk_type,
             "content": f"\n\n[{result.notice}]",
+            **fields,
         })
     return result
 
@@ -235,11 +239,13 @@ async def _consume_safe_chatroom_stream(
     model_key: str = "",
     tts_streamer: TTSStreamer | None = None,
     read_private_whispers: bool = False,
+    event_fields: dict | None = None,
 ) -> tuple[StreamSafetyResult, str]:
     visible_text = ""
     stream_filter = WebCommandStreamFilter()
     lounge_filter = LoungeVisitCommandStreamFilter()
     display_filter = KnownCommandStreamFilter()
+    fields = event_fields or {}
 
     async def on_commit(chunk: str) -> None:
         nonlocal visible_text
@@ -247,7 +253,7 @@ async def _consume_safe_chatroom_stream(
         visible = display_filter.feed(speech) if read_private_whispers else speech
         if visible:
             visible_text += visible
-            await queue.put({"type": chunk_type, "content": visible})
+            await queue.put({"type": chunk_type, "content": visible, **fields})
         if tts_streamer:
             await tts_streamer.feed_async(PRIVATE_WHISPER_CMD_PATTERN.sub(r"\1", speech))
 
@@ -259,7 +265,7 @@ async def _consume_safe_chatroom_stream(
         visible_tail = lounge_filter.feed(stream_filter.flush()) + lounge_filter.flush()
         if visible_tail:
             visible_text += visible_tail
-            await queue.put({"type": chunk_type, "content": visible_tail})
+            await queue.put({"type": chunk_type, "content": visible_tail, **fields})
             if tts_streamer:
                 await tts_streamer.feed_async(visible_tail)
     return result, visible_text
@@ -274,9 +280,13 @@ async def _consume_chatroom_realtime_stream(
     tts_streamer: TTSStreamer | None = None,
     transport_mode: str | None = None,
     read_private_whispers: bool = False,
+    sender: str | None = None,
+    msg_id: str | None = None,
 ):
     mode = transport_mode or resolve_model_transport_mode(model_key)
     failed_prefix = ""
+    # 每条流事件都带稳定的发言者与消息 ID，前端与生成控制不必靠事件名前缀猜人。
+    fields = {"sender": sender, "message_id": msg_id} if sender else {}
 
     async def checked_source():
         source = source_factory()
@@ -302,6 +312,7 @@ async def _consume_chatroom_realtime_stream(
             model_key=model_key,
             tts_streamer=tts_streamer,
             read_private_whispers=read_private_whispers,
+            event_fields=fields,
         )
         if result.stop_reason:
             failed_prefix = visible
@@ -309,14 +320,14 @@ async def _consume_chatroom_realtime_stream(
 
     async def legacy_consumer(source):
         nonlocal failed_prefix
-        result = await _consume_chatroom_stream(source, queue, chunk_type=chunk_type, model_key=model_key)
+        result = await _consume_chatroom_stream(source, queue, chunk_type=chunk_type, model_key=model_key,
+                                                event_fields=fields)
         if result.stop_reason and result.committed_text:
             failed_prefix = result.committed_text
         return result, ""
 
     async def reset_visible():
-        reset_type = "connor_reset" if chunk_type == "connor_chunk" else "aion_reset"
-        await queue.put({"type": reset_type})
+        await queue.put({"type": chunk_type.removesuffix("_chunk") + "_reset", **fields})
 
     outcome = await consume_realtime_transport(
         mode=mode,
@@ -404,7 +415,8 @@ async def _save_chatroom_reply_failure(
         attachments=[{"type": "chatroom_reply_failure", "sender": sender}],
         auto_tts=False,
     )
-    await queue.put({"type": f"{sender}_failed", "content": content, "message": message})
+    await queue.put({"type": f"{residents.stream_prefix(sender)}_failed", "content": content,
+                     "message": message, "sender": sender})
     return message
 
 
@@ -425,32 +437,36 @@ async def _save_chatroom_generation_failure(room_id: str, queue: asyncio.Queue, 
     return message
 
 
-def _chatroom_reply_guard(sender, expected=scenes.GROUP):
-    """Bound prompt preparation too, and let the other participant continue."""
+def _chatroom_reply_guard(sender=None, expected=scenes.GROUP):
+    """Bound prompt preparation too, and let the other participant continue.
+
+    sender 为空时，被包装函数的第一个参数是发言居民、第二个是房间。
+    """
     def decorate(function):
         @wraps(function)
-        async def wrapped(room_id, *args, **kwargs):
+        async def wrapped(*args, **kwargs):
+            actor, room_id = (sender, args[0]) if sender is not None else (args[0], args[1])
             queue = kwargs.get("_q")
             if queue is None:
                 queue = next(arg for arg in args if isinstance(arg, asyncio.Queue))
-            room_type = await _get_room_type(room_id)
-            if room_type != expected:
+            room_roster = await _room_roster(room_id)
+            if expected is not None and room_roster.kind != expected:
                 raise residents.IdentityError()
-            scenes.require_member(room_type, sender)
+            room_roster.require(actor)
             scope = current_generation()
             previous_ids = set(scope.partials) if scope else set()
             try:
                 with room_log_context(room_id):
                     async with asyncio.timeout(960):
-                        return await function(room_id, *args, **kwargs)
+                        return await function(*args, **kwargs)
             except residents.IdentityError:
                 raise
             except Exception as exc:
                 reason = "timeout" if isinstance(exc, (TimeoutError, httpx.TimeoutException)) else (str(exc) or type(exc).__name__)
                 partial = next((p for key, p in reversed(list(scope.partials.items()))
-                                if key not in previous_ids and p["sender"] == sender
+                                if key not in previous_ids and p["sender"] == actor
                                 and not p.get("saved")), {}) if scope else {}
-                await _save_chatroom_reply_failure(room_id, sender, queue, reason,
+                await _save_chatroom_reply_failure(room_id, actor, queue, reason,
                     partial_text=partial.get("content", ""), msg_id=partial.get("id"))
                 return kwargs.get("digest_result")
         return wrapped
@@ -702,7 +718,13 @@ async def _complete_chatroom_memory_search_status(
 
 def _name_for_identity(identity: str) -> str:
     user_name, ai_name, connor_name = get_chatroom_names()
-    return {"user": user_name, "aion": ai_name, "connor": connor_name}.get(identity, identity)
+    labels = dict(zip(("user", *residents.LEGACY_IDS), (user_name, ai_name, connor_name)))
+    if identity in labels:
+        return labels[identity]
+    try:
+        return residents.DIRECTORY.history(identity).name
+    except residents.IdentityError:
+        return identity
 
 
 def _prefix_for_sender(sender: str) -> str:
@@ -783,6 +805,18 @@ async def _get_room_type(room_id: str) -> str:
     return row["type"] if row else ""
 
 
+async def _room_roster(room_id: str) -> scenes.Roster:
+    async with get_db() as db:
+        return await scenes.roster(db, room_id)
+
+
+def _member_labels(audience) -> dict:
+    """房内显示名只用于展示与点名消歧，不参与身份判断。"""
+    user_name, ai_name, connor_name = get_chatroom_names()
+    labels = dict(zip(("user", *residents.LEGACY_IDS), (user_name, ai_name, connor_name)))
+    return {key: labels[key] if key in labels else residents.DIRECTORY.history(key).name for key in audience}
+
+
 async def _get_or_create_aion_private_conv() -> str:
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
@@ -836,9 +870,9 @@ async def _get_or_create_connor_private_room() -> str:
         connor_name = _name_for_identity("connor")
         title = f"和 {connor_name} 私聊"
         await db.execute(
-            "INSERT INTO chatroom_rooms (id, title, type, aion_persona, connor_persona, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (room_id, title, "connor_1v1", "", "", now, now),
+            "INSERT INTO chatroom_rooms (id, title, type, created_at, updated_at) "
+            "VALUES (?,?,?,?,?)",
+            (room_id, title, "connor_1v1", now, now),
         )
         await db.commit()
 
@@ -927,17 +961,18 @@ async def _process_chatroom_commands(
     from ws import manager as ws_manager
     triggered = {}  # 收集需要后续处理的动作
     who_identity = residents.require_actor(who)
-    room_type = await _get_room_type(room_id)
-    scenes.require_member(room_type, who_identity)
+    room_roster = await _room_roster(room_id)
+    room_roster.require(who_identity)
+    room_type = room_roster.kind
     who_label = _name_for_identity(who_identity)
     # 执行前核对收款人。严格调用方收到错误；聊天入口只剔除被拒的指令，另发提示。
     original_transfers = Counter()
     if TRANSFER_CMD_PATTERN.search(full_text):
-        names = get_chatroom_names()
+        labels = _member_labels(room_roster.ids)
 
         def validate_transfer(match):
             try:
-                scenes.transfer_recipient(match.group(1) or "", names, room_type, sender=who_identity)
+                scenes.transfer_recipient(match.group(1) or "", labels, room_roster.ids, sender=who_identity)
             except scenes.TransferError:
                 if rejected_actions is None:
                     raise
@@ -1873,7 +1908,9 @@ async def _build_chatroom_followup_messages(
     actor = _memory_actor_for_speaker(sender)
     user_name, ai_name, connor_name = get_chatroom_names()
     room, msgs = await _load_room_and_messages(room_id, limit=recent_limit)
-    scenes.require_member((room or {}).get("type"), actor)
+    if not room:
+        raise residents.IdentityError()
+    (await _room_roster(room_id)).require(actor)
     is_group = room["type"] == scenes.GROUP
 
     if actor == "connor":
@@ -2569,7 +2606,7 @@ async def _chatroom_memory_search(
     tool_log: dict | None = None,
 ):
     """Search only the speaking actor's store and append one formal reply."""
-    scenes.require_member(await _get_room_type(room_id), residents.require_actor(sender))
+    (await _room_roster(room_id)).require(residents.require_actor(sender))
     from config import load_worldbook
 
     requests = payload.get("requests") or []
@@ -3100,17 +3137,20 @@ async def _maybe_handle_connor_browser_context(
         pass
 
 
-async def _call_room_context_builder(builder, *args, toc_meta: dict, recall_trace=None, **kwargs):
+async def _call_room_context_builder(builder, *args, toc_meta: dict, recall_trace=None, participants=None, **kwargs):
     try:
         sig = inspect.signature(builder)
         accepts_meta = "toc_refresh_out" in sig.parameters
         accepts_trace = "recall_trace" in sig.parameters
+        accepts_participants = "participants" in sig.parameters
     except (TypeError, ValueError):
-        accepts_meta = accepts_trace = False
+        accepts_meta = accepts_trace = accepts_participants = False
     if accepts_meta:
         kwargs["toc_refresh_out"] = toc_meta
     if accepts_trace and recall_trace is not None:
         kwargs["recall_trace"] = recall_trace
+    if accepts_participants and participants is not None:
+        kwargs["participants"] = participants
     return await builder(*args, **kwargs)
 
 
@@ -3981,10 +4021,18 @@ async def list_rooms():
         rows = await cur.fetchall()
         result = []
         for r in rows:
-            item = _room_with_model_defaults(dict(r), cfg)
+            item = _room_with_model_defaults({**dict(r), **await _legacy_fields_or_blank(db, r["id"])}, cfg)
             item["context_limit"] = item.get("context_minutes", 30)
             result.append(item)
         return result
+
+
+async def _legacy_fields_or_blank(db, room_id: str) -> dict:
+    """房间列表是主人视图：成员异常的房仍列出，只是不翻译覆盖字段。"""
+    try:
+        return scenes.legacy_room_fields(await scenes.roster(db, room_id))
+    except residents.IdentityError:
+        return scenes.legacy_room_fields(None)
 
 
 @router.get("/rooms/{room_id}/settings")
@@ -3994,10 +4042,11 @@ async def get_room_settings(room_id: str):
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM chatroom_rooms WHERE id=?", (room_id,))
         row = await cur.fetchone()
+        fields = await _legacy_fields_or_blank(db, room_id) if row else {}
     if not row:
         raise HTTPException(status_code=404, detail="房间不存在")
     cfg = load_chatroom_config()
-    room = _room_with_model_defaults(dict(row), cfg)
+    room = _room_with_model_defaults({**dict(row), **fields}, cfg)
     room["context_limit"] = room.get("context_minutes", 30)
     public_cfg = _public_chatroom_config({
         **cfg,
@@ -4027,12 +4076,13 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
         if body.ai_chat_rounds is not None:
             sets.append("ai_chat_rounds=?")
             values.append(_clamp_int(body.ai_chat_rounds, 1, 1, 20))
-        if body.aion_model is not None:
-            sets.append("aion_model=?")
-            values.append((body.aion_model or "").strip())
-        if body.connor_model is not None:
-            sets.append("connor_model=?")
-            values.append((body.connor_model or "").strip() or "Codex")
+        # 旧客户端的成对模型字段翻译为对应成员的房间覆盖；不在房内的成员直接忽略。
+        legacy_models = {residents.PRIMARY: (body.aion_model, ""), residents.COMPANION: (body.connor_model, "Codex")}
+        if any(value is not None for value, _ in legacy_models.values()):
+            room_roster = await scenes.roster(db, room_id)
+            for member, (value, fallback) in legacy_models.items():
+                if value is not None and member in room_roster.ids:
+                    await scenes.set_override(db, room_id, member, model=(value or "").strip() or fallback)
         if body.include_cross_messages is not None:
             sets.append("include_cross_messages=?")
             values.append(int(bool(body.include_cross_messages)))
@@ -4048,7 +4098,8 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
         # write therefore rolls back the room update instead of reporting a
         # misleading partial success.
         cur = await db.execute("SELECT * FROM chatroom_rooms WHERE id=?", (room_id,))
-        room = _room_with_model_defaults(dict(await cur.fetchone()), cfg)
+        room = _room_with_model_defaults(
+            {**dict(await cur.fetchone()), **await _legacy_fields_or_blank(db, room_id)}, cfg)
         room["context_limit"] = room.get("context_minutes", 30)
         public_cfg = _public_chatroom_config({
             **cfg,
@@ -4081,7 +4132,9 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
 
 @router.post("/rooms")
 async def create_room(body: RoomCreate):
-    scenes.members(body.type)
+    import scene_migration
+    if body.type not in scene_migration.LEGACY_ROSTERS:
+        raise residents.IdentityError()
     now = time.time()
     room_id = f"cr_{int(now * 1000)}"
     cfg = load_chatroom_config()
@@ -4091,11 +4144,17 @@ async def create_room(body: RoomCreate):
     include_peer_dm = bool(body.include_peer_dm)
 
     async with get_db() as db:
+        # 旧房型的默认成员由建房触发器在同一事务写入；这里只补各自的默认线路覆盖。
         await db.execute(
-            "INSERT INTO chatroom_rooms (id, title, type, aion_persona, connor_persona, aion_model, connor_model, include_cross_messages, include_peer_dm, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (room_id, body.title, body.type, "", "", aion_model, connor_model, int(include_cross_messages), int(include_peer_dm), now, now),
+            "INSERT INTO chatroom_rooms (id, title, type, include_cross_messages, include_peer_dm, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (room_id, body.title, body.type, int(include_cross_messages), int(include_peer_dm), now, now),
         )
+        room_roster = await scenes.roster(db, room_id)
+        for member, model in ((residents.PRIMARY, aion_model), (residents.COMPANION, connor_model)):
+            if member in room_roster.ids:
+                await scenes.set_override(db, room_id, member, model=model)
+        fields = scenes.legacy_room_fields(await scenes.roster(db, room_id))
         try:
             import window_toc
             await window_toc.ensure_scope_initialized(db, "chatroom", room_id, msgs=[])
@@ -4103,15 +4162,13 @@ async def create_room(body: RoomCreate):
             pass
         await db.commit()
 
-    room = {
-        "id": room_id, "title": body.title, "type": body.type,
-        "aion_persona": "", "connor_persona": "",
-        "aion_model": aion_model, "connor_model": connor_model,
+    room = _room_with_model_defaults({
+        "id": room_id, "title": body.title, "type": body.type, **fields,
         "include_cross_messages": include_cross_messages,
         "include_peer_dm": include_peer_dm,
         "context_limit": 30, "context_minutes": 30, "ai_chat_rounds": 1,
         "created_at": now, "updated_at": now, "message_count": 0,
-    }
+    }, cfg)
     await manager.broadcast({"type": "chatroom_room_created", "data": room})
     return room
 
@@ -4195,7 +4252,7 @@ async def get_room(room_id: str):
         row = await cur.fetchone()
         if not row:
             return {"error": "房间不存在"}
-        room = dict(row)
+        room = {**dict(row), **await _legacy_fields_or_blank(db, room_id)}
         room["context_limit"] = room.get("context_minutes", 30)
         raw_cross = room.get("include_cross_messages")
         include_cross = True if raw_cross is None else bool(raw_cross)
@@ -4413,7 +4470,13 @@ async def update_message_feedback(msg_id: str, body: MessageFeedbackUpdate):
         row = await cur.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="message not found")
-        can_rate = row["sender"] in scenes.members(row["room_type"])[1:]
+        # 评价进入人格演化，只对原有两个槽位且当时在场署名的消息开放。
+        try:
+            room_roster = await scenes.roster(db, row["room_id"])
+            can_rate = (row["sender"] in residents.LEGACY_IDS
+                        and room_roster.require_author(row["sender"], row["seq"]) == row["sender"])
+        except residents.IdentityError:
+            can_rate = False
         if not can_rate:
             raise HTTPException(status_code=400, detail="only AI messages can be rated here")
         created_at = row["ai_feedback_created_at"] or now
@@ -4447,12 +4510,13 @@ async def _save_msg(
     dedupe_target_type: str = "chatroom",
     dedupe_target_id: str = "",
     retry_inputs: bytes | None = None,
+    expect_version: int | None = None,
 ) -> dict:
-    """保存消息到数据库"""
+    """保存消息到数据库；expect_version 是生成开始时的成员版本，期间成员变化则作废不落库。"""
     async with get_db() as db:
-        room_type = await scenes.check_room(db, room_id, sender)
+        await scenes.check_room(db, room_id, sender, version=expect_version)
         if sender == "user":
-            await scenes.check_history(db, room_id, room_type, recent_only=True)
+            await scenes.check_history(db, room_id, recent_only=True)
     now = time.time()
     if not msg_id:
         msg_id = f"cm_{int(now * 1000)}_{sender[:1]}"
@@ -4481,7 +4545,7 @@ async def _save_msg(
     duplicate_msg = None
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
-        await scenes.check_room(db, room_id, sender)
+        await scenes.check_room(db, room_id, sender, version=expect_version)
         if sender in residents.LEGACY_IDS:
             from autonomy_state import check_wake_delivery
             await check_wake_delivery(db, lock_for_write=True)
@@ -4567,8 +4631,7 @@ async def _load_room_and_messages(room_id: str, limit: int = scenes.CONTEXT_LIMI
         room = await cur.fetchone()
         if not room:
             return None, []
-        room = dict(room)
-        scenes.members(room["type"])
+        room = {**dict(room), **scenes.legacy_room_fields(room_roster := await scenes.roster(db, room_id))}
 
         cur = await db.execute(
             "SELECT * FROM chatroom_messages WHERE room_id=? ORDER BY created_at DESC LIMIT ?",
@@ -4576,7 +4639,7 @@ async def _load_room_and_messages(room_id: str, limit: int = scenes.CONTEXT_LIMI
         )
         rows = await cur.fetchall()
         for row in rows:
-            scenes.require_writer(room["type"], row["sender"])
+            room_roster.require_author(row["sender"], row["seq"])
         msgs = [_chatroom_message_dict(r) for r in reversed(rows)]
     return room, msgs
 
@@ -4648,7 +4711,7 @@ async def _dispatch_group_reply(
     if room.get("type") != scenes.GROUP:
         raise residents.IdentityError()
     if rps_actor is not None:
-        scenes.require_member(room["type"], residents.require_actor(rps_actor))
+        (await _room_roster(room_id)).require(residents.require_actor(rps_actor))
     if rps_actor == "aion":
         await _reply_aion(
             room_id, msgs, context_limit, query_text, model_key, _q,
@@ -4713,9 +4776,10 @@ async def send_message(room_id: str, body: MsgSend):
         raise residents.IdentityError()
     transfers = [] if body.rps_event_id else TRANSFER_CMD_PATTERN.findall(body.content)
     if transfers:
-        room_type = await _get_room_type(room_id)
         names = get_chatroom_names()
-        recipients = [scenes.transfer_recipient(name, names, room_type)
+        audience = (await _room_roster(room_id)).ids
+        labels = _member_labels(audience)
+        recipients = [scenes.transfer_recipient(name, labels, audience)
                       for name, _ in transfers]
     await validate_send('chatroom', room_id, body.rps_round_id)
 
@@ -4790,7 +4854,8 @@ async def send_message(room_id: str, body: MsgSend):
         return {"error": "房间不存在"}
 
     room_type = room["type"]
-    scenes.members(room_type)
+    if room_type not in scenes.KINDS:
+        raise residents.IdentityError()
     await record_chatroom_active(room_id, room_type)
     model_key = _resolve_aion_model(body.model, room=room)
     connor_model_key = _resolve_connor_model(body.connor_model, room=room)
@@ -4865,7 +4930,7 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
         return {"error": "仅群聊支持指定回复"}
 
     speaker = body.speaker.strip().lower()
-    if speaker not in scenes.members(room["type"])[1:]:
+    if speaker not in (await _room_roster(room_id)).speakers:
         return {"error": "speaker must be 'aion' or 'connor'"}
     residents.require_actor(speaker)
 
@@ -5004,7 +5069,10 @@ async def ambient_voice_evaluate(room_id: str, body: AmbientVoiceEvaluate):
             )
             return {"ok": True, "triggered": False, "decision": decision, "debug": debug_payload}
 
-    speaker = random.choice(scenes.members(room["type"])[1:])
+    candidates = [key for key in (await _room_roster(room_id)).speakers if key in residents.LEGACY_IDS]
+    if not candidates:
+        return {"ok": True, "triggered": False, "skipped": "no_speaker"}
+    speaker = random.choice(candidates)
     debug_payload = await _emit_ambient_voice_debug(
         room_id=room_id,
         transcript=transcript,
@@ -5056,8 +5124,8 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
             await db.rollback()
             return {"error": "only user messages can be edited"}
         room_id = orig["room_id"]
-        room_type = await scenes.check_room(db, room_id, orig["sender"])
-        await scenes.check_history(db, room_id, room_type)
+        await scenes.check_room(db, room_id, orig["sender"])
+        await scenes.check_history(db, room_id)
         msg_created_at = orig["created_at"]
         resent_at = time.time()
         cur2 = await db.execute(
@@ -5070,6 +5138,8 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
             "UPDATE chatroom_messages SET content=?, created_at=? WHERE id=?",
             (body.content, resent_at, msg_id),
         )
+        # 改发等于重新发出：取新序号，按此刻的成员判定谁能看到。
+        await scenes.resequence(db, msg_id)
         await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (resent_at, room_id))
         toc_changed = await window_toc.apply_messages_changed_in_tx(
             db,
@@ -5100,7 +5170,8 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
         return {"error": "房间不存在"}
 
     room_type = room["type"]
-    scenes.members(room_type)
+    if room_type not in scenes.KINDS:
+        raise residents.IdentityError()
     await record_chatroom_active(room_id, room_type)
     model_key = _resolve_aion_model(body.model, room=room)
     connor_model_key = _resolve_connor_model(body.connor_model, room=room)
@@ -5165,8 +5236,8 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
             await db.rollback()
             return {"error": "only AI messages can be regenerated"}
         room_id = target["room_id"]
-        room_type = await scenes.check_room(db, room_id, target["sender"])
-        await scenes.check_history(db, room_id, room_type)
+        await scenes.check_room(db, room_id, target["sender"])
+        await scenes.check_history(db, room_id)
         msg_created_at = target["created_at"]
         cur2 = await db.execute(
             "SELECT id FROM chatroom_messages WHERE room_id=? AND created_at>=?",
@@ -5483,7 +5554,7 @@ async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_k
         elif reply_order == "connor":
             resolved_first = "connor"
     if resolved_first not in ("aion", "connor"):
-        resolved_first = random.choice(scenes.members(scenes.GROUP)[1:])
+        resolved_first = random.choice(residents.LEGACY_IDS)
 
     if resolved_first == "aion":
         digest = await _reply_aion(
@@ -5516,197 +5587,51 @@ async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_k
         )
 
 
-@_chatroom_reply_guard(residents.PRIMARY)
-async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *,
-                      tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False,
-                      ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = ""):
-    ai_label = _name_for_identity("aion")
-    await _q.put({"type": "preparing", "sender": "aion"})
+@dataclass(frozen=True)
+class _ReplyRoute:
+    """一次群聊回复的线路：key 交给上下文、工具、排版与调试；resolved 决定传输方式与原生工作记忆。"""
+    key: str
+    resolved: str
+    stream: object
+
+
+def _legacy_reply_route(actor: str, model_key: str) -> _ReplyRoute:
+    """旧两人的线路保持原取法：主槽收到已解析的线路；第二槽保留原 Codex 伪键作具名兼容绑定。"""
+    if actor == residents.COMPANION:
+        return _ReplyRoute(model_key, _resolve_connor_model(model_key),
+                           lambda materials, meta: _stream_connor_model(materials, model_key, meta))
+    return _ReplyRoute(model_key, model_key, lambda materials, meta: stream_ai(materials, model_key, meta))
+
+
+async def _require_roster_version(room_id: str, version: int) -> None:
+    if (await _room_roster(room_id)).version != version:
+        native_working_memory.clear("room", room_id)
+        raise scenes.RosterChanged()
+
+
+def _group_context_builder(actor: str):
+    # 每次调用时按名字取，测试替身与旧入口都经由原函数名。
+    return {residents.PRIMARY: build_aion_group_context,
+            residents.COMPANION: build_connor_group_context}[actor]
+
+
+@_chatroom_reply_guard()
+async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *, model_key="",
+                          tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False,
+                          ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = ""):
+    """一位在场居民在群聊里回复一次：上下文、线路、工具指令、落库与后续动作共用一套流程。"""
+    room_roster = await _room_roster(room_id)
+    room_roster.require(actor)
+    prefix = residents.stream_prefix(actor)
+    route = _legacy_reply_route(actor, model_key)
+    store, _scope = memory_store.owner_binding(actor)
+    # 旧第二槽在 Codex 工作区回复：可带浏览器结果、改写工作区路径，回复整段去掉首尾空白。
+    codex_workspace = actor == residents.COMPANION
+    await _q.put({"type": "preparing", "sender": actor})
     toc_meta: dict = {}
-    aion_history, digest_out = await _call_room_context_builder(
-        build_aion_group_context,
-        room_id, msgs, context_limit, query_text,
-        include_image_attachments=not bool(ambient_context),
-        include_kitchen=True,
-        digest_result=digest_result,
-        whisper_mode=whisper_mode,
-        voice_runtime_text=voice_runtime_text,
-        toc_meta=toc_meta,
-    )
-    if ambient_context:
-        aion_history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
-    _process_voice_attachments(aion_history)
-    aion_msg_id = f"cm_{int(time.time() * 1000)}_a"
-    turn_id = f"turn_{aion_msg_id}"
-    await _q.put({"type": "aion_start", "id": aion_msg_id})
-    kitchen_state = {}
-    turn_tools: list[dict] = []
-
-    full_text = ""
-    has_error = False
-    error_text = None
-    tts_from_model = True
-    usage_meta: dict = {"_room_log": {"room_id": room_id, "msg_id": aion_msg_id, "actor": "aion"}, "_turn_id": turn_id}
-    native_working_memory.begin_room(usage_meta, model_key,
-                                     toc_meta if not ambient_context else {}, whisper_mode)
-    await cacl.room(aion_history, usage_meta, msgs, query_text, toc_meta, whisper_mode or bool(ambient_context))
-    if not ambient_context:
-        await add_shared_post(aion_history, query_text, room_messages=msgs, meta=usage_meta)
-    transport_mode = resolve_model_transport_mode(model_key)
-    live_tts = None
-    if transport_mode == "safe_live" and tts_enabled and tts_voice:
-        live_tts = TTSStreamer(
-            aion_msg_id,
-            tts_voice,
-            manager,
-            sse_queue=_q,
-            low_latency_first_chunk=True,
-            paced_by_playback=voice_call,
-        )
-
-    with collect_turn_tools(turn_tools):
-        await _maybe_inject_room_mcp_context(
-            aion_history, msgs, query_text, model_key, actor="aion", room_id=room_id,
-            ambient_context=ambient_context,
-        )
-    async def content_stream():
-        from window_toc import stream_with_fresh_toc
-        from study.chat_context import chatroom_audience, stream_with_study_reference
-
-        usage_meta.pop("provider_error", None)
-        _mark_first_text = model_started()
-        study_audience = chatroom_audience(await _get_room_type(room_id)) if "/study#shelf=user&book=" in query_text and not ambient_context else ()
-        async for chunk in kitchen_stream(aion_history,
-                lambda prompts: stream_with_fresh_toc(
-                    prompts, toc_meta, _refresh_room_toc_before_model, lambda ready: stream_with_study_reference(
-                        ready, query_text, study_audience, usage_meta,
-                        lambda materials: stream_ai(materials, model_key, usage_meta),
-                    ),
-                ),
-                actor='aion', scope='chatroom', parent_id=room_id, query=query_text, queue=_q, state=kitchen_state):
-            if usage_meta.get("provider_error"):
-                raise RuntimeError(usage_meta["provider_error"])
-            if chunk.startswith(CLI_STATUS_PREFIX):
-                await _q.put({"type": "aion_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
-                yield StreamActivity()
-                continue
-            _mark_first_text(chunk)
-            yield chunk
-
-    with collect_turn_tools(turn_tools):
-        transport_outcome = await _consume_chatroom_realtime_stream(
-            content_stream,
-            _q,
-            chunk_type="aion_chunk",
-            model_key=model_key,
-            tts_streamer=live_tts,
-            transport_mode=transport_mode,
-            read_private_whispers=True,
-        )
-    if transport_outcome.manual_retry_required or transport_outcome.result.stop_reason:
-        await _save_chatroom_reply_failure(
-            room_id,
-            "aion",
-            _q,
-            transport_outcome.result.diagnostic_error or transport_outcome.result.stop_reason,
-            partial_text=transport_outcome.result.committed_text,
-            msg_id=aion_msg_id,
-        )
-        return digest_out
-    stream_result = transport_outcome.result
-    full_text = stream_result.committed_text
-    safety_notice = stream_result.notice
-    has_error = stream_result.stop_reason is not None
-    error_text = stream_result.diagnostic_error or stream_result.stop_reason
-    tts_from_model = bool(full_text)
-
-    if not full_text.strip():
-        await _save_chatroom_reply_failure(room_id, "aion", _q, error_text or "empty_response", msg_id=aion_msg_id)
-        return digest_out
-    raw_model_output = full_text
-
-    # 工具指令处理（从文本中剥离并执行）
-    from autonomy_state import check_wake_delivery
-    await check_wake_delivery()
-    clean_text, triggered = await _process_model_reply(
-        full_text, room_id, "aion", aion_msg_id, _q, query_text, msgs, turn_tools,
-    )
-
-    with collect_turn_tools(turn_tools):
-        clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor='aion', state=kitchen_state)
-    clean_text = _normalize_cli_bubble_breaks(clean_text, model_key)
-
-    _tool_recs, _ = await _finalize_chatroom_turn_tools(
-        raw_model_output=raw_model_output,
-        usage_meta=usage_meta,
-        msg_id=aion_msg_id,
-        turn_id=turn_id,
-        turn_tools=turn_tools,
-        kitchen_state=kitchen_state,
-        triggered=triggered,
-        has_error=has_error,
-    )
-
-    if not clean_text and (triggered.get("memory_search") or (triggered == {"action_rejected": True} and not kitchen_atts)):
-        await _q.put({"type": "aion_done", "message": None})
-        _fire_chatroom_followups(triggered, room_id, "aion", model_key, aion_msg_id)
-        return digest_out
-
-    # 合成与消息落库并行；正式排版不等待语音供应商。
-    tts_text = (_visible_chatroom_text(PRIVATE_WHISPER_CMD_PATTERN.sub(r"\1", full_text))
-                if PRIVATE_WHISPER_CMD_PATTERN.search(full_text) else clean_text)
-    tts_flush_task = None
-    if tts_enabled and tts_voice and tts_text and tts_from_model:
-        if live_tts is None:
-            live_tts = TTSStreamer(aion_msg_id, tts_voice, manager, sse_queue=_q, paced_by_playback=voice_call)
-        if transport_outcome.used_fallback or transport_mode != "safe_live":
-            live_tts.feed(tts_text)
-        tts_flush_task = spawn_generation_task(live_tts.flush())
-
-    if safety_notice:
-        clean_text = f"{clean_text}\n\n[{safety_notice}]".strip()
-    # 保存干净文本
-    saved_imgs = await _extract_and_save_images(clean_text)
-    aion_msg = await _save_msg(
-        room_id, "aion", clean_text, aion_msg_id,
-        attachments=saved_imgs + _music_attachments_from_triggered(triggered) + _luckin_attachments_from_triggered(triggered) + _toy_attachments_from_triggered(triggered) + _private_whisper_attachments(triggered) + kitchen_atts,
-        auto_tts=not PRIVATE_WHISPER_CMD_PATTERN.search(full_text) and not safety_notice and tts_from_model and not (tts_enabled and tts_voice and clean_text),
-        reasoning_content=usage_meta.get("reasoning_content", "").strip(),
-    )
-    if not has_error and aion_msg:
-        native_working_memory.commit(usage_meta, aion_msg.get("content"))
-    await _q.put({"type": "aion_done", "message": aion_msg})
-    # 保持 SSE 开放到音频发完，也保留群聊语音的先后顺序。
-    if tts_flush_task:
-        await tts_flush_task
-    await _emit_chatroom_debug(_q, _chatroom_debug_payload(
-        room_id=room_id,
-        model_key=model_key,
-        msg_id=aion_msg_id,
-        digest_result=digest_out,
-        usage_meta=usage_meta,
-        tool_executions=_tool_recs,
-        turn_id=turn_id,
-        has_error=has_error,
-        error_text=error_text,
-    ))
-
-    # 触发后续动作（异步，不阻塞后续 AI 回复）
-    _fire_chatroom_followups(triggered, room_id, "aion", model_key, aion_msg_id)
-
-    return digest_out
-
-
-@_chatroom_reply_guard(residents.COMPANION)
-async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_model_key="Codex",
-                        tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False,
-                        ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = ""):
-    connor_label = _name_for_identity("connor")
-    await _q.put({"type": "preparing", "sender": "connor"})
-    toc_meta: dict = {}
-    recall_trace = RecallTrace("chatroom") if not ambient_context else None
-    connor_history, digest_out = await _call_room_context_builder(
-        build_connor_group_context,
+    recall_trace = RecallTrace("chatroom") if store == "chatroom" and not ambient_context else None
+    history, digest_out = await _call_room_context_builder(
+        _group_context_builder(actor),
         room_id, msgs, context_limit, query_text,
         include_image_attachments=not bool(ambient_context),
         include_kitchen=True,
@@ -5715,13 +5640,14 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
         voice_runtime_text=voice_runtime_text,
         toc_meta=toc_meta,
         recall_trace=recall_trace,
+        participants=room_roster.speakers,
     )
     if ambient_context:
-        connor_history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
-    _process_voice_attachments(connor_history)
-    connor_msg_id = f"cm_{int(time.time() * 1000)}_c"
-    turn_id = f"turn_{connor_msg_id}"
-    await _q.put({"type": "connor_start", "id": connor_msg_id})
+        history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
+    _process_voice_attachments(history)
+    msg_id = residents.message_id(actor, time.time())
+    turn_id = f"turn_{msg_id}"
+    await _q.put({"type": f"{prefix}_start", "id": msg_id, "sender": actor, "roster_version": room_roster.version})
     kitchen_state = {}
     turn_tools: list[dict] = []
 
@@ -5729,19 +5655,19 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     has_error = False
     error_text = None
     tts_from_model = True
-    usage_meta: dict = {"_room_log": {"room_id": room_id, "msg_id": connor_msg_id, "actor": "connor"}, "_turn_id": turn_id}
-    native_working_memory.begin_room(usage_meta, _resolve_connor_model(connor_model_key),
+    usage_meta: dict = {"_room_log": {"room_id": room_id, "msg_id": msg_id, "actor": actor}, "_turn_id": turn_id}
+    native_working_memory.begin_room(usage_meta, route.resolved,
                                      toc_meta if not ambient_context else {}, whisper_mode)
-    await cacl.room(connor_history, usage_meta, msgs, query_text, toc_meta, whisper_mode or bool(ambient_context))
+    await cacl.room(history, usage_meta, msgs, query_text, toc_meta, whisper_mode or bool(ambient_context))
     if not ambient_context:
-        await add_shared_post(connor_history, query_text, room_messages=msgs, meta=usage_meta)
+        await add_shared_post(history, query_text, room_messages=msgs, meta=usage_meta)
     if recall_trace is not None:
         usage_meta["_recall_trace"] = recall_trace
-    transport_mode = resolve_model_transport_mode(_resolve_connor_model(connor_model_key))
+    transport_mode = resolve_model_transport_mode(route.resolved)
     live_tts = None
     if transport_mode == "safe_live" and tts_enabled and tts_voice:
         live_tts = TTSStreamer(
-            connor_msg_id,
+            msg_id,
             tts_voice,
             manager,
             sse_queue=_q,
@@ -5751,13 +5677,15 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
 
     with collect_turn_tools(turn_tools):
         await _maybe_inject_room_mcp_context(
-            connor_history, msgs, query_text, connor_model_key, actor="connor", room_id=room_id,
+            history, msgs, query_text, route.key, actor=actor, room_id=room_id,
             ambient_context=ambient_context,
         )
-    await _maybe_handle_connor_browser_context(
-        connor_history, query_text, room_id,
-        scope_type="private" if await _get_room_type(room_id) == "connor_1v1" else "chatroom",
-    )
+    if codex_workspace:
+        await _maybe_handle_connor_browser_context(
+            history, query_text, room_id,
+            scope_type="private" if await _get_room_type(room_id) == scenes.DIRECT else "chatroom",
+        )
+
     async def content_stream():
         from window_toc import stream_with_fresh_toc
         from study.chat_context import chatroom_audience, stream_with_study_reference
@@ -5765,18 +5693,18 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
         usage_meta.pop("provider_error", None)
         _mark_first_text = model_started()
         study_audience = chatroom_audience(await _get_room_type(room_id)) if "/study#shelf=user&book=" in query_text and not ambient_context else ()
-        async for chunk in kitchen_stream(connor_history,
+        async for chunk in kitchen_stream(history,
                 lambda prompts: stream_with_fresh_toc(
                     prompts, toc_meta, _refresh_room_toc_before_model, lambda ready: stream_with_study_reference(
                         ready, query_text, study_audience, usage_meta,
-                        lambda materials: _stream_connor_model(materials, connor_model_key, usage_meta),
+                        lambda materials: route.stream(materials, usage_meta),
                     ),
                 ),
-                actor='connor', scope='chatroom', parent_id=room_id, query=query_text, queue=_q, state=kitchen_state):
+                actor=actor, scope='chatroom', parent_id=room_id, query=query_text, queue=_q, state=kitchen_state):
             if usage_meta.get("provider_error"):
                 raise RuntimeError(usage_meta["provider_error"])
             if chunk.startswith(CLI_STATUS_PREFIX):
-                await _q.put({"type": "connor_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
+                await _q.put({"type": f"{prefix}_status", "text": chunk[len(CLI_STATUS_PREFIX):], "sender": actor})
                 yield StreamActivity()
                 continue
             _mark_first_text(chunk)
@@ -5786,20 +5714,22 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
         transport_outcome = await _consume_chatroom_realtime_stream(
             content_stream,
             _q,
-            chunk_type="connor_chunk",
-            model_key=_resolve_connor_model(connor_model_key),
+            chunk_type=f"{prefix}_chunk",
+            model_key=route.resolved,
             tts_streamer=live_tts,
             transport_mode=transport_mode,
             read_private_whispers=True,
+            sender=actor,
+            msg_id=msg_id,
         )
     if transport_outcome.manual_retry_required or transport_outcome.result.stop_reason:
         await _save_chatroom_reply_failure(
             room_id,
-            "connor",
+            actor,
             _q,
             transport_outcome.result.diagnostic_error or transport_outcome.result.stop_reason,
             partial_text=transport_outcome.result.committed_text,
-            msg_id=connor_msg_id,
+            msg_id=msg_id,
         )
         return digest_out
     stream_result = transport_outcome.result
@@ -5809,27 +5739,30 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     error_text = stream_result.diagnostic_error or stream_result.stop_reason
     tts_from_model = bool(full_text)
 
-    full_text = full_text.strip()
-    if not full_text:
-        await _save_chatroom_reply_failure(room_id, "connor", _q, error_text or "empty_response", msg_id=connor_msg_id)
+    if codex_workspace:
+        full_text = full_text.strip()
+    if not full_text.strip():
+        await _save_chatroom_reply_failure(room_id, actor, _q, error_text or "empty_response", msg_id=msg_id)
         return digest_out
     raw_model_output = full_text
 
-    # 工具指令处理
+    # 生成期间成员变了：旧输出与热上下文作废，工具指令也不执行。
+    await _require_roster_version(room_id, room_roster.version)
+    # 工具指令处理（从文本中剥离并执行）
     from autonomy_state import check_wake_delivery
     await check_wake_delivery()
     clean_text, triggered = await _process_model_reply(
-        full_text, room_id, "connor", connor_msg_id, _q, query_text, msgs, turn_tools,
+        full_text, room_id, actor, msg_id, _q, query_text, msgs, turn_tools,
     )
 
     with collect_turn_tools(turn_tools):
-        clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor='connor', state=kitchen_state)
-    clean_text = _normalize_cli_bubble_breaks(clean_text, connor_model_key)
+        clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor=actor, state=kitchen_state)
+    clean_text = _normalize_cli_bubble_breaks(clean_text, route.key)
 
     _tool_recs, _ = await _finalize_chatroom_turn_tools(
         raw_model_output=raw_model_output,
         usage_meta=usage_meta,
-        msg_id=connor_msg_id,
+        msg_id=msg_id,
         turn_id=turn_id,
         turn_tools=turn_tools,
         kitchen_state=kitchen_state,
@@ -5838,10 +5771,8 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     )
 
     if not clean_text and (triggered.get("memory_search") or (triggered == {"action_rejected": True} and not kitchen_atts)):
-        await _q.put({"type": "connor_done", "message": None})
-        _fire_chatroom_followups(
-            triggered, room_id, "connor", connor_model_key, connor_msg_id
-        )
+        await _q.put({"type": f"{prefix}_done", "message": None, "sender": actor})
+        _fire_chatroom_followups(triggered, room_id, actor, route.key, msg_id)
         return digest_out
 
     # 合成与消息落库并行；正式排版不等待语音供应商。
@@ -5850,49 +5781,71 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     tts_flush_task = None
     if tts_enabled and tts_voice and tts_text and tts_from_model:
         if live_tts is None:
-            live_tts = TTSStreamer(
-                connor_msg_id,
-                tts_voice,
-                manager,
-                sse_queue=_q,
-                paced_by_playback=voice_call,
-            )
+            live_tts = TTSStreamer(msg_id, tts_voice, manager, sse_queue=_q, paced_by_playback=voice_call)
         if transport_outcome.used_fallback or transport_mode != "safe_live":
             live_tts.feed(tts_text)
         tts_flush_task = spawn_generation_task(live_tts.flush())
 
     if safety_notice:
         clean_text = f"{clean_text}\n\n[{safety_notice}]".strip()
-    clean_text = _rewrite_connor_paths(clean_text)
+    if codex_workspace:
+        clean_text = _rewrite_connor_paths(clean_text)
     saved_imgs = await _extract_and_save_images(clean_text)
-    connor_msg = await _save_msg(
-        room_id, "connor", clean_text, connor_msg_id,
-        attachments=saved_imgs + _music_attachments_from_triggered(triggered) + _luckin_attachments_from_triggered(triggered) + _toy_attachments_from_triggered(triggered) + _private_whisper_attachments(triggered) + kitchen_atts,
-        auto_tts=not PRIVATE_WHISPER_CMD_PATTERN.search(full_text) and not safety_notice and tts_from_model and not (tts_enabled and tts_voice and clean_text),
-        reasoning_content=usage_meta.get("reasoning_content", "").strip(),
-    )
-    if not has_error and connor_msg:
-        native_working_memory.commit(usage_meta, connor_msg.get("content"))
-    await _q.put({"type": "connor_done", "message": connor_msg})
+    try:
+        saved_msg = await _save_msg(
+            room_id, actor, clean_text, msg_id,
+            attachments=saved_imgs + _music_attachments_from_triggered(triggered) + _luckin_attachments_from_triggered(triggered) + _toy_attachments_from_triggered(triggered) + _private_whisper_attachments(triggered) + kitchen_atts,
+            auto_tts=not PRIVATE_WHISPER_CMD_PATTERN.search(full_text) and not safety_notice and tts_from_model and not (tts_enabled and tts_voice and clean_text),
+            reasoning_content=usage_meta.get("reasoning_content", "").strip(),
+            expect_version=room_roster.version,
+        )
+    except scenes.RosterChanged:
+        native_working_memory.clear("room", room_id)
+        raise
+    if not has_error and saved_msg:
+        native_working_memory.commit(usage_meta, saved_msg.get("content"))
+    await _q.put({"type": f"{prefix}_done", "message": saved_msg, "sender": actor})
     # 保持 SSE 开放到音频发完，也保留群聊语音的先后顺序。
     if tts_flush_task:
         await tts_flush_task
     await _emit_chatroom_debug(_q, _chatroom_debug_payload(
         room_id=room_id,
-        model_key=connor_model_key,
-        msg_id=connor_msg_id,
+        model_key=route.key,
+        msg_id=msg_id,
         digest_result=digest_out,
         usage_meta=usage_meta,
         tool_executions=_tool_recs,
         turn_id=turn_id,
         has_error=has_error,
         error_text=error_text,
-    ), recall_meta=usage_meta)
+    ), recall_meta=usage_meta if store == "chatroom" else None)
 
-    # 触发后续动作
-    _fire_chatroom_followups(triggered, room_id, "connor", connor_model_key, connor_msg_id)
+    # 触发后续动作（异步，不阻塞后续 AI 回复）
+    _fire_chatroom_followups(triggered, room_id, actor, route.key, msg_id)
 
     return digest_out
+
+
+async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *,
+                      tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False,
+                      ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = ""):
+    """原主槽的群聊回复入口（自主醒来与编排沿用此名）；流程见 _reply_resident。"""
+    return await _reply_resident(
+        residents.PRIMARY, room_id, msgs, context_limit, query_text, _q, model_key=model_key,
+        tts_enabled=tts_enabled, tts_voice=tts_voice, digest_result=digest_result, whisper_mode=whisper_mode,
+        ambient_context=ambient_context, voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+    )
+
+
+async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_model_key="Codex",
+                        tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False,
+                        ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = ""):
+    """原第二槽的群聊回复入口（自主醒来与编排沿用此名）；流程见 _reply_resident。"""
+    return await _reply_resident(
+        residents.COMPANION, room_id, msgs, context_limit, query_text, _q, model_key=connor_model_key,
+        tts_enabled=tts_enabled, tts_voice=tts_voice, digest_result=digest_result, whisper_mode=whisper_mode,
+        ambient_context=ambient_context, voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+    )
 
 
 # ══════════════════════════════════════════════════
@@ -5993,7 +5946,7 @@ async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
 
 @router.get("/rooms/{room_id}/memories")
 async def list_room_memories(room_id: str):
-    scenes.require_member(await _get_room_type(room_id), residents.COMPANION)
+    (await _room_roster(room_id)).require(residents.COMPANION)
     await _ensure_chatroom_memory_source_column()
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
@@ -6034,7 +5987,7 @@ async def list_room_memories(room_id: str):
 
 @router.post("/rooms/{room_id}/digest")
 async def trigger_digest(room_id: str, body: Optional[DigestTrigger] = None):
-    scenes.require_member(await _get_room_type(room_id), residents.COMPANION)
+    (await _room_roster(room_id)).require(residents.COMPANION)
     connor_model_key = _resolve_connor_model(body.connor_model if body else None)
     result = await digest_chatroom(model_key=connor_model_key)
     return result

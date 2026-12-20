@@ -10,6 +10,13 @@ from uuid import UUID
 
 import residents as r
 import resident_scenes as scenes
+import scene_migration
+
+GROUP_IDS = ("user", *r.LEGACY_IDS)
+
+
+def labels(names):
+    return dict(zip(GROUP_IDS, names))
 
 
 class DirectoryTests(unittest.TestCase):
@@ -42,17 +49,17 @@ class DirectoryTests(unittest.TestCase):
             "同名先说", dict(zip(("user", *r.LEGACY_IDS), names))), "random")
         for label in ("同名", "不认识", "", "读者"):
             with self.assertRaises(r.IdentityError):
-                scenes.transfer_recipient(label, names, scenes.GROUP)
+                scenes.transfer_recipient(label, labels(names), GROUP_IDS)
         changed = ("读者", "同名", "新名")
-        self.assertEqual(scenes.transfer_recipient("新名", changed, scenes.GROUP), r.COMPANION)
+        self.assertEqual(scenes.transfer_recipient("新名", labels(changed), GROUP_IDS), r.COMPANION)
         self.assertEqual(chatroom.resolve_group_mentioned_speakers("@新名", changed), [r.COMPANION])
-        self.assertEqual(scenes.transfer_recipient("读者", names, scenes.GROUP, sender=r.COMPANION), "user")
-        self.assertEqual(scenes.transfer_recipient("", names, scenes.GROUP, sender=r.PRIMARY), "user")
+        self.assertEqual(scenes.transfer_recipient("读者", labels(names), GROUP_IDS, sender=r.COMPANION), "user")
+        self.assertEqual(scenes.transfer_recipient("", labels(names), GROUP_IDS, sender=r.PRIMARY), "user")
         for label in ("同名", "陌生人", " "):
             with self.assertRaises(r.IdentityError):
-                scenes.transfer_recipient(label, names, scenes.GROUP, sender=r.PRIMARY)
+                scenes.transfer_recipient(label, labels(names), GROUP_IDS, sender=r.PRIMARY)
         self.assertEqual(r.private_author("assistant"), r.PRIMARY)
-        self.assertEqual(scenes.members(scenes.DIRECT), ("user", r.COMPANION))
+        self.assertEqual(scene_migration.default_roster("d", scenes.DIRECT).ids, ("user", r.COMPANION))
         for key in ("assistant", "main", "second", "main_ai", "chatroom", "user", "system", None):
             with self.assertRaises(r.IdentityError):
                 r.require_actor(key)
@@ -78,7 +85,7 @@ class DirectoryTests(unittest.TestCase):
                 for operation in (r.require_actor, r.coverage_key, r.other, wish_pool.normalize_author,
                                   proactive_companionship.is_proactive_enabled, schedule.get_schedule_origin_name,
                                   lambda k: store.save_photo(b"x", source="generated", actor=k),
-                                  lambda k: scenes.require_member(scenes.GROUP, k)):
+                                  lambda k: scene_migration.default_roster("g", scenes.GROUP).require(k)):
                     with self.subTest(key=key, op=operation), self.assertRaises(r.IdentityError):
                         operation(key)
                 with self.assertRaises(HTTPException):

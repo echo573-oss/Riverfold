@@ -1,65 +1,208 @@
-"""旧房型的唯一成员规则及查询投影；不把载体、系统消息或显示名当作居民。"""
-from residents import (COMPANION, LEGACY_IDS, PRIMARY, IdentityError,
-                       require_actor)
+"""聊天室成员的唯一权威：成员表按全局消息序号记录每位成员的在场区间。
 
-PRIVATE_MEMBERS = ("user", PRIMARY)
+房型只决定场景形态（群聊 / 旧伴侣单聊），不再推导成员。成员缺失、半套、未登记或与
+场景形态不符一律拒绝，不回落旧规则；旧房型的默认成员只在建房与版本迁移时写入
+（见 scene_migration）。消息作者、读者都必须在该消息序号落在自己的在场区间内。
+"""
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass
+
+import residents
+from residents import COMPANION, IdentityError, require_actor
+
+PRIVATE_MEMBERS = ("user", residents.PRIMARY)
 CONTEXT_LIMIT = 50
 PRIVATE_HISTORY = "m.role IN ('user','assistant','system')"
 GROUP, DIRECT = "group", "connor_1v1"
+KINDS = (GROUP, DIRECT)
+OWNER = "user"
+# 第一次写出偏离旧房型默认名单的成员时，库的最低读者提升到这一结构版本。
+MEMBER_CHANGE_READER = 4
+# 只有登记过的稳定 ID 才能内联进查询条件：旧槽位是小写字母，新居民是规范 UUID。
+_SAFE_ID = re.compile(r"[a-z]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
-def members(room_type: str) -> tuple[str, ...]:
-    if room_type == GROUP:
-        return ("user", *LEGACY_IDS)
-    if room_type == DIRECT:
-        return ("user", COMPANION)
-    raise IdentityError()
+class RosterChanged(IdentityError):
+    """生成期间成员变了：旧输出作废，不落库。"""
+
+    def __init__(self, message="成员已变化，这次回复没有保存"):
+        super().__init__(message)
 
 
-def require_member(room_type: str, sender: str) -> str:
-    if sender != "user":
-        require_actor(sender)
-    if sender not in members(room_type):
+@dataclass(frozen=True)
+class Stint:
+    """一段在场区间：joined_seq 起（含）到 left_seq 止（不含）；left_seq 为空表示仍在房内。"""
+    member: str
+    position: int
+    joined_seq: int
+    left_seq: int | None = None
+    persona: str = ""
+    model: str = ""
+
+    @property
+    def current(self) -> bool:
+        return self.left_seq is None
+
+    def covers(self, seq) -> bool:
+        return (isinstance(seq, int) and seq >= self.joined_seq
+                and (self.left_seq is None or seq < self.left_seq))
+
+
+@dataclass(frozen=True)
+class Roster:
+    room_id: str
+    kind: str
+    version: int
+    stints: tuple[Stint, ...]
+
+    @property
+    def current(self) -> tuple[Stint, ...]:
+        return tuple(sorted((s for s in self.stints if s.current), key=lambda s: (s.position, s.member)))
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        """当前成员，主人在前，其余按房内顺序。"""
+        return tuple(s.member for s in self.current)
+
+    @property
+    def speakers(self) -> tuple[str, ...]:
+        """当前在房且仍在住、可以发言的居民，按房内顺序。"""
+        result = []
+        for stint in self.current:
+            if stint.member == OWNER:
+                continue
+            try:
+                residents.DIRECTORY.require(stint.member)
+            except IdentityError:
+                continue
+            result.append(stint.member)
+        return tuple(result)
+
+    def stint(self, member: str) -> Stint:
+        for stint in self.current:
+            if stint.member == member:
+                return stint
         raise IdentityError()
+
+    def require(self, member: str) -> str:
+        """现在能以该身份在本房写入：主人，或仍在住且当前在场的居民。"""
+        if member != OWNER:
+            residents.DIRECTORY.require(member)
+        self.stint(member)
+        return member
+
+    def present(self, member: str, seq) -> bool:
+        return any(s.member == member and s.covers(seq) for s in self.stints)
+
+    def require_author(self, sender: str, seq) -> str:
+        """历史消息的作者在写下它时必须在场；停用的居民仍按原身份署名。"""
+        if sender == "system":
+            return sender
+        if sender != OWNER:
+            residents.DIRECTORY.history(sender)
+        if not self.present(sender, seq):
+            raise IdentityError()
+        return sender
+
+    def visible(self, reader: str, message: dict) -> bool:
+        seq = message.get("seq")
+        return self.present(reader, seq) and (
+            message.get("sender") == "system" or self.present(message.get("sender"), seq))
+
+
+def _check_shape(current: Roster) -> Roster:
+    owner = [s for s in current.stints if s.member == OWNER]
+    if len(owner) != 1 or not owner[0].current or owner[0].joined_seq != 0:
+        raise IdentityError()
+    for stint in current.stints:
+        if stint.member != OWNER:
+            residents.DIRECTORY.history(stint.member)
+    if current.kind == DIRECT:
+        # 旧伴侣单聊只属于原第二槽位；不能借房型给别人开单聊。
+        members = {s.member for s in current.stints}
+        if members - {OWNER, COMPANION} or [s.member for s in current.current] != [OWNER, COMPANION]:
+            raise IdentityError()
+    return current
+
+
+async def roster(db, room_id: str) -> Roster:
+    row = await (await db.execute(
+        "SELECT type, member_version FROM chatroom_rooms WHERE id=?", (room_id,))).fetchone()
+    if not row or row[0] not in KINDS:
+        raise IdentityError()
+    rows = await (await db.execute(
+        "SELECT member_id, position, joined_seq, left_seq, persona, model "
+        "FROM chatroom_members WHERE room_id=?", (room_id,))).fetchall()
+    stints = tuple(Stint(r[0], int(r[1]), int(r[2]), None if r[3] is None else int(r[3]),
+                         r[4] or "", r[5] or "") for r in rows)
+    return _check_shape(Roster(room_id, row[0], int(row[1] or 0), stints))
+
+
+async def check_room(db, room_id: str, sender: str, *, expected: str | None = None,
+                     version: int | None = None) -> str:
+    """写入前在调用方事务里核对：房间与场景形态、写入者当前在场；给了 version 时成员不得在期间变化。"""
+    current = await roster(db, room_id)
+    if expected is not None and current.kind != expected:
+        raise IdentityError()
+    if sender != "system":
+        current.require(sender)
+    if version is not None and current.version != version:
+        raise RosterChanged()
+    return current.kind
+
+
+async def check_history(db, room_id: str, *, recent_only: bool = False) -> Roster:
+    """普通发言核对即将加载的上下文；改发、重生可能删除长历史，须在写事务内检查全房。"""
+    current = await roster(db, room_id)
+    sql = "SELECT sender, seq FROM chatroom_messages WHERE room_id=?"
+    if recent_only:
+        sql += f" ORDER BY created_at DESC LIMIT {CONTEXT_LIMIT}"
+    for sender, seq in await (await db.execute(sql, (room_id,))).fetchall():
+        current.require_author(sender, seq)
+    return current
+
+
+async def unattributed_messages(db) -> int:
+    """聊天室里作者在写下时不在场的消息条数（系统事件除外）；用于导出与迁移核对。"""
+    row = await (await db.execute(
+        "SELECT COUNT(*) FROM chatroom_messages m JOIN chatroom_rooms r ON r.id=m.room_id "
+        f"WHERE r.type IN ({','.join(repr(k) for k in KINDS)}) AND m.sender != 'system' "
+        f"AND NOT {_present_sql('sa', 'm.sender')}")).fetchone()
+    return int(row[0])
+
+
+def require_known_author(sender: str) -> str:
+    """按游标推进的整理读到未登记作者时整批中止：既不越权读入，也不跳过它推进锚点。"""
+    if sender not in (OWNER, "system"):
+        residents.DIRECTORY.history(sender)
     return sender
 
 
-def require_writer(room_type: str, sender: str) -> None:
-    if sender == "system":
-        members(room_type)
-    else:
-        require_member(room_type, sender)
-
-
-async def check_room(db, room_id: str, sender: str, *, expected: str | None = None) -> str:
-    row = await (await db.execute("SELECT type FROM chatroom_rooms WHERE id=?", (room_id,))).fetchone()
-    if not row or (expected is not None and row[0] != expected):
+def _reader(actor: str) -> str:
+    residents.DIRECTORY.require(actor)
+    if not isinstance(actor, str) or not _SAFE_ID.fullmatch(actor):
         raise IdentityError()
-    require_writer(row[0], sender)
-    return row[0]
+    return actor
 
 
-async def check_history(db, room_id: str, room_type: str, *, recent_only: bool = False) -> None:
-    """普通发言核对即将加载的上下文；改发、重生可能删除长历史，须在写事务内检查全房。"""
-    sql = "SELECT sender FROM chatroom_messages WHERE room_id=?"
-    if recent_only:
-        sql += f" ORDER BY created_at DESC LIMIT {CONTEXT_LIMIT}"
-    for row in await (await db.execute(f"SELECT DISTINCT sender FROM ({sql})", (room_id,))).fetchall():
-        require_writer(room_type, row[0])
+def _present_sql(alias: str, member_sql: str) -> str:
+    return (f"EXISTS (SELECT 1 FROM chatroom_members {alias} WHERE {alias}.room_id=m.room_id "
+            f"AND {alias}.member_id={member_sql} AND m.seq>={alias}.joined_seq "
+            f"AND ({alias}.left_seq IS NULL OR m.seq<{alias}.left_seq))")
 
 
 def history_filter(actor: str, room_type: str | None = None) -> str:
-    """仅用本模块的可信常量生成 m/r 查询条件；消息作者和读者必须同时在场。"""
-    require_actor(actor)
-    branches = []
-    for kind in (GROUP, DIRECT):
-        audience = members(kind)
-        if actor in audience and room_type in (None, kind):
-            senders = ", ".join(repr(value) for value in (*audience, "system"))
-            branches.append(f"(r.type='{kind}' AND m.sender IN ({senders}))")
-    if not branches:
+    """生成 m/r 查询条件：读者在消息序号所在区间在场，作者写下时也在场。"""
+    reader = _reader(actor)
+    kinds = KINDS if room_type is None else (room_type,)
+    if any(kind not in KINDS for kind in kinds):
         raise IdentityError()
-    return "(" + " OR ".join(branches) + ")"
+    kind_sql = ",".join(f"'{kind}'" for kind in kinds)
+    return (f"(r.type IN ({kind_sql}) AND {_present_sql('sv', repr(reader))} "
+            f"AND (m.sender='system' OR {_present_sql('sa', 'm.sender')}))")
 
 
 def source_filter(actor: str) -> str:
@@ -68,26 +211,69 @@ def source_filter(actor: str) -> str:
             + history_filter(actor) + ")")
 
 
+def legacy_room_fields(current: Roster | None) -> dict:
+    """旧客户端仍按成对字段读写房间覆盖：在接口边缘从成员表翻译，冻结的旧列不再参与。"""
+    fields = {}
+    for member in residents.LEGACY_IDS:
+        stint = next((s for s in current.current if s.member == member), None) if current else None
+        fields[f"{member}_model"] = stint.model if stint else ""
+        fields[f"{member}_persona"] = stint.persona if stint else ""
+    return fields
+
+
+async def set_override(db, room_id: str, member: str, *, model: str | None = None,
+                       persona: str | None = None) -> None:
+    """改当前成员的房间覆盖（线路、人格）；不改变谁在场，也不提升最低读者版本。"""
+    (await roster(db, room_id)).stint(member)
+    sets, values = [], []
+    if model is not None:
+        sets.append("model=?")
+        values.append(str(model).strip())
+    if persona is not None:
+        sets.append("persona=?")
+        values.append(str(persona))
+    if sets:
+        await db.execute(
+            f"UPDATE chatroom_members SET {', '.join(sets)}, updated_at=? "
+            "WHERE room_id=? AND member_id=? AND left_seq IS NULL",
+            (*values, time.time(), room_id, member))
+
+
+async def resequence(db, message_id: str) -> None:
+    """改发等于重新发出：给消息取新的全局序号（计数只增不减，不复用已删消息的序号）。"""
+    await db.execute("UPDATE chatroom_message_seq SET value = value + 1 WHERE id = 1")
+    await db.execute(
+        "UPDATE chatroom_messages SET seq = (SELECT value FROM chatroom_message_seq WHERE id = 1) WHERE id=?",
+        (message_id,))
+
+
 class TransferError(IdentityError):
     """收款人无法确认，不等于发言者失去发言权限。"""
 
 
-def transfer_recipient(name: str, names, room_type: str, *, sender: str = "user") -> str:
-    """用户只能转给本房居民，居民只能转给用户；指定名字必须在房内唯一。"""
-    require_member(room_type, sender)
-    audience = members(room_type)
-    allowed = audience[1:] if sender == "user" else ("user",)
+def transfer_recipient(name: str, labels: dict, audience: tuple, *, sender: str = OWNER) -> str:
+    """用户只能转给本房居民，居民只能转给用户；指定名字必须在房内唯一。
+
+    audience 是调用方读到的当前成员，labels 把成员 ID 映射到房内显示名。
+    钱包只为原有两个槽位开设，新成员即使在房内也不能收款。
+    """
+    if sender not in audience:
+        raise IdentityError()
+    if sender != OWNER:
+        require_actor(sender)
+    allowed = tuple(key for key in audience if key != OWNER) if sender == OWNER else (OWNER,)
     candidates = allowed
     if name:
         label = name.strip().casefold()
         if not label:
             raise TransferError("请在转账窗口选择收款人。")
-        candidates = [key for key, display in zip(("user", *LEGACY_IDS), names, strict=True)
-                      if key in audience and display.strip().casefold() == label]
+        candidates = [key for key in audience if str(labels.get(key) or "").strip().casefold() == label]
     if not name and len(allowed) > 1:
         raise TransferError("群聊转账需要指定收款人，请从转账窗口选择。")
     if len(candidates) > 1:
         raise TransferError("有成员同名，无法确认收款人，请先区分名字。")
     if not candidates or candidates[0] not in allowed:
         raise TransferError("收款人不在当前聊天的可选范围内，请重新选择。")
-    return require_member(room_type, candidates[0])
+    if candidates[0] != OWNER and candidates[0] not in residents.LEGACY_IDS:
+        raise TransferError("这位成员暂时不能收转账。")
+    return candidates[0]

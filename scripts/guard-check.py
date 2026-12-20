@@ -267,6 +267,8 @@ def check_ctx_transcript(repo_root: Path, targets: Iterable[str]) -> list[Violat
 _PRIVATE_SQL = re.compile(r"\b(?:(?:insert(?:\s+or\s+\w+)?|replace)\s+into|update|delete\s+from)\s+[\x60\"\[]?messages\b", re.I)
 _ROOM_INSERT = re.compile(r"\b(?:insert(?:\s+or\s+\w+)?|replace)\s+into\s+[\x60\"\[]?chatroom_messages\b", re.I)
 _MEMORY_SQL = re.compile(r"\b(?:from|join|into|update)\s+[\x60\"\[]?(?:chatroom_)?memories\b", re.I)
+# 房间成对列（aion_model 等）在成员表接管后冻结：运行时 SQL 不得再读写它们，只有迁移模块例外。
+_ROOM_SLOT_SQL = re.compile(r"\b(?:select|insert|update|set)\b[\s\S]*\b(?:aion|connor)_(?:model|persona)\b", re.I)
 _ID_FIELD = re.compile(r"(?:^|[._])(actor|who|resident|sender|speaker|author|owner|ai_name|display_name)(?:_id)?$")
 
 
@@ -306,6 +308,9 @@ def check_resident_boundaries(repo_root: Path, targets: Iterable[str]) -> list[V
                     reason = "room_write"
                 elif _MEMORY_SQL.search(node.value) and rel != "aion-chat/memory_store.py":
                     reason = "memory_sql"
+                elif ("chatroom_rooms" in node.value and _ROOM_SLOT_SQL.search(node.value)
+                      and rel != "aion-chat/scene_migration.py"):
+                    reason = "room_slot_sql"
             elif isinstance(node, (ast.Tuple, ast.List, ast.Set)):
                 if {"aion", "connor"} <= {v.value for v in node.elts if isinstance(v, ast.Constant)}:
                     reason = "member_list"

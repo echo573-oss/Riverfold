@@ -3,6 +3,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
+import scene_migration
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -26,6 +27,9 @@ class RpsTests(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO conversations VALUES ('private', 0);
                 INSERT INTO chatroom_rooms VALUES ('group', 'group', 0), ('companion', 'connor_1v1', 0);
             ''')
+            await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
             await ensure_sync_events(db)
             await self.rps.ensure_rps_tables(db)
             await db.commit()
@@ -51,7 +55,8 @@ class RpsTests(unittest.IsolatedAsyncioTestCase):
         table, key, role = ('messages', 'conv_id', 'role') if scope == 'private' else ('chatroom_messages', 'room_id', 'sender')
         message.update({key: source_id, role: 'user'})
         async with aiosqlite.connect(self.path) as db:
-            await db.execute(f'INSERT INTO {table} VALUES (?,?,?,?,?,?)', (message['id'], source_id, 'user', content, 100, '[]'))
+            await db.execute(f'INSERT INTO {table}(id, {key}, {role}, content, created_at, attachments) VALUES (?,?,?,?,?,?)',
+                             (message['id'], source_id, 'user', content, 100, '[]'))
             await db.commit()
         return message
 
@@ -188,6 +193,7 @@ class RpsTests(unittest.IsolatedAsyncioTestCase):
         user_msg = await self.saved_user_message('敢不敢来嘛')
         aion, connor = AsyncMock(), AsyncMock()
         with patch.object(chatroom, '_load_room_and_messages', AsyncMock(return_value=({'id': 'group', 'type': 'group'}, []))), \
+             patch.object(chatroom, '_room_roster', new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, 'group'))), \
              patch.object(chatroom, 'record_chatroom_active', AsyncMock()), \
              patch.object(chatroom, '_reply_aion', aion), patch.object(chatroom, '_reply_connor', connor), \
              patch.object(chatroom, '_save_msg', AsyncMock(return_value=user_msg)), \
@@ -203,6 +209,7 @@ class RpsTests(unittest.IsolatedAsyncioTestCase):
         next_msg = await self.saved_user_message('我赢啦')
         group_reply = AsyncMock()
         with patch.object(chatroom, '_load_room_and_messages', AsyncMock(return_value=({'id': 'group', 'type': 'group'}, []))), \
+             patch.object(chatroom, '_room_roster', new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, 'group'))), \
              patch.object(chatroom, 'record_chatroom_active', AsyncMock()), \
              patch.object(chatroom, '_is_manual_group_reply_mode', return_value=False), \
              patch.object(chatroom, '_generate_group_replies', group_reply), \
@@ -221,8 +228,10 @@ class RpsTests(unittest.IsolatedAsyncioTestCase):
             scope="chatroom", source_id="group", actor="aion", hand="布", topic="测试"))
         self.broadcast.reset_mock()
         async with self.rps.get_db() as db:
-            await db.execute("UPDATE chatroom_rooms SET type='connor_1v1' WHERE id='group'")
-            await db.execute("INSERT INTO chatroom_messages VALUES ('n','group','system','通知',1,?)",
+            # 房间里有人离开（以后版本写出的成员变化）：原发起者不在场，旧草稿与通知都不能再用。
+            await db.execute("UPDATE chatroom_members SET left_seq=(SELECT value + 1 FROM chatroom_message_seq WHERE id=1) "
+                             "WHERE room_id='group' AND member_id='aion'")
+            await db.execute("INSERT INTO chatroom_messages(id, room_id, sender, content, created_at, attachments) VALUES ('n','group','system','通知',1,?)",
                              ('[{"type":"rps_notification","actor":"aion"}]',))
             await db.commit()
         with self.assertRaises(HTTPException):

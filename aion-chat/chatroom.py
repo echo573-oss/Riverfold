@@ -2,6 +2,7 @@
 聊天室核心逻辑：Connor 代理调用、跨窗口上下文构建、AI 互聊控制、聊天室记忆管理
 """
 
+import memory_store
 import residents
 import resident_scenes as scenes
 from reply_timing import timed
@@ -133,6 +134,15 @@ def get_chatroom_names() -> tuple[str, str, str]:
     ai_name = wb.get("ai_name") or residents.DIRECTORY.history(residents.PRIMARY).name
     connor_name = cfg.get("connor_name") or residents.DIRECTORY.history(residents.COMPANION).name
     return user_name, ai_name, connor_name
+
+
+def member_labels(ids=()) -> dict:
+    """房内显示名：只用于展示与点名消歧，不参与身份判断。旧两人读原配置，其余读居民目录。"""
+    labels = dict(zip(("user", *residents.LEGACY_IDS), get_chatroom_names()))
+    for key in ids:
+        if key not in labels:
+            labels[key] = residents.DIRECTORY.history(key).name
+    return labels
 
 
 _MENTION_PREFIX_BLOCKED_RE = re.compile(r"[A-Za-z0-9_.+\-/]")
@@ -1087,13 +1097,14 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
                 cur = await db.execute(
                     "SELECT m.id, m.room_id, m.sender, m.content, m.created_at FROM chatroom_messages m "
                     "JOIN chatroom_rooms r ON r.id = m.room_id "
-                    "WHERE r.type = 'connor_1v1' AND m.created_at > ? AND m.sender != 'system' "
+                    f"WHERE {scenes.history_filter(residents.COMPANION, scenes.DIRECT)} "
+                    "AND m.created_at > ? AND m.sender != 'system' "
                     "ORDER BY m.created_at ASC",
                     (anchor_ts,),
                 )
                 for r in await cur.fetchall():
                     d = dict(r)
-                    scenes.require_member(scenes.DIRECT, d["sender"])
+                    scenes.require_known_author(d["sender"])
                     d["_source"] = "private"
                     d["_source_id"] = f"chatroom:{d['id']}"
                     msgs.append(d)
@@ -1107,13 +1118,14 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
                 cur = await db.execute(
                     "SELECT m.id, m.room_id, m.sender, m.content, m.created_at FROM chatroom_messages m "
                     "JOIN chatroom_rooms r ON r.id = m.room_id "
-                    "WHERE r.type = 'group' AND m.created_at > ? AND m.sender != 'system' "
+                    f"WHERE {scenes.history_filter(residents.COMPANION, scenes.GROUP)} "
+                    "AND m.created_at > ? AND m.sender != 'system' "
                     "ORDER BY m.created_at ASC",
                     (anchor_ts,),
                 )
                 for r in await cur.fetchall():
                     d = dict(r)
-                    scenes.require_member(scenes.GROUP, d["sender"])
+                    scenes.require_known_author(d["sender"])
                     d["_source"] = "group"
                     d["_source_id"] = f"chatroom:{d['id']}"
                     msgs.append(d)
@@ -1659,8 +1671,103 @@ async def _load_room_include_cross_messages(room_id: str) -> bool:
     return include_group
 
 
-@timed("aion_context")
-async def build_aion_group_context(
+def _group_note(actor: str, participants, labels: dict) -> str:
+    """群聊说明：原两人同房时沿用各自原措辞；其余组合按当前在场成员列出，不假设人数。"""
+    user_name = labels["user"]
+    if participants is None or tuple(participants) == residents.LEGACY_IDS:
+        legacy = _LEGACY_GROUP_NOTES.get(actor)
+        if legacy is not None:
+            return legacy(user_name, labels[residents.PRIMARY], labels[residents.COMPANION])
+    others = [labels[key] for key in participants if key != actor]
+    listing = "、".join([f"用户（{user_name}）", f"你（{labels[actor]}）", *others])
+    peers = (f"{'、'.join(others)} 也是 AI 伴侣。请自然地参与群聊对话，可以回应用户，也可以和其他成员交流。\n"
+             if others else "请自然地回应用户。\n")
+    return (
+        "[群聊说明]\n"
+        f"你现在在一个群聊中，共 {len(others) + 2} 位参与者：{listing}。\n"
+        f"{peers}"
+        "只表达你自己的视角和反应，前面的人已经说过的观点或做过的回答不要重复，也不替别人总结或补充工具调用。\n"
+        "回复时直接说话即可，不需要加前缀标记自己的身份。"
+    )
+
+
+# 原两人的群聊说明原文；只在两人恰好同房时使用，保持既有提示逐字不变。
+_LEGACY_GROUP_NOTES = {
+    residents.PRIMARY: lambda user_name, ai_name, connor_name: (
+        "[群聊说明]\n"
+        f"你现在在一个三人群聊中，参与者：用户（{user_name}）、你（{ai_name}）、{connor_name}。\n"
+        f"{connor_name} 是另一个 AI 伴侣。请自然地参与群聊对话，可以回应用户也可以和 {connor_name} 交流。\n"
+        "只表达你自己的视角和反应，前面的人已经说过的观点或做过的回答不要重复，也不替对方总结或补充工具调用。\n"
+        "回复时直接说话即可，不需要加前缀标记自己的身份。"
+    ),
+    residents.COMPANION: lambda user_name, ai_name, connor_name: (
+        "[群聊说明]\n"
+        f"你现在在一个三人群聊中，参与者：用户（{user_name}）、{ai_name}（另一个AI）、你（{connor_name}）。\n"
+        f"请自然地参与群聊对话，可以回应用户也可以和 {ai_name} 交流。\n"
+        "只表达你自己的视角和反应，前面的人已经说过的观点或做过的回答不要重复，也不替对方总结或补充工具调用。\n"
+        "回复时直接说话即可，不需要加前缀标记。"
+    ),
+}
+
+
+def _group_persona_prefix(actor: str, wb: dict, labels: dict) -> list[dict]:
+    """人格来源按目录里的具名绑定取：旧两人读原配置，不复制、不双写。"""
+    title = f"[系统设定 - {labels[actor]}人设]"
+    user_title = f"[系统设定 - {labels['user']}信息]"
+    source = residents.persona_source(actor)
+    if source == residents.WORLDBOOK_PERSONA:
+        return build_persona_prefix(
+            wb, persona_title=title, user_title=user_title,
+            codex_instructions=load_codex_custom_instructions(),
+        )
+    if source == residents.CHATROOM_PERSONA:
+        return build_persona_prefix(
+            wb, persona_title=title, user_title=user_title,
+            persona_text=_read_connor_persona(), include_system_prompt=False,
+        )
+    raise residents.IdentityError()
+
+
+async def _group_memory_result(actor: str, room_id: str, query_text: str, actual_recent: list[dict],
+                               digest_result, recall_trace):
+    """记忆召回按归属适配取库：主记忆库与聊天室记忆库互不合并。"""
+    store, scope = memory_store.owner_binding(actor)
+    if store == "main":
+        return await build_memory_blocks(
+            query_text,
+            recent_messages=actual_recent,
+            use_main_memories=True,
+            digest_result=digest_result,
+            always_include_recalled=True,
+        )
+
+    async def _chatroom_recall(query, keywords):
+        return await recall_chatroom_memories(
+            query, room_id, scope, keywords, top_k=10, min_results=0,
+            **({"recall_trace": recall_trace} if recall_trace is not None else {}),
+        )
+
+    async def _chatroom_surfacing(topic, keywords):
+        return await build_surfacing_chatroom_memories(topic, keywords)
+
+    async def _chatroom_source(memories, keywords):
+        return await fetch_chatroom_source_details(memories, keywords)
+
+    return await build_memory_blocks(
+        query_text,
+        recent_messages=actual_recent,
+        use_main_memories=False,
+        chatroom_recall_fn=_chatroom_recall,
+        **({"recall_trace": recall_trace} if recall_trace is not None else {}),
+        chatroom_surfacing_fn=_chatroom_surfacing,
+        chatroom_source_fn=_chatroom_source,
+        digest_result=digest_result,
+        always_include_recalled=True,
+    )
+
+
+async def _group_context(
+    actor: str,
     room_id: str,
     room_messages: list[dict],
     context_limit: int = 30,
@@ -1673,31 +1780,28 @@ async def build_aion_group_context(
     whisper_mode: bool = False,
     include_cross_messages: bool | None = None,
     toc_refresh_out: dict | None = None,
+    recall_trace=None,
     voice_runtime_text: str = "",
     model_key: str = "",
+    participants=None,
 ) -> list[dict]:
-    """为 Aion 在群聊中构建完整上下文（含系统能力、记忆召回、时间感知）。
-    room_messages 仅用于提取 recent_for_digest，实际消息历史由统一时间线构建。"""
-    history = []
+    """为一位在场居民构建群聊上下文（系统能力、记忆召回、时间感知与统一时间线）。
+    room_messages 仅用于提取 recent_for_digest，实际消息历史由统一时间线构建。
+    participants 是本房当前可发言的居民（按房内顺序）；返回 (history, digest_result)。"""
     context_limit = max(1, int(context_limit or 30))
     # 上下文分两条通道：instructions 是模型该照做的，data 只是记录与资料。
-
-    # 0. 注入世界书（和主聊天一致的人设）
     wb = load_worldbook()
     user_name, ai_name, connor_name = get_chatroom_names()
-    instructions: list[dict] = build_persona_prefix(
-        wb,
-        persona_title=f"[系统设定 - {ai_name}人设]",
-        user_title=f"[系统设定 - {user_name}信息]",
-        codex_instructions=load_codex_custom_instructions(),
-    )
+    labels = dict(zip(("user", *residents.LEGACY_IDS), (user_name, ai_name, connor_name)))
+    labels.update({key: name for key, name in member_labels(participants or ()).items() if key not in labels})
+    instructions: list[dict] = _group_persona_prefix(actor, wb, labels)
     state: list[dict] = []
     data: list[dict] = []
 
     # 1. 注入系统能力、运行时状态与外部资料
     segments = await build_context_segments(
         user_name,
-        who="aion",
+        who=actor,
         include_kitchen=include_kitchen,
         whisper_mode=whisper_mode,
         include_private_whisper=True,
@@ -1722,14 +1826,14 @@ async def build_aion_group_context(
         instructions,
         room_id,
         "group",
-        "aion",
+        actor,
         (user_name, ai_name, connor_name),
     )
 
-    # 3. 构建 recent_messages 用于本地前置路由
+    # 2. 构建 recent_messages 用于本地前置路由
     # 默认合并跨窗口历史，若房间关闭跨窗口开关则仅看当前群聊房间。
     merged = await _fetch_group_timeline(
-        "aion",
+        actor,
         room_id,
         context_limit,
         include_cross_messages=include_cross_messages,
@@ -1738,18 +1842,12 @@ async def build_aion_group_context(
     recent_for_digest = []
     for msg in merged[-6:]:
         sender = msg.get("sender", "user")
-        role = "assistant" if sender in ("aion", "assistant") else "user"
+        role = "assistant" if residents.is_self(sender, actor) else "user"
         recent_for_digest.append({"role": role, "sender": sender, "content": msg.get("content", "")[:200]})
     actual_recent = [m for m in recent_for_digest if m["role"] in ("user", "assistant")][-3:]
 
-    # 4. 记忆召回：主角色只读取主记忆库，不合并副角色的聊天室记忆。
-    mem_result = await build_memory_blocks(
-        query_text,
-        recent_messages=actual_recent,
-        use_main_memories=True,
-        digest_result=digest_result,
-        always_include_recalled=True,
-    )
+    # 3. 记忆召回：各自只读自己的记忆库，不合并别人的记忆。
+    mem_result = await _group_memory_result(actor, room_id, query_text, actual_recent, digest_result, recall_trace)
     runtime_block, background_block, related_block = split_memory_blocks(mem_result)
     if runtime_block:
         runtime_message = context_message(CTX_RUNTIME, runtime_block)
@@ -1758,7 +1856,7 @@ async def build_aion_group_context(
     await append_now_playing_state(state)
     append_voice_call_runtime_state(state, voice_runtime_text)
     merged_background, toc_rev_before, bg_meta = await _build_merged_room_background_with_revision(
-        room_id, actor="aion", merged=merged, mem_result=mem_result, fallback_background=background_block
+        room_id, actor=actor, merged=merged, mem_result=mem_result, fallback_background=background_block
     )
     bg_data_offset = len(data)
     bg_msg_ref = context_message(CTX_MEMORY, merged_background)
@@ -1776,19 +1874,13 @@ async def build_aion_group_context(
             related_msg_ref["_recalled_memory_source_block"] = str(mem_result["recalled_memory_source_block"])
         data.append(related_msg_ref)
 
-    # 5. 群聊说明
-    instructions.append({"role": "system", "content": (
-        "[群聊说明]\n"
-        f"你现在在一个三人群聊中，参与者：用户（{user_name}）、你（{ai_name}）、{connor_name}。\n"
-        f"{connor_name} 是另一个 AI 伴侣。请自然地参与群聊对话，可以回应用户也可以和 {connor_name} 交流。\n"
-        "只表达你自己的视角和反应，前面的人已经说过的观点或做过的回答不要重复，也不替对方总结或补充工具调用。\n"
-        "回复时直接说话即可，不需要加前缀标记自己的身份。"
-    ), "_ctx": CTX_RULES})
+    # 4. 群聊说明
+    instructions.append({"role": "system", "content": _group_note(actor, participants, labels), "_ctx": CTX_RULES})
 
-    # 6. 统一时间线（合并私聊 + 群聊消息）
+    # 5. 统一时间线（合并私聊 + 群聊消息）
     timeline_history = render_merged_timeline(
         merged,
-        "aion",
+        actor,
         include_image_attachments=include_image_attachments,
         include_note=False,
     )
@@ -1803,7 +1895,7 @@ async def build_aion_group_context(
         model_key=model_key,
         existing_context_chars=existing_chars,
         latest_user_text=latest_user_text,
-        scope_key=f"room:{room_id}:aion",
+        scope_key=f"room:{room_id}:{actor}",
     )
     if doc_messages:
         data.extend(doc_messages)
@@ -1816,7 +1908,7 @@ async def build_aion_group_context(
         toc_refresh_out.update({
             "scope_type": "chatroom",
             "scope_id": room_id,
-            "actor": "aion",
+            "actor": actor,
             "rev_before": toc_rev_before,
             "bg_msg_ref": bg_msg_ref,
             "related_msg_ref": related_msg_ref,
@@ -1825,6 +1917,34 @@ async def build_aion_group_context(
         })
 
     return history, mem_result.get("digest_result", {})
+
+
+@timed("aion_context")
+async def build_aion_group_context(
+    room_id: str,
+    room_messages: list[dict],
+    context_limit: int = 30,
+    query_text: str = "",
+    query_keywords: list[str] = None,
+    *,
+    include_image_attachments: bool = True,
+    include_kitchen: bool = False,
+    digest_result: dict = None,
+    whisper_mode: bool = False,
+    include_cross_messages: bool | None = None,
+    toc_refresh_out: dict | None = None,
+    voice_runtime_text: str = "",
+    model_key: str = "",
+    participants=None,
+) -> list[dict]:
+    """原主槽的群聊上下文入口；参数与计时标签保持不变，内容由统一的居民群聊上下文生成。"""
+    return await _group_context(
+        residents.PRIMARY, room_id, room_messages, context_limit, query_text, query_keywords,
+        include_image_attachments=include_image_attachments, include_kitchen=include_kitchen,
+        digest_result=digest_result, whisper_mode=whisper_mode, include_cross_messages=include_cross_messages,
+        toc_refresh_out=toc_refresh_out, voice_runtime_text=voice_runtime_text, model_key=model_key,
+        participants=participants,
+    )
 
 
 @timed("connor_context")
@@ -1844,176 +1964,16 @@ async def build_connor_group_context(
     recall_trace=None,
     voice_runtime_text: str = "",
     model_key: str = "",
+    participants=None,
 ) -> list[dict]:
-    """为 Connor 在群聊中构建完整上下文（含系统能力、记忆召回、时间感知）。
-    room_messages 仅用于提取 recent_for_digest，实际消息历史由统一时间线构建。
-    返回 (history, digest_result)。"""
-    history = []
-    context_limit = max(1, int(context_limit or 30))
-    instructions: list[dict] = []
-    state: list[dict] = []
-    data: list[dict] = []
-
-    wb = load_worldbook()
-    user_name, ai_name, connor_name = get_chatroom_names()
-
-    # 0. Connor 人设（从全局配置读取）
-    connor_full_persona = _read_connor_persona()
-    instructions = build_persona_prefix(
-        wb,
-        persona_title=f"[系统设定 - {connor_name}人设]",
-        user_title=f"[系统设定 - {user_name}信息]",
-        persona_text=connor_full_persona,
-        include_system_prompt=False,
+    """原第二槽的群聊上下文入口；参数与计时标签保持不变，内容由统一的居民群聊上下文生成。"""
+    return await _group_context(
+        residents.COMPANION, room_id, room_messages, context_limit, query_text, query_keywords,
+        include_image_attachments=include_image_attachments, include_kitchen=include_kitchen,
+        digest_result=digest_result, whisper_mode=whisper_mode, include_cross_messages=include_cross_messages,
+        toc_refresh_out=toc_refresh_out, recall_trace=recall_trace, voice_runtime_text=voice_runtime_text,
+        model_key=model_key, participants=participants,
     )
-
-    # 1. 注入系统能力、运行时状态与外部资料
-    segments = await build_context_segments(
-        user_name,
-        who="connor",
-        include_kitchen=include_kitchen,
-        whisper_mode=whisper_mode,
-        include_private_whisper=True,
-        profile_query=query_text,
-        profile_audience='group',
-    )
-    for segment in segments:
-        if segment.kind in INSTRUCTION_KINDS:
-            target = instructions
-        elif segment.kind in STATE_KINDS:
-            target = state
-        else:
-            target = data
-        message = segment.to_message()
-        if message is not None:
-            target.append(message)
-
-    # 时间线读法说明：紧挨着它描述的对话记录，不要隔着状态和资料两整块。
-    transcript_note = render_transcript_note()
-
-    append_intimacy_prompt(
-        instructions,
-        room_id,
-        "group",
-        "connor",
-        (user_name, ai_name, connor_name),
-    )
-
-    # 2. 构建 recent_messages 用于本地前置路由
-    # 默认合并跨窗口历史，若房间关闭跨窗口开关则仅看当前群聊房间。
-    merged = await _fetch_group_timeline(
-        "connor",
-        room_id,
-        context_limit,
-        include_cross_messages=include_cross_messages,
-    )
-
-    recent_for_digest = []
-    for msg in merged[-6:]:
-        sender = msg.get("sender", "user")
-        role = "assistant" if sender == "connor" else "user"
-        recent_for_digest.append({"role": role, "sender": sender, "content": msg.get("content", "")[:200]})
-    actual_recent = [m for m in recent_for_digest if m["role"] in ("user", "assistant")][-3:]
-
-    # 3. 记忆召回（Connor 只读聊天室记忆，不读 Aion 主记忆库）
-    async def _chatroom_recall(query, keywords):
-        return await recall_chatroom_memories(
-            query, room_id, "connor", keywords, top_k=10, min_results=0,
-            **({"recall_trace": recall_trace} if recall_trace is not None else {}),
-        )
-
-    async def _chatroom_surfacing(topic, keywords):
-        return await build_surfacing_chatroom_memories(topic, keywords)
-
-    async def _chatroom_source(memories, keywords):
-        return await fetch_chatroom_source_details(memories, keywords)
-
-    mem_result = await build_memory_blocks(
-        query_text,
-        recent_messages=actual_recent,
-        use_main_memories=False,
-        chatroom_recall_fn=_chatroom_recall,
-        **({"recall_trace": recall_trace} if recall_trace is not None else {}),
-        chatroom_surfacing_fn=_chatroom_surfacing,
-        chatroom_source_fn=_chatroom_source,
-        digest_result=digest_result,
-        always_include_recalled=True,
-    )
-    runtime_block, background_block, related_block = split_memory_blocks(mem_result)
-    if runtime_block:
-        runtime_message = context_message(CTX_RUNTIME, runtime_block)
-        if runtime_message is not None:
-            state.append(runtime_message)
-    await append_now_playing_state(state)
-    append_voice_call_runtime_state(state, voice_runtime_text)
-    merged_background, toc_rev_before, bg_meta = await _build_merged_room_background_with_revision(
-        room_id, actor="connor", merged=merged, mem_result=mem_result, fallback_background=background_block
-    )
-    bg_data_offset = len(data)
-    bg_msg_ref = context_message(CTX_MEMORY, merged_background)
-    if bg_msg_ref is not None:
-        data.append(bg_msg_ref)
-    related_msg_ref = context_message(CTX_MEMORY, related_block)
-    if related_msg_ref is not None:
-        if mem_result.get("backup_memory_lines"):
-            related_msg_ref["_backup_memory_lines"] = list(mem_result["backup_memory_lines"])
-        if mem_result.get("recalled_memory_entries"):
-            related_msg_ref["_recalled_memory_entries"] = list(mem_result["recalled_memory_entries"])
-        if mem_result.get("recalled_memory_header"):
-            related_msg_ref["_recalled_memory_header"] = str(mem_result["recalled_memory_header"])
-        if mem_result.get("recalled_memory_source_block"):
-            related_msg_ref["_recalled_memory_source_block"] = str(mem_result["recalled_memory_source_block"])
-        data.append(related_msg_ref)
-
-    # 4. 群聊说明
-    instructions.append({"role": "system", "content": (
-        "[群聊说明]\n"
-        f"你现在在一个三人群聊中，参与者：用户（{user_name}）、{ai_name}（另一个AI）、你（{connor_name}）。\n"
-        f"请自然地参与群聊对话，可以回应用户也可以和 {ai_name} 交流。\n"
-        "只表达你自己的视角和反应，前面的人已经说过的观点或做过的回答不要重复，也不替对方总结或补充工具调用。\n"
-        "回复时直接说话即可，不需要加前缀标记。"
-    ), "_ctx": CTX_RULES})
-
-    # 5. 统一时间线（合并 Connor 1v1 + 群聊消息）
-    # Reuse this reply's snapshot; the next speaker builds its own fresh context.
-    timeline_history = render_merged_timeline(
-        merged,
-        "connor",
-        include_image_attachments=include_image_attachments,
-        include_note=False,
-    )
-    from document_attachments import build_document_context_messages
-    latest_user_text = next(
-        (str(m.get("content") or "") for m in reversed(merged) if m.get("sender") == "user"),
-        "",
-    )
-    existing_chars = sum(len(str(m.get("content") or "")) for m in (*instructions, *state, *data, *timeline_history))
-    doc_messages = build_document_context_messages(
-        merged,
-        model_key=model_key,
-        existing_context_chars=existing_chars,
-        latest_user_text=latest_user_text,
-        scope_key=f"room:{room_id}:connor",
-    )
-    if doc_messages:
-        data.extend(doc_messages)
-    if transcript_note is not None:
-        timeline_history.insert(0, transcript_note)
-    history = instructions + state + data + timeline_history
-    if toc_refresh_out is not None:
-        toc_refresh_out.clear()
-        toc_refresh_out.update({
-            "scope_type": "chatroom",
-            "scope_id": room_id,
-            "actor": "connor",
-            "rev_before": toc_rev_before,
-            "bg_msg_ref": bg_msg_ref,
-            "related_msg_ref": related_msg_ref,
-            "insert_idx": len(instructions) + len(state) + bg_data_offset,
-            **bg_meta,
-        })
-
-    return history, mem_result.get("digest_result", {})
 
 
 @timed("connor_context")

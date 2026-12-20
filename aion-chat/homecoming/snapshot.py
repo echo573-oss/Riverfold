@@ -187,13 +187,20 @@ async def _metadata(db) -> tuple[list[dict], list[dict]]:
         "SELECT id,title,model,created_at,updated_at "
         "FROM conversations ORDER BY updated_at ASC",
     )
-    rooms = await _rows(
+    rooms = []
+    for row in await _rows(
         db,
-        "SELECT id,title,type,aion_persona,connor_persona,"
-        "context_minutes,ai_chat_rounds,created_at,updated_at "
+        "SELECT id,title,type,context_minutes,ai_chat_rounds,created_at,updated_at "
         "FROM chatroom_rooms WHERE type IN ('connor_1v1','group') "
         "ORDER BY updated_at ASC",
-    )
+    ):
+        # v2 的成对人格字段从成员表翻译；冻结的旧列不再读取。
+        fields = scenes.legacy_room_fields(await scenes.roster(db, row["id"]))
+        rooms.append({
+            "id": row["id"], "title": row["title"], "type": row["type"],
+            **{f"{member}_persona": fields[f"{member}_persona"] for member in residents.LEGACY_IDS},
+            **{key: row[key] for key in ("context_minutes", "ai_chat_rounds", "created_at", "updated_at")},
+        })
     return conversations, rooms
 
 
@@ -321,11 +328,12 @@ async def build_snapshot_sections(
         # 监控、位置唤醒和旧相机事件不是聊天，既不认作居民也不携带到离线端。
         if row["role"] not in ("cam_trigger", "cam_user", "cam_log"):
             residents.private_author(row["role"])
-    for room in await _rows(db, "SELECT DISTINCT r.type, m.sender FROM chatroom_messages m "
-                                "JOIN chatroom_rooms r ON r.id=m.room_id WHERE r.type IN (?,?)",
-                            (scenes.GROUP, scenes.DIRECT)):
-        if room["sender"] != "system":
-            scenes.require_member(room["type"], room["sender"])
+    # v2 只能表达旧房型的默认两人名单：任何房间的成员偏离默认（有人加入、离开）就整包拒绝。
+    import scene_migration
+    if await scene_migration.deviating_rooms(db):
+        raise residents.IdentityError()
+    if await scenes.unattributed_messages(db):
+        raise residents.IdentityError()
     cutoff = float(now) - TEXT_WINDOW_SECONDS
     conversations, rooms = await _metadata(db)
     timelines = {

@@ -1,5 +1,8 @@
+import asyncio
 import json
 import sqlite3
+
+import scene_migration
 from contextlib import closing
 
 from test_homecoming_return_receive import Fixture
@@ -71,7 +74,8 @@ def prepare_mainline(fixture):
             """
         )
         db.executemany(
-            "INSERT INTO chatroom_rooms VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO chatroom_rooms(id, title, type, aion_persona, connor_persona, context_minutes, "
+            "ai_chat_rounds, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
             [
                 ("room-second", "Second", "connor_1v1", "", "", 30, 1, 1, 10),
                 ("room-group", "Group", "group", "", "", 30, 3, 1, 10),
@@ -122,6 +126,8 @@ def prepare_mainline(fixture):
             ],
         )
         db.commit()
+    # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+    asyncio.run(scene_migration.migrate_file(fixture.db_path))
 
 
 def representative_operations():

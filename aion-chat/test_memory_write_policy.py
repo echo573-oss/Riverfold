@@ -7,6 +7,7 @@
 - 聊天室与私聊两条写入路径落库时的分类与溯源
 """
 
+import scene_migration
 import asyncio
 import sys
 import unittest
@@ -274,6 +275,9 @@ class ChatroomExplicitMemorySourceTests(unittest.IsolatedAsyncioTestCase):
             INSERT INTO chatroom_rooms VALUES ('room','connor_1v1');
             INSERT INTO chatroom_messages VALUES ('cm_reply','room','connor','我也特别高兴认识你',100,'');
         """)
+        await self.db.commit()
+        # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+        await scene_migration.migrate(self.db)
 
     async def asyncTearDown(self):
         await self.db.close()

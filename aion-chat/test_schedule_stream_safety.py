@@ -1,3 +1,4 @@
+import scene_migration
 import asyncio
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -104,6 +105,7 @@ class ScheduleStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(schedule, "get_db", side_effect=_fake_db),
+            patch("resident_scenes.roster", new=AsyncMock(side_effect=lambda db, room_id: scene_migration.default_roster(room_id, 'connor_1v1'))),
             patch.object(schedule.manager, "broadcast", new=broadcast),
             patch.object(schedule, "with_band_vibration_attachment", new=AsyncMock(return_value=voice_att)),
             patch("routes.files.export_conversation", new=AsyncMock()),

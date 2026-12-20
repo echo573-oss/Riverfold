@@ -531,7 +531,8 @@ class PrivateSyncFaultInjectionTests(_IsolatedPrivateSyncCase):
             await chat_routes.update_message("old_m", chat_routes.MsgUpdate(content="legacy edited"))
             await chat_routes._commit_private_reply("old_c", "u0", "new_m", "plain text", [], "", [])
 
-        self.assertEqual(version, 3)
+        # 第二批聊天室成员表把结构版本提升到 4；私聊同步本身没有改结构，旧格式的空附件仍兼容。
+        self.assertEqual(version, 4)
         self.assertEqual(await self.rows("SELECT attachments FROM messages WHERE id='new_m'"), [("",)])
         self.assertEqual([r[0] for r in await self.rows("SELECT seq FROM sync_events ORDER BY seq")], [1, 2, 3])
 

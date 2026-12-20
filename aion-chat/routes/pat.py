@@ -80,7 +80,7 @@ async def save_pat(
         parent = await cursor.fetchone()
         if not parent:
             raise HTTPException(404, "聊天不存在")
-        allowed = scenes.PRIVATE_MEMBERS if private else scenes.members(parent[0])
+        allowed = scenes.PRIVATE_MEMBERS if private else (await scenes.roster(db, body.source_id)).ids
         if body.target not in allowed or actor not in allowed:
             raise HTTPException(400, "这个人不在当前聊天里")
         if actor != "user" and not is_capability_enabled("pat"):
