@@ -152,11 +152,19 @@ def check_fast() -> bool:
     # Gradle 常驻进程可能继承 stdout；用临时文件而非管道等待快测报告。
     temp_root = Path(ROOT.anchor) / "Temp"
     with tempfile.TemporaryFile(dir=temp_root if temp_root.is_dir() else None) as output:
-        result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-             "-File", str(ROOT / "scripts" / "run-tests.ps1"), "-Profile", "fast"],
-            cwd=ROOT, stdout=output, stderr=subprocess.STDOUT,
-        )
+        try:
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                 "-File", str(ROOT / "scripts" / "run-tests.ps1"), "-Profile", "fast"],
+                cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, timeout=900,
+            )
+        except subprocess.TimeoutExpired:
+            output.seek(0)
+            report = output.read().decode("utf-8", errors="replace")
+            if report.strip():
+                print(report.rstrip())
+            print("  快测 fast 超过 900s 超时，已按失败处理。")
+            return False
         output.seek(0)
         report = output.read().decode("utf-8", errors="replace")
     print(report.rstrip())
