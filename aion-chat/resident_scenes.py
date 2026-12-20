@@ -211,6 +211,65 @@ def source_filter(actor: str) -> str:
             + history_filter(actor) + ")")
 
 
+async def _boundary(db) -> int:
+    """下一条消息将取得的序号：加入从它起可见，离开从它起不可见。"""
+    row = await (await db.execute("SELECT value FROM chatroom_message_seq WHERE id = 1")).fetchone()
+    if row is None:
+        raise IdentityError()
+    return int(row[0]) + 1
+
+
+async def _changed(db, room_id: str) -> None:
+    import schema_meta
+    await db.execute("UPDATE chatroom_rooms SET member_version = member_version + 1 WHERE id=?", (room_id,))
+    # 从此刻起成员偏离旧房型的默认名单，旧版本代码不得再打开这份库。
+    await schema_meta.raise_min_reader(db, MEMBER_CHANGE_READER)
+
+
+async def join(db, room_id: str, member: str, *, model: str = "", persona: str = "") -> Roster:
+    """在调用方写事务内加入群聊：从下一条消息起可见，不补看加入前或离开期间的历史。"""
+    current = await roster(db, room_id)
+    if current.kind != GROUP or member == OWNER or member in current.ids:
+        raise IdentityError()
+    residents.DIRECTORY.require(member)
+    _reader(member)
+    boundary = await _boundary(db)
+    previous = max((s for s in current.stints if s.member == member), key=lambda s: s.joined_seq, default=None)
+    now = time.time()
+    if previous is not None and previous.left_seq == boundary:
+        # 离开后还没有新消息就回来：等于没离开过，重新打开原区间。
+        await db.execute("UPDATE chatroom_members SET left_seq=NULL, updated_at=? "
+                         "WHERE room_id=? AND member_id=? AND joined_seq=?",
+                         (now, room_id, member, previous.joined_seq))
+    else:
+        position = previous.position if previous else 1 + max((s.position for s in current.stints), default=0)
+        await db.execute(
+            "INSERT INTO chatroom_members(room_id, member_id, position, joined_seq, left_seq, persona, model, "
+            "created_at, updated_at) VALUES (?,?,?,?,NULL,?,?,?,?)",
+            (room_id, member, position, boundary, persona, str(model).strip(), now, now))
+    await _changed(db, room_id)
+    return await roster(db, room_id)
+
+
+async def leave(db, room_id: str, member: str) -> Roster:
+    """在调用方写事务内离开群聊：此后的消息不可见；已有署名和离开前的共同历史不变。"""
+    current = await roster(db, room_id)
+    if current.kind != GROUP or member == OWNER:
+        raise IdentityError()
+    stint = current.stint(member)
+    boundary = await _boundary(db)
+    if stint.joined_seq == boundary:
+        # 加入后没有任何消息就离开：区间为空，直接撤回。
+        await db.execute("DELETE FROM chatroom_members WHERE room_id=? AND member_id=? AND joined_seq=?",
+                         (room_id, member, stint.joined_seq))
+    else:
+        await db.execute("UPDATE chatroom_members SET left_seq=?, updated_at=? "
+                         "WHERE room_id=? AND member_id=? AND left_seq IS NULL",
+                         (boundary, time.time(), room_id, member))
+    await _changed(db, room_id)
+    return await roster(db, room_id)
+
+
 def legacy_room_fields(current: Roster | None) -> dict:
     """旧客户端仍按成对字段读写房间覆盖：在接口边缘从成员表翻译，冻结的旧列不再参与。"""
     fields = {}
