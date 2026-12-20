@@ -28,6 +28,7 @@ def _git(cwd: Path, *args: str) -> None:
         text=True,
         encoding="utf-8",
         check=False,
+        timeout=30,
     )
     if proc.returncode != 0:
         raise RuntimeError(f"git {args} failed: {proc.stderr or proc.stdout}")
@@ -50,7 +51,7 @@ class CliDelegateUnitTests(unittest.TestCase):
 
     def tearDown(self):
         # 先清理可能登记的 worktree，再删临时目录
-        subprocess.run(["git", "-C", str(self.repo), "worktree", "prune"], capture_output=True, check=False)
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "prune"], capture_output=True, check=False, timeout=30)
         self._tmp.cleanup()
 
     def test_validate_allow_paths_and_matching(self):

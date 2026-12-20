@@ -223,6 +223,7 @@ class CodexCliMinimalModeTests(unittest.TestCase):
                 env=env,
                 capture_output=True,
                 check=True,
+                timeout=60,
             )
 
         items = json.loads(completed.stdout.decode("utf-8"))

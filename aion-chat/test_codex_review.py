@@ -26,6 +26,7 @@ def _git(repo: Path, *args: str) -> str:
         encoding="utf-8",
         errors="replace",
         check=True,
+        timeout=30,
     )
     return proc.stdout.strip()
 
@@ -67,6 +68,7 @@ def _init_temp_repo(root: Path) -> tuple[Path, str, str]:
         cwd=str(repo),
         check=True,
         capture_output=True,
+        timeout=30,
     )
     _git(repo, "add", "--", "scripts/review_ledger.py", "scripts/guard-check.py", "reviews/sample.issues.json", "aion-chat/app.py")
     _git(repo, "commit", "-m", "chore: 初始封存基线")

@@ -56,6 +56,7 @@ class HugInfraredPageTest(unittest.TestCase):
             capture_output=True,
             text=True,
             encoding="utf-8",
+            timeout=30,
         )
         return json.loads(completed.stdout)
 
@@ -205,6 +206,7 @@ process.stdout.write(JSON.stringify(hug || null));
             capture_output=True,
             text=True,
             encoding="utf-8",
+            timeout=30,
         )
 
         self.assertIsNone(json.loads(completed.stdout))

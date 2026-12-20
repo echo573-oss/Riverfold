@@ -148,8 +148,12 @@ class MessagesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_catalog_and_settings(self):
         from routes import settings
-        with patch.object(settings.antigravity_cli, "catalog_needs_refresh", return_value=False):
+        with patch.object(settings.antigravity_cli, "catalog_needs_refresh", return_value=False), \
+                patch.object(settings.antigravity_cli, "discover_models", new=AsyncMock(return_value=[])), \
+                patch.object(settings, "replace_antigravity_models"):
             row = next(r for r in await settings.list_models() if r["key"] == MODEL)
+            if settings._antigravity_refresh_task is not None:
+                await settings._antigravity_refresh_task
         self.assertEqual(row["provider"], "302.ai")
         self.assertNotIn("api_key", row)
         self.assertEqual(row["fable_cache"], "5m")

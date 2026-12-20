@@ -24,6 +24,7 @@ process.stdout.write(JSON.stringify(value));
         check=True,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     return json.loads(result.stdout)
 

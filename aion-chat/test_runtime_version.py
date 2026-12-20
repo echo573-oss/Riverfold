@@ -25,7 +25,7 @@ def test_running_commit_is_pinned_but_db_and_assets_reflect_current_state(tmp_pa
     def git(*args):
         return subprocess.check_output(
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-             "-c", "commit.gpgSign=false", *args], cwd=repo, text=True,
+             "-c", "commit.gpgSign=false", *args], cwd=repo, text=True, timeout=30,
         ).strip()
 
     git("init", "-q")

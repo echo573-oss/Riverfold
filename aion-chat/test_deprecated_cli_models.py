@@ -49,6 +49,9 @@ class DeprecatedCliModelTests(unittest.IsolatedAsyncioTestCase):
                 "routes.settings.replace_antigravity_models"
             ):
                 rows = await settings.list_models()
+                # 全套件可能已有缓存。确保异步刷新也在本用例的替身生效期间结束。
+                if settings._antigravity_refresh_task is not None:
+                    await settings._antigravity_refresh_task
 
         providers = {row["provider"] for row in rows}
         keys = {row["key"] for row in rows}
