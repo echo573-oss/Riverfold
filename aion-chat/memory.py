@@ -433,7 +433,7 @@ async def _fetch_source_rows_by_ids(source_ids: list[str], user_name: str, ai_na
             prefix, raw_id = source_id.split(":", 1)
             if prefix == "private":
                 cur = await db.execute(
-                    "SELECT id, role, content, created_at FROM messages WHERE id=?",
+                    "SELECT id, role, content, created_at FROM messages WHERE id=? AND role IN ('user','assistant')",
                     (raw_id,),
                 )
                 row = await cur.fetchone()
@@ -835,8 +835,9 @@ async def fetch_source_details(memories: list[dict], keywords: list[str]) -> str
             group_room = await cur.fetchone()
             if group_room:
                 cur = await db.execute(
-                    "SELECT sender, content, created_at FROM chatroom_messages "
-                    "WHERE room_id = ? AND created_at >= ? AND created_at <= ? AND sender != 'system' "
+                    "SELECT sender, content, created_at FROM chatroom_messages m "
+                    f"WHERE {scenes.source_filter(residents.PRIMARY)} AND room_id = ? "
+                    "AND created_at >= ? AND created_at <= ? AND sender != 'system' "
                     "ORDER BY created_at ASC",
                     (group_room["id"], start_ts, end_ts),
                 )

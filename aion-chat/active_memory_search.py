@@ -634,7 +634,7 @@ def _history_sources(actor: str):
         raise ValueError('unsupported memory actor')
     sources = []
     if actor == 'aion':
-        sources.append(('private', 'FROM messages m', 'm.role', 'm.conv_id', '1=1'))
+        sources.append(('private', 'FROM messages m', 'm.role', 'm.conv_id', scenes.PRIVATE_HISTORY))
     room_filter = scenes.history_filter(actor)
     sources.append(('chatroom', 'FROM chatroom_messages m JOIN chatroom_rooms r ON r.id=m.room_id',
                     'm.sender', 'm.room_id', room_filter))

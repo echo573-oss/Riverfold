@@ -96,12 +96,11 @@ async def change_card(scope: Literal['private', 'chatroom'], msg_id: str, card_i
             f'SELECT {parent_col}, {role_col}, attachments FROM {table} WHERE id=?',
             (msg_id,),
         )).fetchone()
-    if not row:
-        raise HTTPException(404, '未找到对应消息')
-    parent_id, sender, raw_atts = row[0], row[1], row[2]
-    actor = residents.require_actor(residents.private_author(sender) if scope == "private" else sender)
-    if scope == "chatroom":
-        async with get_db() as db:
+        if not row:
+            raise HTTPException(404, '未找到对应消息')
+        parent_id, sender, raw_atts = row[0], row[1], row[2]
+        actor = residents.require_actor(residents.private_author(sender) if scope == "private" else sender)
+        if scope == "chatroom":
             await scenes.check_room(db, parent_id, actor)
     atts = _parse_attachments(raw_atts)
     card_idx = next(
@@ -137,14 +136,6 @@ async def change_card(scope: Literal['private', 'chatroom'], msg_id: str, card_i
             },
         ]
         reply = await simple_ai_call(prompt_messages, model=model_key)
-        try:
-            updated_card = save_interactive_svg_card(
-                reply,
-                card_id=card_id,
-                revision=cur_rev + 1,
-            )
-        except ValueError as exc:
-            raise HTTPException(422, f'修改后的动画未通过校验：{exc}') from exc
 
     async with get_db() as db:
         await db.execute('BEGIN IMMEDIATE')
@@ -163,6 +154,15 @@ async def change_card(scope: Literal['private', 'chatroom'], msg_id: str, card_i
             raise HTTPException(404, '未找到对应小动画卡片')
         if int(fresh_atts[fresh_idx].get('revision') or 1) != cur_rev:
             raise HTTPException(409, '卡片已被并发更新，请重试')
+        if scope == "chatroom":
+            await scenes.check_room(db, parent_id, actor)
+        else:
+            residents.private_author(sender)
+        if not rename:
+            try:
+                updated_card = save_interactive_svg_card(reply, card_id=card_id, revision=cur_rev + 1)
+            except ValueError as exc:
+                raise HTTPException(422, f'修改后的动画未通过校验：{exc}') from exc
         fresh_atts[fresh_idx] = updated_card
         if scope == 'private':
             event = await update_private_message(db, msg_id, attachments=fresh_atts)

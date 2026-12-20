@@ -83,9 +83,10 @@ def _message_actor(event: dict) -> str | None:
         if role == "user":
             return "user"
         if role == "assistant":
-            if data.get("sender_name") and data.get("sender") not in (None, data["sender_name"], "aion"):
+            # 旧私聊事件可能没有 sender，或者将展示名同时写入两个展示字段。
+            if data.get("sender") not in (None, data.get("sender_name"), residents.PRIMARY):
                 return None
-            return "aion"
+            return residents.require_actor(residents.PRIMARY)
     if event.get("type") == "chatroom_msg_created":
         sender = str(data.get("sender") or "").lower()
         if sender in ("user", "aion", "connor"):

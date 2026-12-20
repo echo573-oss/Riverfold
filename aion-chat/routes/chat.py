@@ -2639,7 +2639,7 @@ async def send_message(conv_id: str, body: MsgCreate):
     cam.reset_patrol_timer()
 
     # 检测用户消息中的 [转账：N元] → 入账
-    user_transfer_matches = TRANSFER_CMD_PATTERN.findall(body.content)
+    user_transfer_matches = [] if body.rps_event_id else TRANSFER_CMD_PATTERN.findall(body.content)
     for t_amount_str in user_transfer_matches:
         try:
             t_val = float(t_amount_str)

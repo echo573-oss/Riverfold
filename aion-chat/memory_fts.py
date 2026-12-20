@@ -806,7 +806,7 @@ async def search_messages_fts(
 
     sources: list[tuple[str, str, str, str, str, str]] = []
     if actor == "aion":
-        sources.append(("private", "messages", "", "m.role", "m.conv_id", "1=1"))
+        sources.append(("private", "messages", "", "m.role", "m.conv_id", scenes.PRIVATE_HISTORY))
     room_filter = scenes.history_filter(actor)
     sources.append((
         "chatroom",

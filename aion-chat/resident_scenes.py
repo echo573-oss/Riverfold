@@ -1,8 +1,10 @@
 """旧房型的唯一成员规则及查询投影；不把载体、系统消息或显示名当作居民。"""
 from residents import (COMPANION, LEGACY_IDS, PRIMARY, IdentityError,
-                       legacy_directory, require_actor)
+                       require_actor)
 
 PRIVATE_MEMBERS = ("user", PRIMARY)
+CONTEXT_LIMIT = 50
+PRIVATE_HISTORY = "m.role IN ('user','assistant','system')"
 GROUP, DIRECT = "group", "connor_1v1"
 
 
@@ -37,6 +39,15 @@ async def check_room(db, room_id: str, sender: str, *, expected: str | None = No
     return row[0]
 
 
+async def check_history(db, room_id: str, room_type: str, *, recent_only: bool = False) -> None:
+    """普通发言核对即将加载的上下文；改发、重生可能删除长历史，须在写事务内检查全房。"""
+    sql = "SELECT sender FROM chatroom_messages WHERE room_id=?"
+    if recent_only:
+        sql += f" ORDER BY created_at DESC LIMIT {CONTEXT_LIMIT}"
+    for row in await (await db.execute(f"SELECT DISTINCT sender FROM ({sql})", (room_id,))).fetchall():
+        require_writer(room_type, row[0])
+
+
 def history_filter(actor: str, room_type: str | None = None) -> str:
     """仅用本模块的可信常量生成 m/r 查询条件；消息作者和读者必须同时在场。"""
     require_actor(actor)
@@ -57,12 +68,18 @@ def source_filter(actor: str) -> str:
             + history_filter(actor) + ")")
 
 
-def transfer_recipient(name: str, names, room_type: str) -> str:
-    """仅在本房唯一匹配时翻译旧文本转账；无收款人的旧格式只适用于单聊。"""
-    directory = legacy_directory(names)
-    candidates = [key for key in members(room_type) if key != "user"]
+def transfer_recipient(name: str, names, room_type: str, *, sender: str = "user") -> str:
+    """用户只能转给本房居民，居民只能转给用户；指定名字必须在房内唯一。"""
+    require_member(room_type, sender)
+    audience = members(room_type)
+    allowed = audience[1:] if sender == "user" else ("user",)
+    candidates = allowed
     if name:
-        candidates = [key for key in candidates if directory.history(key).name == name]
-    if len(candidates) != 1 or name == names[0]:
+        label = name.strip().casefold()
+        if not label:
+            raise IdentityError()
+        candidates = [key for key, display in zip(("user", *LEGACY_IDS), names, strict=True)
+                      if key in audience and display.strip().casefold() == label]
+    if len(candidates) != 1 or candidates[0] not in allowed:
         raise IdentityError()
-    return require_member(room_type, directory.require(candidates[0]))
+    return require_member(room_type, candidates[0])

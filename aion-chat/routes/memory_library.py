@@ -16,6 +16,7 @@ from memory import (
     memory_kind_for_type, _source_ids_for_memory, batch_cosine_similarities,
 )
 from memory_compression import normalize_downgraded_fact, resolve_source_memories
+from memory_store import source_rows
 from memory_observability import STAT_FIELDS, recent_verdicts
 from memory_topics import linked_topics_for_memories
 from memory_fts import search_records_fts
@@ -850,42 +851,6 @@ async def delete_memory(store: Store, mem_id: str, confirm_related: bool = False
     return {'ok': True}
 
 
-async def _source_rows(db, store, ids=None, start=None, end=None, page=None, limit=50):
-    """Only messages belonging to the selected AI, including system events."""
-    queries, all_args = [], []
-    if ids is not None and not ids:
-        return ([], 0) if page else []
-    for namespace in (('private', 'chatroom') if store == 'main' else ('chatroom',)):
-        args = []
-        where = []
-        if namespace == 'private':
-            sql = "SELECT 'private:'||m.id AS id,m.role,m.content,m.created_at,m.conv_id AS window_id FROM messages m"
-        else:
-            sql = "SELECT 'chatroom:'||m.id AS id,m.sender AS role,m.content,m.created_at,m.room_id AS window_id FROM chatroom_messages m JOIN chatroom_rooms r ON r.id=m.room_id"
-            where.append("r.type IN ('group','connor_1v1')" if store == 'chatroom' else "r.type='group'")
-        if ids is not None:
-            raw_ids = [v.split(':', 1)[1] for v in ids if v.startswith(namespace + ':')]
-            if not raw_ids:
-                continue
-            where.append("m.id IN (SELECT value FROM json_each(?))")
-            args.append(json.dumps(raw_ids))
-        else:
-            where.append('m.created_at>=? AND m.created_at<=?')
-            args.extend([start, end])
-        queries.append(sql + ' WHERE ' + ' AND '.join(where))
-        all_args.extend(args)
-    if not queries:
-        return ([], 0) if page else []
-    union = ' UNION ALL '.join(queries)
-    total = (await (await db.execute(f'SELECT COUNT(*) FROM ({union})', all_args)).fetchone())[0] if page else 0
-    sql = f'SELECT * FROM ({union}) ORDER BY created_at,id'
-    if page:
-        sql += ' LIMIT ? OFFSET ?'
-        all_args.extend([limit, (page-1)*limit])
-    rows = [dict(row) for row in await (await db.execute(sql, all_args)).fetchall()]
-    return (rows, total) if page else rows
-
-
 @router.get('/{store}/{mem_id}/sources')
 async def memory_sources(store: Store, mem_id: str, page: int = Query(1, ge=1), limit: int = Query(50, ge=1, le=100)):
     async with get_db() as db:
@@ -902,9 +867,9 @@ async def memory_sources(store: Store, mem_id: str, page: int = Query(1, ge=1), 
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         if ids or explicit or not item['is_atom']:
-            rows, total = await _source_rows(db, store, ids=list(dict.fromkeys(ids)), page=page, limit=limit)
+            rows, total = await source_rows(db, store, ids=list(dict.fromkeys(ids)), page=page, limit=limit)
         elif item.get('source_start_ts') is not None and item.get('source_end_ts') is not None:
-            rows, total = await _source_rows(db, store, start=item['source_start_ts'], end=item['source_end_ts'], page=page, limit=limit)
+            rows, total = await source_rows(db, store, start=item['source_start_ts'], end=item['source_end_ts'], page=page, limit=limit)
             exact = False
         else:
             rows, total = [], 0
@@ -924,11 +889,12 @@ class SourceSelection(BaseModel):
 async def save_sources(store: Store, mem_id: str, body: SourceSelection):
     ids = list(dict.fromkeys(body.source_message_ids))
     async with get_db() as db:
+        await db.execute("BEGIN IMMEDIATE")
         db.row_factory = aiosqlite.Row
         item = await _get(db, store, mem_id)
         if not item['is_atom']:
             raise HTTPException(400, '摘要的来源请在对应原子记忆中编辑')
-        rows = await _source_rows(db, store, ids=ids)
+        rows = await source_rows(db, store, ids=ids)
         if {row['id'] for row in rows} != set(ids):
             raise HTTPException(400, '原文不存在或不属于当前记忆库')
         await db.execute(f'UPDATE {_table(store)} SET source_msg_id=? WHERE id=? AND {_scope(store)}', (json.dumps(ids), mem_id))

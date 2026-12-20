@@ -94,6 +94,13 @@ class ProactiveCompanionshipTests(unittest.IsolatedAsyncioTestCase):
             )
             return [dict(row) for row in await cur.fetchall()]
 
+    async def test_unrecognized_private_sender_cannot_replace_the_primary_timer(self):
+        await self._seed_timer("aion", "old-a")
+        event = {"type": "msg_created", "data": {"id": "x", "role": "assistant", "sender": "foreign",
+                                                 "content": "稍后再来[NEXT_CHAT:5]", "created_at": 1000.0}}
+        self.assertEqual(await pc.process_visible_message_event(event), (event, False))
+        self.assertEqual([timer["id"] for timer in await self._active_timers()], ["old-a"])
+
     async def test_user_message_clears_both_role_timers(self):
         await self._seed_timer("aion", "old-a")
         await self._seed_timer("connor", "old-c")

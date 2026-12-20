@@ -14,6 +14,8 @@ import aiosqlite
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
+import residents
+import resident_scenes as scenes
 from database import get_db
 from ws import manager
 
@@ -92,14 +94,16 @@ def _public(row):
 
 
 async def _validate_source(db, scope, source_id, actor=None):
+    if scope not in ("private", "chatroom"):
+        raise residents.IdentityError()
     private = scope == 'private'
     table = 'conversations' if private else 'chatroom_rooms'
     cursor = await db.execute(f"SELECT {'id' if private else 'type'} FROM {table} WHERE id=?", (source_id,))
     row = await cursor.fetchone()
     if not row:
         raise HTTPException(404, '聊天不存在')
-    allowed = {'aion'} if private else {'connor'} if row[0] == 'connor_1v1' else {'aion', 'connor'}
-    if actor and actor not in allowed:
+    allowed = scenes.PRIVATE_MEMBERS if private else scenes.members(row[0])
+    if actor is not None and residents.require_actor(actor) not in allowed:
         raise HTTPException(400, '这个人不在当前聊天里')
 
 
@@ -109,6 +113,7 @@ async def _row(db, round_id):
     row = await cursor.fetchone()
     if not row:
         raise HTTPException(404, '这局猜拳不存在')
+    await _validate_source(db, row['scope'], row['source_id'], row['actor'])
     return dict(row)
 
 
@@ -145,13 +150,14 @@ async def notification_message(scope, source_id, event_id):
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(f'SELECT * FROM {table} WHERE id=? AND {key}=?', (event_id, source_id))
         row = await cursor.fetchone()
-    if not row:
-        raise HTTPException(404, '猜拳通知不存在')
-    message = dict(row)
-    message['attachments'] = json.loads(message.get('attachments') or '[]')
-    marker = next((a for a in message['attachments'] if a.get('type') == 'rps_notification'), None)
-    if not marker or message[role] != 'system':
-        raise HTTPException(400, '不是猜拳通知')
+        if not row:
+            raise HTTPException(404, '猜拳通知不存在')
+        message = dict(row)
+        message['attachments'] = json.loads(message.get('attachments') or '[]')
+        marker = next((a for a in message['attachments'] if a.get('type') == 'rps_notification'), None)
+        if not marker or message[role] != 'system':
+            raise HTTPException(400, '不是猜拳通知')
+        await _validate_source(db, scope, source_id, residents.require_actor(marker.get('actor')))
     return message, marker['actor']
 
 

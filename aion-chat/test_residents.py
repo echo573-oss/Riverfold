@@ -46,6 +46,11 @@ class DirectoryTests(unittest.TestCase):
         changed = ("读者", "同名", "新名")
         self.assertEqual(scenes.transfer_recipient("新名", changed, scenes.GROUP), r.COMPANION)
         self.assertEqual(chatroom.resolve_group_mentioned_speakers("@新名", changed), [r.COMPANION])
+        self.assertEqual(scenes.transfer_recipient("读者", names, scenes.GROUP, sender=r.COMPANION), "user")
+        self.assertEqual(scenes.transfer_recipient("", names, scenes.GROUP, sender=r.PRIMARY), "user")
+        for label in ("同名", "陌生人", " "):
+            with self.assertRaises(r.IdentityError):
+                scenes.transfer_recipient(label, names, scenes.GROUP, sender=r.PRIMARY)
         self.assertEqual(r.private_author("assistant"), r.PRIMARY)
         self.assertEqual(scenes.members(scenes.DIRECT), ("user", r.COMPANION))
         for key in ("assistant", "main", "second", "main_ai", "chatroom", "user", "system", None):
@@ -168,11 +173,117 @@ class RoomBoundaryTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(cr, "get_chatroom_names", return_value=("读者", "同名", "同名")):
             with self.assertRaises(r.IdentityError):
                 await cr.send_message("g", cr.MsgSend(content="[转账给同名：3元]"))
+            with self.assertRaises(r.IdentityError):
+                await cr._process_chatroom_commands("[MEMORY:记录][转账：3元][转账给同名：5元]", "g",
+                                                     r.PRIMARY, "reply", queue)
         self.assertEqual(before, await self.snapshot())
         self.assertTrue(queue.empty())
         stream.assert_not_called()
         preview.assert_not_called()
         self.broadcast.assert_not_called()
+
+    async def test_only_the_speakers_wallet_pays_the_user(self):
+        with patch.object(self.cr, "get_chatroom_names", return_value=("读者", "同名", "同名")):
+            await self.cr._process_chatroom_commands("[转账给读者：3元]", "g", r.COMPANION, "pay", asyncio.Queue())
+        async with self.db.get_db() as db:
+            self.assertEqual([("connor_wallet_ai", -3)], await (await db.execute(
+                "SELECT record_type, amount FROM bookkeeping")).fetchall())
+
+    async def test_voice_and_svg_recheck_the_persisted_speaker(self):
+        from fastapi import HTTPException
+        from routes import settings, web_cards
+        async with self.db.get_db() as db:
+            await db.execute("INSERT INTO chatroom_messages(id,room_id,sender,content,created_at,attachments) "
+                             "VALUES('card','g','aion','正文<meta>隐藏</meta>',5,?)",
+                             ('[{"type":"web_card","id":"svg","revision":1}]',))
+            await db.commit()
+        request = settings.TTSEnsureRequest(msg_id="card", text="替换", sender=r.COMPANION, voice="edge:test")
+        synth = self.enterContext(patch("tts.synthesize_message_tts", AsyncMock()))
+        with patch.object(settings, "_ondemand_tts_cache_exists", return_value=True):
+            with self.assertRaises(HTTPException):
+                await settings.tts_ensure(request)
+        synth.assert_not_called()
+        request.sender = r.PRIMARY
+        with patch.object(settings, "_ondemand_tts_cache_exists", side_effect=[False, True]):
+            self.assertTrue((await settings.tts_ensure(request))["ok"])
+        self.assertEqual(synth.await_args.args[:2], ("card", "正文"))
+        synth.reset_mock()
+
+        async def change_audience(*args, **kwargs):
+            async with self.db.get_db() as db:
+                await db.execute("UPDATE chatroom_rooms SET type='connor_1v1' WHERE id='g'")
+                await db.commit()
+            return "<svg/>"
+
+        with (patch("capabilities.is_capability_enabled", return_value=True),
+              patch.object(web_cards, "load_card_svg_source", return_value="<svg/>"),
+              patch("ai_providers.simple_ai_call", side_effect=change_audience) as model,
+              patch.object(web_cards, "save_interactive_svg_card") as save):
+            before = await self.snapshot()
+            for _ in range(2):
+                with self.assertRaises(r.IdentityError):
+                    await web_cards.change_card("chatroom", "card", "svg", web_cards.CardChange(revision=1, instruction="变色"))
+            model.assert_awaited_once()
+            save.assert_not_called()
+        with self.assertRaises(r.IdentityError):
+            await settings.tts_ensure(request)
+        synth.assert_not_called()
+        self.broadcast.assert_not_called()
+        self.assertEqual(before[0], (await self.snapshot())[0])
+
+    async def test_mixed_room_cannot_be_overwritten_or_trigger_a_transfer(self):
+        cr = self.cr
+        async with self.db.get_db() as db:
+            await db.executemany("INSERT INTO chatroom_messages(id,room_id,sender,content,created_at) VALUES(?,'d',?,'旧信',?)",
+                                 [("ok", r.COMPANION, 4), ("foreign", r.PRIMARY, 5)])
+            await db.commit()
+        before = await self.snapshot()
+        with patch.object(cr, "_with_link_previews", AsyncMock()) as preview:
+            with self.assertRaises(r.IdentityError):
+                await cr.send_message("d", cr.MsgSend(content="[转账：3元]"))
+            with self.assertRaises(r.IdentityError):
+                await cr.edit_resend_chatroom_message("m", cr.MsgEditResend(content="替换"))
+            with self.assertRaises(r.IdentityError):
+                await cr.regenerate_chatroom_message("ok", cr.MsgRegenerate())
+            preview.assert_not_called()
+        self.broadcast.assert_not_called()
+        self.assertEqual(before, await self.snapshot())
+
+    async def test_source_readers_agree_and_invalid_selection_is_atomic(self):
+        from routes import memories, memory_library
+        from fastapi import HTTPException
+        from private_messages import insert_private_message
+        from active_memory_search import open_memory_source
+        async with self.db.get_db() as db:
+            await db.execute("INSERT INTO conversations(id,title,created_at,updated_at) VALUES('p','P',1,1)")
+            await db.executemany("INSERT INTO messages(id,conv_id,role,content,created_at) VALUES(?,'p',?,'正文',2)",
+                                 [("ok","assistant"), ("wrong","foreign"), (None,"user")])
+            await db.executemany("INSERT INTO chatroom_messages(id,room_id,sender,content,created_at) VALUES(?,'g',?,'原文',3)",
+                                 [("shared",r.COMPANION), ("visitor","foreign")])
+            await db.execute("INSERT INTO memories(id,content,created_at,source_start_ts,source_end_ts) VALUES('a','原文',5,1,4)")
+            await db.execute("INSERT INTO chatroom_memories(id,room_id,scope,content,created_at) VALUES('b','d','connor','内容',5)")
+            await db.commit()
+        before = await self.snapshot()
+        async with self.db.get_db() as db:
+            with self.assertRaisesRegex(ValueError, "无效的私聊消息角色"):
+                await insert_private_message(db, dict(id="bad", conv_id="p", role="foreign", content="x", created_at=9))
+            await db.commit()
+        valid = ["private:ok", "chatroom:shared"]
+        self.assertEqual([row["id"] for row in (await memories.get_memory_source("a"))["messages"]], valid)
+        for bad in ("chatroom:m", "chatroom:visitor", "chatroom:u", "private:wrong", "private:gone", "bad"):
+            with self.subTest(bad=bad):
+                self.assertEqual(await open_memory_source(r.PRIMARY, bad), [])
+                with self.assertRaises(r.IdentityError):
+                    await memories.save_memory_source_selection("a", memories.MemorySourceSelection(source_message_ids=valid+[bad]))
+                with self.assertRaises(HTTPException):
+                    await memory_library.save_sources("main", "a", memory_library.SourceSelection(source_message_ids=valid+[bad]))
+        self.assertEqual(before, await self.snapshot())
+        self.broadcast.assert_not_called()
+        result = await memories.save_memory_source_selection("a", memories.MemorySourceSelection(source_message_ids=valid))
+        self.assertEqual((result["selected_count"], result["source_start_ts"], result["source_end_ts"]), (2, 2, 3))
+        self.assertEqual([row["id"] for row in (await memories.get_memory_source("a"))["messages"]], valid)
+        await self.cr.save_memory_source_selection("b", self.cr.MemorySourceSelection(source_message_ids=["chatroom:m"]))
+        self.assertEqual([row["id"] for row in (await self.cr.get_memory_source("b"))["messages"]], ["chatroom:m"])
 
     async def test_legacy_memory_management_and_source_permissions(self):
         cr = self.cr

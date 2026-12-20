@@ -1337,12 +1337,20 @@ def render_merged_timeline(
                 if float(amount) <= 0:
                     return match.group(0)
                 recipient = user_name
-                if sender == "user":
-                    # 与入账路由一致：群聊未指定收款人时默认进入伴侣钱包。
-                    if target:
-                        recipient = ai_name if target.strip() == ai_name else connor_name
-                    else:
-                        recipient = ai_name if source == "private" and who == "aion" else connor_name
+                if target:
+                    if source == "private" and who == residents.PRIMARY:
+                        return match.group(0)  # 旧主私聊不解析具名转账。
+                    names = (user_name, ai_name, connor_name)
+                    try:
+                        key = scenes.transfer_recipient(
+                            target, names, scenes.GROUP if source == "group" else scenes.DIRECT, sender=sender,
+                        )
+                    except residents.IdentityError:
+                        return match.group(0)
+                    recipient = dict(zip(("user", *residents.LEGACY_IDS), names))[key]
+                elif sender == "user":
+                    # 旧群聊无名转账曾入伴侣钱包；仅还原存量记录，不用于新转账。
+                    recipient = ai_name if source == "private" and who == "aion" else connor_name
                 return f"[「{speaker}」给「{recipient}」转账 {amount}元]"
 
             content = _TIMELINE_TRANSFER_PATTERN.sub(_describe_transfer, content)

@@ -240,6 +240,10 @@ class HomecomingSnapshotTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(IdentityError):
                 await self.build(db)
             await db.rollback()
+            await db.execute("UPDATE messages SET role='foreign' WHERE id='msg-too-old'")
+            with self.assertRaises(IdentityError):
+                await self.build(db)
+            await db.rollback()
             for sender in ("foreign", "aion"):
                 await db.execute("UPDATE chatroom_messages SET sender=? WHERE room_id='room-second'", (sender,))
                 with self.assertRaises(IdentityError):

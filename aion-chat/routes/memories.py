@@ -11,6 +11,9 @@ import aiosqlite
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+import residents
+import resident_scenes as scenes
+from memory_store import legacy_source_selection, source_rows
 from active_memory_search import DELETED_SUPERSEDE_SENTINEL
 from config import load_digest_anchor, load_worldbook, save_digest_anchor
 from database import get_db
@@ -151,47 +154,6 @@ def _chatroom_sender_name(sender: str, user_name: str, ai_name: str) -> str:
     return {"user": user_name, "aion": ai_name, "connor": companion_name}.get(sender, sender)
 
 
-async def _fetch_source_rows_by_ids(source_ids: list[str], user_name: str, ai_name: str) -> list[dict]:
-    rows = []
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        for source_id in source_ids:
-            if ":" not in source_id:
-                continue
-            prefix, raw_id = source_id.split(":", 1)
-            if prefix == "private":
-                cur = await db.execute(
-                    "SELECT id, role, content, created_at FROM messages WHERE id=?",
-                    (raw_id,),
-                )
-                row = await cur.fetchone()
-                if row:
-                    rows.append({
-                        "id": f"private:{row['id']}",
-                        "role": row["role"],
-                        "name": user_name if row["role"] == "user" else ai_name,
-                        "content": row["content"],
-                        "created_at": row["created_at"],
-                        "source": "private",
-                    })
-            elif prefix == "chatroom":
-                cur = await db.execute(
-                    "SELECT sender, content, created_at FROM chatroom_messages WHERE id=? AND sender != 'system'",
-                    (raw_id,),
-                )
-                row = await cur.fetchone()
-                if row:
-                    rows.append({
-                        "id": f"chatroom:{raw_id}",
-                        "role": "assistant" if row["sender"] == "aion" else "user",
-                        "name": _chatroom_sender_name(row["sender"], user_name, ai_name),
-                        "content": row["content"],
-                        "created_at": row["created_at"],
-                        "source": "chatroom",
-                    })
-    return rows
-
-
 @router.get("/api/memories")
 async def list_memories(
     limit: int = Query(50, ge=1, le=100),
@@ -286,13 +248,14 @@ async def list_memories(
             elif item.get("source_start_ts") and item.get("source_end_ts"):
                 cur = await db.execute(
                     "SELECT COUNT(*) FROM messages "
-                    "WHERE role IN ('user','assistant') AND created_at >= ? AND created_at <= ?",
+                    "WHERE id IS NOT NULL AND id != '' AND role IN ('user','assistant') AND created_at >= ? AND created_at <= ?",
                     (item["source_start_ts"], item["source_end_ts"]),
                 )
                 private_count = (await cur.fetchone())[0]
                 cur = await db.execute(
-                    "SELECT COUNT(*) FROM chatroom_messages "
-                    "WHERE sender != 'system' AND created_at >= ? AND created_at <= ?",
+                    "SELECT COUNT(*) FROM chatroom_messages m "
+                    f"WHERE {scenes.source_filter(residents.PRIMARY)} AND m.id IS NOT NULL AND m.id != '' "
+                    "AND sender != 'system' AND created_at >= ? AND created_at <= ?",
                     (item["source_start_ts"], item["source_end_ts"]),
                 )
                 chatroom_count = (await cur.fetchone())[0]
@@ -658,48 +621,23 @@ async def get_memory_source(mem_id: str):
     user_name = wb.get("user_name", "User")
     ai_name = wb.get("ai_name", "AI")
 
+    async with get_db() as db:
+        db.row_factory = aiosqlite.Row
+        rows = await source_rows(db, "main", ids=list(selected_ids) if selected_ids else None,
+                                 start=mem["source_start_ts"], end=mem["source_end_ts"])
     all_msgs = []
-    if mem["source_start_ts"] and mem["source_end_ts"]:
-        start_ts, end_ts = mem["source_start_ts"], mem["source_end_ts"]
-        async with get_db() as db:
-            db.row_factory = aiosqlite.Row
-            cur = await db.execute(
-                "SELECT id, role, content, created_at FROM messages "
-                "WHERE role IN ('user','assistant') AND created_at >= ? AND created_at <= ? "
-                "ORDER BY created_at ASC",
-                (start_ts, end_ts),
-            )
-            for row in await cur.fetchall():
-                all_msgs.append({
-                    "id": f"private:{row['id']}",
-                    "role": row["role"],
-                    "name": user_name if row["role"] == "user" else ai_name,
-                    "content": row["content"],
-                    "created_at": row["created_at"],
-                    "source": "private",
-                })
-
-            cur = await db.execute(
-                "SELECT id, sender, content, created_at FROM chatroom_messages "
-                "WHERE created_at >= ? AND created_at <= ? AND sender != 'system' "
-                "ORDER BY created_at ASC",
-                (start_ts, end_ts),
-            )
-            for row in await cur.fetchall():
-                all_msgs.append({
-                    "id": f"chatroom:{row['id']}",
-                    "role": "assistant" if row["sender"] == "aion" else "user",
-                    "name": _chatroom_sender_name(row["sender"], user_name, ai_name),
-                    "content": row["content"],
-                    "created_at": row["created_at"],
-                    "source": "chatroom",
-                })
-
-    if selected_ids:
-        existing = {m["id"] for m in all_msgs}
-        extra = await _fetch_source_rows_by_ids(list(selected_ids - existing), user_name, ai_name)
-        all_msgs.extend([m for m in extra if m["id"] not in existing])
-        all_msgs = [m for m in all_msgs if m["id"] in selected_ids]
+    for row in rows:
+        sender = row["role"]
+        if sender == "system":
+            continue
+        source = row["id"].split(":", 1)[0]
+        private = source == "private"
+        all_msgs.append({
+            "id": row["id"],
+            "role": sender if private else ("assistant" if sender == residents.PRIMARY else "user"),
+            "name": (user_name if sender == "user" else ai_name) if private else _chatroom_sender_name(sender, user_name, ai_name),
+            "content": row["content"], "created_at": row["created_at"], "source": source,
+        })
 
     exact_mode = bool(selected_ids)
     keywords = _keyword_list(mem["keywords"])
@@ -730,32 +668,9 @@ async def get_memory_source(mem_id: str):
 
 @router.post("/api/memories/{mem_id}/source-selection")
 async def save_memory_source_selection(mem_id: str, body: MemorySourceSelection):
-    wb = load_worldbook()
-    user_name = wb.get("user_name", "User")
-    ai_name = wb.get("ai_name", "AI")
-
-    source_ids = []
-    seen = set()
-    for source_id in body.source_message_ids:
-        text = str(source_id).strip()
-        if not text or ":" not in text or text in seen:
-            continue
-        prefix, raw_id = text.split(":", 1)
-        if prefix not in {"private", "chatroom"} or not raw_id:
-            continue
-        source_ids.append(text)
-        seen.add(text)
-
-    source_rows = await _fetch_source_rows_by_ids(source_ids, user_name, ai_name)
-    found_ids = {row["id"] for row in source_rows}
-    source_ids = [source_id for source_id in source_ids if source_id in found_ids]
-    source_rows.sort(key=lambda row: row["created_at"])
-    source_start = source_rows[0]["created_at"] if source_rows else None
-    source_end = source_rows[-1]["created_at"] if source_rows else None
-    source_text = json.dumps(source_ids, ensure_ascii=False)
-
     now = time.time()
     async with get_db() as db:
+        await db.execute("BEGIN IMMEDIATE")
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
             "SELECT id, source_msg_id, source_start_ts, source_end_ts FROM memories WHERE id=?",
@@ -765,6 +680,8 @@ async def save_memory_source_selection(mem_id: str, body: MemorySourceSelection)
         if not before:
             raise HTTPException(status_code=404, detail="Memory not found")
 
+        source_ids, source_start, source_end = await legacy_source_selection(db, "main", body.source_message_ids)
+        source_text = json.dumps(source_ids, ensure_ascii=False)
         await db.execute(
             "CREATE TABLE IF NOT EXISTS memory_source_edit_log ("
             "id TEXT PRIMARY KEY, mem_id TEXT NOT NULL, before_json TEXT, after_json TEXT, created_at REAL NOT NULL)"

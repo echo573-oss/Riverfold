@@ -317,6 +317,8 @@ async def build_snapshot_sections(
     )
 
     # v2 不能安全表达混合成员及其引用；拒绝整个快照，不能默默导出半包。
+    for row in await _rows(db, "SELECT DISTINCT role FROM messages"):
+        residents.private_author(row["role"])
     for room in await _rows(db, "SELECT DISTINCT r.type, m.sender FROM chatroom_messages m "
                                 "JOIN chatroom_rooms r ON r.id=m.room_id WHERE r.type IN (?,?)",
                             (scenes.GROUP, scenes.DIRECT)):
