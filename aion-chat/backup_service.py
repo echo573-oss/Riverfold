@@ -73,6 +73,8 @@ EXTRA_FILES = (
     "wallpaper_config.json",
     "doudizhu_state.json",
     "agent_delegation/config.json",
+    # 居民登记与库里的成员、署名成对：缺了它，引用新居民的房间恢复后会被拒绝。
+    "residents.json",
 )
 # 目录按重要度从高到低排列，受 MAX_BUNDLE_BYTES 总预算约束（不纳入可再生缓存目录）。
 EXTRA_DIRS = (

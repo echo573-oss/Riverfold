@@ -2,6 +2,8 @@ from collections import Counter
 
 import residents
 import resident_scenes as scenes
+import resident_runtime
+import group_turns
 import memory_store
 from memory_store import ROOM_TABLE, ROOM_SCOPE, legacy_source_selection, source_rows
 from toy_profiles import allow_legacy as allow_legacy_toy, state as toy_selection_state
@@ -53,9 +55,9 @@ from message_dedup import build_message_dedupe_key, reserve_message_ingress
 from sync_events import append_sync_event, attach_sync_seq, broadcast_synced
 from chatroom import (
     send_to_connor, check_connor_online, load_chatroom_config, save_chatroom_config,
-    get_chatroom_names, resolve_group_mentioned_speakers,
+    get_chatroom_names, resolve_group_mentioned_speakers, resolve_mentions, member_labels,
     append_intimacy_prompt, append_now_playing_state,
-    build_aion_group_context, build_connor_group_context,
+    build_aion_group_context, build_connor_group_context, scene_group_context,
     build_connor_1v1_context, get_main_chat_recent, format_cross_context,
     recall_chatroom_memories, recall_main_chat_memories, save_chatroom_memory,
     digest_chatroom, connor_1v1_on_message, _CONNOR_TIMEOUT_SENTINEL,
@@ -3082,14 +3084,16 @@ def _room_with_model_defaults(room: dict, cfg: dict | None = None) -> dict:
     return room
 
 
-async def _stream_connor_model(messages: list[dict], model_key: str | None = None, meta: dict | None = None):
-    """Connor 默认走 Codex CLI；选择其他模型时复用统一模型线路。"""
+async def _stream_connor_model(messages: list[dict], model_key: str | None = None, meta: dict | None = None,
+                               *, include_device_context: bool = True):
+    """Connor 默认走 Codex CLI；选择其他模型时复用统一模型线路。扩员房里不附带本机设备状态。"""
     key = _resolve_connor_model(model_key)
+    extra = {} if include_device_context else {"include_device_context": False}
     if key == "Codex":
-        async for chunk in stream_connor_cli(messages=messages, meta=meta):
+        async for chunk in stream_connor_cli(messages=messages, meta=meta, **extra):
             yield chunk
     else:
-        async for chunk in stream_ai(messages, key, meta if meta is not None else {}):
+        async for chunk in stream_ai(messages, key, meta if meta is not None else {}, **extra):
             yield chunk
 
 
@@ -4519,7 +4523,9 @@ async def _save_msg(
             await scenes.check_history(db, room_id, recent_only=True)
     now = time.time()
     if not msg_id:
-        msg_id = f"cm_{int(now * 1000)}_{sender[:1]}"
+        # 居民发言按目录规则取号：新居民带随机后缀，首字母相同、同一毫秒也不会撞号。
+        msg_id = (residents.message_id(sender, now) if sender not in ("user", "system")
+                  else f"cm_{int(now * 1000)}_{sender[:1]}")
     att_list = attachments or []
     extracted_svg_atts: list[str] = []
     extracted_web_cards: list[dict] = []
@@ -4536,7 +4542,7 @@ async def _save_msg(
         att_list = await _with_link_previews(content, att_list)
         if sender == "user":
             att_list = await fill_shared_preview(content, att_list)
-        if sender in ("aion", "connor"):
+        if sender != "user":
             content = strip_urls_for_message(content)
     else:
         att_list = _dedupe_chatroom_attachments(list(att_list))
@@ -4726,6 +4732,15 @@ async def _dispatch_group_reply(
             connor_model_key=connor_model_key, tts_enabled=tts_enabled,
             tts_voice=tts_connor_voice, whisper_mode=whisper_mode,
             voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+        )
+        return
+
+    room_roster = await _room_roster(room_id)
+    if room_roster.speakers != residents.LEGACY_IDS:
+        await _generate_scene_replies(
+            room_id, room_roster, msgs, query_text, model_key, connor_model_key, _q, context_limit,
+            tts_enabled=tts_enabled, tts_aion_voice=tts_aion_voice, tts_connor_voice=tts_connor_voice,
+            whisper_mode=whisper_mode, voice_call=voice_call, voice_runtime_text=voice_runtime_text,
         )
         return
 
@@ -4931,8 +4946,7 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
 
     speaker = body.speaker.strip().lower()
     if speaker not in (await _room_roster(room_id)).speakers:
-        return {"error": "speaker must be 'aion' or 'connor'"}
-    residents.require_actor(speaker)
+        return {"error": "speaker must be a current member of this room"}
 
     cam.reset_patrol_timer()
 
@@ -4952,7 +4966,7 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
                     tts_voice=body.tts_aion_voice,
                     whisper_mode=body.whisper_mode,
                 )
-            else:
+            elif speaker == residents.COMPANION:
                 await _reply_connor(
                     room_id, msgs, context_limit, query_text, _q,
                     connor_model_key=connor_model_key,
@@ -4960,6 +4974,9 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
                     tts_voice=body.tts_connor_voice,
                     whisper_mode=body.whisper_mode,
                 )
+            else:
+                await _reply_resident(speaker, room_id, msgs, context_limit, query_text, _q,
+                                      whisper_mode=body.whisper_mode)
         except Exception as e:
             import traceback
             traceback.print_exc()
@@ -5015,6 +5032,9 @@ async def ambient_voice_evaluate(room_id: str, body: AmbientVoiceEvaluate):
     if room.get("type") != "group":
         debug_payload = await _emit_ambient_voice_debug(room_id=room_id, transcript=transcript, skipped="not_group_room")
         return {"ok": True, "triggered": False, "skipped": "not_group_room", "debug": debug_payload}
+    if not resident_runtime.legacy_scene(await _room_roster(room_id)):
+        # 房里有新居民：环境语音属于全家感知，不进扩员房，也不先花一次判断调用。
+        return {"ok": True, "triggered": False, "skipped": "scene_restricted"}
     if room_id in _AMBIENT_GENERATING_ROOMS:
         debug_payload = await _emit_ambient_voice_debug(room_id=room_id, transcript=transcript, skipped="already_generating")
         return {"ok": True, "triggered": False, "skipped": "already_generating", "debug": debug_payload}
@@ -5232,7 +5252,7 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
         if not target:
             await db.rollback()
             return {"error": "message not found"}
-        if target["sender"] not in ("aion", "connor"):
+        if target["sender"] in ("user", "system"):
             await db.rollback()
             return {"error": "only AI messages can be regenerated"}
         room_id = target["room_id"]
@@ -5285,6 +5305,9 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
                     tts_connor_voice=body.tts_connor_voice,
                     whisper_mode=body.whisper_mode,
                 )
+            elif target["sender"] not in residents.LEGACY_IDS:
+                await _reply_resident(target["sender"], room_id, msgs, context_limit, query_text, _q,
+                                      whisper_mode=body.whisper_mode)
             else:
                 await _reply_connor(
                     room_id, msgs, context_limit, query_text, _q,
@@ -5504,6 +5527,82 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
     _fire_chatroom_followups(triggered, room_id, "connor", connor_model_key, connor_msg_id)
 
 
+async def _reply_member(actor, room_id, msgs, context_limit, query_text, _q, *, model_key="", connor_model_key="Codex",
+                        tts_enabled=False, tts_aion_voice="", tts_connor_voice="", digest_result=None,
+                        whisper_mode=False, voice_call=False, voice_runtime_text=""):
+    """按发言者进同一条回复核：原两人沿用各自入口（线路与语音参数照旧），新居民不带语音与通话状态。"""
+    if actor == residents.PRIMARY:
+        return await _reply_aion(
+            room_id, msgs, context_limit, query_text, model_key, _q,
+            tts_enabled=tts_enabled, tts_voice=tts_aion_voice, digest_result=digest_result,
+            whisper_mode=whisper_mode, voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+        )
+    if actor == residents.COMPANION:
+        return await _reply_connor(
+            room_id, msgs, context_limit, query_text, _q,
+            connor_model_key=connor_model_key, tts_enabled=tts_enabled, tts_voice=tts_connor_voice,
+            digest_result=digest_result, whisper_mode=whisper_mode,
+            voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+        )
+    return await _reply_resident(
+        actor, room_id, msgs, context_limit, query_text, _q,
+        digest_result=digest_result, whisper_mode=whisper_mode,
+    )
+
+
+@intimacy_generation_guard("room", "group")
+async def _generate_scene_replies(room_id, room_roster, msgs, query_text, model_key, connor_model_key, _q,
+                                  context_limit, *, tts_enabled=False, tts_aion_voice="", tts_connor_voice="",
+                                  whisper_mode=False, voice_call=False, voice_runtime_text=""):
+    """不是原两人同房的群聊：点名优先；没点名时最多两位按房内顺序轮换。后一位能看到前一位的回复。"""
+    speakers = room_roster.speakers
+    labels = member_labels(speakers)
+    order = resolve_mentions(query_text, labels, speakers)
+    if not order:
+        if _is_manual_group_reply_mode():
+            return
+        order = group_turns.unmentioned(room_id, speakers)
+    recent = [
+        {"role": "user" if msg.get("sender") == "user" else "assistant", "sender": msg.get("sender"),
+         "content": str(msg.get("content") or "")[:200]}
+        for msg in msgs[-6:] if msg.get("sender") not in (None, "", "system")
+    ]
+    try:
+        with room_log_context(room_id):
+            digest = await instant_digest(recent, group_participants={key: labels[key] for key in ("user", *speakers)})
+    except Exception:
+        digest = None
+    for index, actor in enumerate(order):
+        if index:
+            _, msgs = await _load_room_and_messages(room_id)
+        digest = await _reply_member(
+            actor, room_id, msgs, context_limit, query_text, _q, model_key=model_key,
+            connor_model_key=connor_model_key, tts_enabled=tts_enabled, tts_aion_voice=tts_aion_voice,
+            tts_connor_voice=tts_connor_voice, digest_result=digest, whisper_mode=whisper_mode,
+            voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+        )
+
+
+async def _scene_ai_chat(room_id, msgs, rounds, context_limit, _q, *, model_key, connor_model_key,
+                         tts_enabled=False, tts_aion_voice="", tts_connor_voice=""):
+    """不是原两人同房的互聊：每轮在场成员各说一次、起点轮换；轮数单独限住，每轮重新核对成员。"""
+    digest = None
+    total = group_turns.ai_chat_rounds(rounds)
+    for round_num in range(total):
+        speakers = (await _room_roster(room_id)).speakers
+        if not speakers:
+            return
+        await _q.put({"type": "round_start", "round": round_num + 1, "total": total})
+        query_text = msgs[-1]["content"] if msgs else ""
+        for actor in group_turns.ai_chat_order(room_id, speakers):
+            digest = await _reply_member(
+                actor, room_id, msgs, context_limit, query_text, _q, model_key=model_key,
+                connor_model_key=connor_model_key, tts_enabled=tts_enabled, tts_aion_voice=tts_aion_voice,
+                tts_connor_voice=tts_connor_voice, digest_result=digest,
+            )
+            _, msgs = await _load_room_and_messages(room_id)
+
+
 @intimacy_generation_guard("room", "group")
 async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_key, _q, context_limit, *,
                                   tts_enabled=False, tts_aion_voice="", tts_connor_voice="", whisper_mode=False,
@@ -5595,12 +5694,35 @@ class _ReplyRoute:
     stream: object
 
 
-def _legacy_reply_route(actor: str, model_key: str) -> _ReplyRoute:
-    """旧两人的线路保持原取法：主槽收到已解析的线路；第二槽保留原 Codex 伪键作具名兼容绑定。"""
+def _legacy_reply_route(actor: str, model_key: str, *, device_context: bool = True) -> _ReplyRoute:
+    """旧两人的线路保持原取法：主槽收到已解析的线路；第二槽保留原 Codex 伪键作具名兼容绑定。
+
+    device_context=False 用于扩员房：线路照旧，只是不再附带本机设备状态。
+    """
+    extra = {} if device_context else {"include_device_context": False}
     if actor == residents.COMPANION:
         return _ReplyRoute(model_key, _resolve_connor_model(model_key),
-                           lambda materials, meta: _stream_connor_model(materials, model_key, meta))
-    return _ReplyRoute(model_key, model_key, lambda materials, meta: stream_ai(materials, model_key, meta))
+                           lambda materials, meta: _stream_connor_model(materials, model_key, meta, **extra))
+    return _ReplyRoute(model_key, model_key, lambda materials, meta: stream_ai(materials, model_key, meta, **extra))
+
+
+def _reply_route(actor: str, model_key: str, room_roster: scenes.Roster, full: bool) -> _ReplyRoute:
+    """旧两人走具名兼容绑定；新居民按房间覆盖或自己的线路绑定，无效即显式失败。"""
+    if actor in residents.LEGACY_IDS:
+        return _legacy_reply_route(actor, model_key, device_context=full)
+    key = resident_runtime.resident_route(room_roster, actor)
+    return _ReplyRoute(key, key, lambda materials, meta: stream_ai(materials, key, meta, include_device_context=False))
+
+
+def _scene_reply_text(text: str) -> str:
+    """扩员房与新居民：模型写出的动作标签一律不执行，连同具名转账一起从正文里去掉。"""
+    from hug_pillow_commands import HUG_PILLOW_COMMAND_PATTERN
+    from lounge_visit_commands import LOUNGE_VISIT_PATTERN
+    from widget_control import COMMAND_PATTERN as WIDGET_COMMAND_PATTERN
+    text = (text or "").replace(CAM_CHECK_CMD, "")
+    for pattern in (TRANSFER_CMD_PATTERN, LOUNGE_VISIT_PATTERN, HUG_PILLOW_COMMAND_PATTERN, WIDGET_COMMAND_PATTERN):
+        text = pattern.sub("", text)
+    return _visible_chatroom_text(text)
 
 
 async def _require_roster_version(room_id: str, version: int) -> None:
@@ -5622,26 +5744,35 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
     """一位在场居民在群聊里回复一次：上下文、线路、工具指令、落库与后续动作共用一套流程。"""
     room_roster = await _room_roster(room_id)
     room_roster.require(actor)
+    # 原两人在只有原成员的房里沿用原获准范围；扩员房或新居民只开放群聊发言（见 resident_runtime）。
+    full = resident_runtime.full_access(room_roster, actor)
+    if ambient_context and not full:
+        raise residents.IdentityError()
     prefix = residents.stream_prefix(actor)
-    route = _legacy_reply_route(actor, model_key)
-    store, _scope = memory_store.owner_binding(actor)
+    route = _reply_route(actor, model_key, room_roster, full)
+    store, _scope = memory_store.owner_binding(actor) if full else (None, None)
     # 旧第二槽在 Codex 工作区回复：可带浏览器结果、改写工作区路径，回复整段去掉首尾空白。
     codex_workspace = actor == residents.COMPANION
     await _q.put({"type": "preparing", "sender": actor})
     toc_meta: dict = {}
     recall_trace = RecallTrace("chatroom") if store == "chatroom" and not ambient_context else None
-    history, digest_out = await _call_room_context_builder(
-        _group_context_builder(actor),
-        room_id, msgs, context_limit, query_text,
-        include_image_attachments=not bool(ambient_context),
-        include_kitchen=True,
-        digest_result=digest_result,
-        whisper_mode=whisper_mode,
-        voice_runtime_text=voice_runtime_text,
-        toc_meta=toc_meta,
-        recall_trace=recall_trace,
-        participants=room_roster.speakers,
-    )
+    if full:
+        history, digest_out = await _call_room_context_builder(
+            _group_context_builder(actor),
+            room_id, msgs, context_limit, query_text,
+            include_image_attachments=not bool(ambient_context),
+            include_kitchen=True,
+            digest_result=digest_result,
+            whisper_mode=whisper_mode,
+            voice_runtime_text=voice_runtime_text,
+            toc_meta=toc_meta,
+            recall_trace=recall_trace,
+            participants=room_roster.speakers,
+        )
+    else:
+        history, digest_out = await scene_group_context(
+            actor, room_id, context_limit, participants=room_roster.speakers, model_key=route.key,
+        )
     if ambient_context:
         history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
     _process_voice_attachments(history)
@@ -5658,9 +5789,10 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
     usage_meta: dict = {"_room_log": {"room_id": room_id, "msg_id": msg_id, "actor": actor}, "_turn_id": turn_id}
     native_working_memory.begin_room(usage_meta, route.resolved,
                                      toc_meta if not ambient_context else {}, whisper_mode)
-    await cacl.room(history, usage_meta, msgs, query_text, toc_meta, whisper_mode or bool(ambient_context))
-    if not ambient_context:
-        await add_shared_post(history, query_text, room_messages=msgs, meta=usage_meta)
+    if full:
+        await cacl.room(history, usage_meta, msgs, query_text, toc_meta, whisper_mode or bool(ambient_context))
+        if not ambient_context:
+            await add_shared_post(history, query_text, room_messages=msgs, meta=usage_meta)
     if recall_trace is not None:
         usage_meta["_recall_trace"] = recall_trace
     transport_mode = resolve_model_transport_mode(route.resolved)
@@ -5675,12 +5807,13 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
             paced_by_playback=voice_call,
         )
 
-    with collect_turn_tools(turn_tools):
-        await _maybe_inject_room_mcp_context(
-            history, msgs, query_text, route.key, actor=actor, room_id=room_id,
-            ambient_context=ambient_context,
-        )
-    if codex_workspace:
+    if full:
+        with collect_turn_tools(turn_tools):
+            await _maybe_inject_room_mcp_context(
+                history, msgs, query_text, route.key, actor=actor, room_id=room_id,
+                ambient_context=ambient_context,
+            )
+    if codex_workspace and full:
         await _maybe_handle_connor_browser_context(
             history, query_text, room_id,
             scope_type="private" if await _get_room_type(room_id) == scenes.DIRECT else "chatroom",
@@ -5692,15 +5825,20 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
 
         usage_meta.pop("provider_error", None)
         _mark_first_text = model_started()
-        study_audience = chatroom_audience(await _get_room_type(room_id)) if "/study#shelf=user&book=" in query_text and not ambient_context else ()
-        async for chunk in kitchen_stream(history,
-                lambda prompts: stream_with_fresh_toc(
-                    prompts, toc_meta, _refresh_room_toc_before_model, lambda ready: stream_with_study_reference(
-                        ready, query_text, study_audience, usage_meta,
-                        lambda materials: route.stream(materials, usage_meta),
+        if full:
+            study_audience = chatroom_audience(await _get_room_type(room_id)) if "/study#shelf=user&book=" in query_text and not ambient_context else ()
+            source = kitchen_stream(history,
+                    lambda prompts: stream_with_fresh_toc(
+                        prompts, toc_meta, _refresh_room_toc_before_model, lambda ready: stream_with_study_reference(
+                            ready, query_text, study_audience, usage_meta,
+                            lambda materials: route.stream(materials, usage_meta),
+                        ),
                     ),
-                ),
-                actor=actor, scope='chatroom', parent_id=room_id, query=query_text, queue=_q, state=kitchen_state):
+                    actor=actor, scope='chatroom', parent_id=room_id, query=query_text, queue=_q, state=kitchen_state)
+        else:
+            # 扩员房与新居民不接厨房、目录复核与书房引用，直接交给本人的线路。
+            source = route.stream(history, usage_meta)
+        async for chunk in source:
             if usage_meta.get("provider_error"):
                 raise RuntimeError(usage_meta["provider_error"])
             if chunk.startswith(CLI_STATUS_PREFIX):
@@ -5751,12 +5889,15 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
     # 工具指令处理（从文本中剥离并执行）
     from autonomy_state import check_wake_delivery
     await check_wake_delivery()
-    clean_text, triggered = await _process_model_reply(
-        full_text, room_id, actor, msg_id, _q, query_text, msgs, turn_tools,
-    )
-
-    with collect_turn_tools(turn_tools):
-        clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor=actor, state=kitchen_state)
+    if full:
+        clean_text, triggered = await _process_model_reply(
+            full_text, room_id, actor, msg_id, _q, query_text, msgs, turn_tools,
+        )
+        with collect_turn_tools(turn_tools):
+            clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor=actor, state=kitchen_state)
+    else:
+        # 未开放的动作即使模型输出也不执行，只从正文里去掉。
+        clean_text, triggered, kitchen_atts = _scene_reply_text(full_text), {}, []
     clean_text = _normalize_cli_bubble_breaks(clean_text, route.key)
 
     _tool_recs, _ = await _finalize_chatroom_turn_tools(
@@ -5790,7 +5931,7 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
         clean_text = f"{clean_text}\n\n[{safety_notice}]".strip()
     if codex_workspace:
         clean_text = _rewrite_connor_paths(clean_text)
-    saved_imgs = await _extract_and_save_images(clean_text)
+    saved_imgs = await _extract_and_save_images(clean_text) if full else []
     try:
         saved_msg = await _save_msg(
             room_id, actor, clean_text, msg_id,
@@ -5862,6 +6003,7 @@ async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
 
     if room["type"] != scenes.GROUP:
         raise residents.IdentityError()
+    scene_chat = (await _room_roster(room_id)).speakers != residents.LEGACY_IDS
     max_rounds = body.rounds or room.get("ai_chat_rounds", 1)
     model_key = _resolve_aion_model(body.model, room=room)
     connor_model_key = _resolve_connor_model(body.connor_model, room=room)
@@ -5875,6 +6017,13 @@ async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
     async def _bg_ai_chat():
         nonlocal msgs
         try:
+            if scene_chat:
+                await _scene_ai_chat(
+                    room_id, msgs, max_rounds, context_limit, _q, model_key=model_key,
+                    connor_model_key=connor_model_key, tts_enabled=tts_enabled,
+                    tts_aion_voice=tts_aion_voice, tts_connor_voice=tts_connor_voice,
+                )
+                return
             digest = None
             digest_user_msg_id = next((m.get("id") for m in reversed(msgs) if m.get("sender") == "user"), None)
             reply_order = load_chatroom_config().get("reply_order", "random")

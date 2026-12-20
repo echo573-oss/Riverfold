@@ -211,6 +211,38 @@ def source_filter(actor: str) -> str:
             + history_filter(actor) + ")")
 
 
+def destination_filter(reader: str) -> str:
+    """把别的房间的历史带进目的房时：目的房现有成员（主人与读者本人除外）当时都在场才带。
+
+    本房历史仍按读者规则读，不受此限。生成 m 别名的条件，需按顺序绑定两次目的房 ID。
+    """
+    reader = _reader(reader)
+    return ("(m.room_id=? OR NOT EXISTS (SELECT 1 FROM chatroom_members dm WHERE dm.room_id=? "
+            f"AND dm.left_seq IS NULL AND dm.member_id NOT IN ('{OWNER}', {reader!r}) "
+            "AND NOT EXISTS (SELECT 1 FROM chatroom_members ds WHERE ds.room_id=m.room_id "
+            "AND ds.member_id=dm.member_id AND m.seq>=ds.joined_seq "
+            "AND (ds.left_seq IS NULL OR m.seq<ds.left_seq))))")
+
+
+# 只有主人与原两人的房间沿用原获准共享范围；其余组合都是扩员场景。
+SCENE_BASE = (OWNER, *residents.LEGACY_IDS)
+
+
+async def expanded(db, room_id: str) -> bool:
+    """房里现有主人与原两人之外的成员（含停用但未离开的）。
+
+    成员表还没建的旧库没有任何成员行，谈不上扩员；它的读写会在成员核对时拒绝。
+    """
+    if not await (await db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chatroom_members'")).fetchone():
+        return False
+    marks = ",".join("?" for _ in SCENE_BASE)
+    row = await (await db.execute(
+        f"SELECT 1 FROM chatroom_members WHERE room_id=? AND left_seq IS NULL AND member_id NOT IN ({marks}) LIMIT 1",
+        (room_id, *SCENE_BASE))).fetchone()
+    return row is not None
+
+
 async def _boundary(db) -> int:
     """下一条消息将取得的序号：加入从它起可见，离开从它起不可见。"""
     row = await (await db.execute("SELECT value FROM chatroom_message_seq WHERE id = 1")).fetchone()

@@ -1,5 +1,8 @@
 """居民目录与存量协议适配。名字只用于显示；注册、在住和入口准入是三件事。"""
+import json
+import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 from uuid import UUID, uuid4
 
 
@@ -17,14 +20,22 @@ SENTINEL_KEYS = {PRIMARY: "main_ai", COMPANION: "second_ai"}
 
 @dataclass(frozen=True)
 class Resident:
+    """目录只描述数据：稳定 ID、显示名、在住与否、人格原文和聊天线路绑定。
+
+    旧两人的人格与线路仍读原配置（具名兼容绑定），这里的 persona/route 只对新居民生效。
+    """
     name: str
     id: str = field(default_factory=lambda: str(uuid4()))
     active: bool = True
+    persona: str = ""
+    route: str = ""
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not self.name.strip() or type(self.active) is not bool:
             raise IdentityError()
         if not isinstance(self.id, str) or (self.id not in LEGACY_IDS and not _uuid(self.id)):
+            raise IdentityError()
+        if not isinstance(self.persona, str) or not isinstance(self.route, str):
             raise IdentityError()
 
 
@@ -56,7 +67,48 @@ class Directory:
 
 
 # 存量默认名仅供原配置缺失时显示，不参与身份校验。
-DIRECTORY = Directory([Resident("AI", PRIMARY), Resident("第二AI", COMPANION)])
+_BUILTIN = (Resident("AI", PRIMARY), Resident("第二AI", COMPANION))
+# 新居民只登记在数据目录的这份文件里；文件不存在时只有原有两位。
+DIRECTORY_FILE = "residents.json"
+_ENTRY_FIELDS = {"id", "name", "active", "persona", "route"}
+
+
+def load_directory(path) -> Directory:
+    """读取登记文件：内置原有两位，再加文件里的居民。任何一条无效都整份拒绝，不挑着收。"""
+    records = list(_BUILTIN)
+    path = Path(path)
+    if path.exists():
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        entries = payload.get("residents") if isinstance(payload, dict) else None
+        if not isinstance(entries, list):
+            raise IdentityError("居民登记文件格式无效")
+        for entry in entries:
+            if not isinstance(entry, dict) or set(entry) - _ENTRY_FIELDS or entry.get("id") in LEGACY_IDS:
+                raise IdentityError("居民登记文件格式无效")
+            records.append(Resident(entry.get("name"), entry.get("id"), entry.get("active", True),
+                                    entry.get("persona", ""), entry.get("route", "")))
+    return Directory(records)
+
+
+def _registered_directory() -> Directory:
+    import config
+    path = Path(config.DATA_DIR) / DIRECTORY_FILE
+    try:
+        return load_directory(path)
+    except (IdentityError, OSError, ValueError) as exc:
+        # 登记文件坏了只停用新居民：引用他们的房间会在成员核对时拒绝，原有两位照常。
+        logging.getLogger(__name__).error("居民登记文件无效，只启用原有两位：%s", type(exc).__name__)
+        return Directory(_BUILTIN)
+
+
+def reload_directory() -> Directory:
+    """重新读取登记文件（启动时与测试里模拟重启用）。"""
+    global DIRECTORY
+    DIRECTORY = _registered_directory()
+    return DIRECTORY
+
+
+DIRECTORY = _registered_directory()
 
 
 def other(actor: str) -> str:
@@ -116,14 +168,21 @@ def is_self(sender: str, actor: str) -> bool:
 
 
 # 旧两人的人格来源是具名兼容绑定：原主槽读世界书（含系统提示与本机个性化指令），
-# 原第二槽读聊天室配置的人设。新居民没有这类绑定。
-WORLDBOOK_PERSONA, CHATROOM_PERSONA = "worldbook", "chatroom_config"
+# 原第二槽读聊天室配置的人设。新居民只读自己登记的人格原文。
+WORLDBOOK_PERSONA, CHATROOM_PERSONA, DIRECTORY_PERSONA = "worldbook", "chatroom_config", "directory"
 _PERSONA_SOURCES = {PRIMARY: WORLDBOOK_PERSONA, COMPANION: CHATROOM_PERSONA}
 
 
 def persona_source(actor: str) -> str:
     DIRECTORY.require(actor)
-    return _PERSONA_SOURCES.get(actor, "")
+    return _PERSONA_SOURCES.get(actor, DIRECTORY_PERSONA)
+
+
+def persona_text(actor: str) -> str:
+    """新居民登记的人格原文；旧两人不走这里。"""
+    if persona_source(actor) != DIRECTORY_PERSONA:
+        raise IdentityError()
+    return DIRECTORY.history(actor).persona
 
 
 def voice_actor(sender: str) -> str:

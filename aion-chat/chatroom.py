@@ -167,16 +167,44 @@ def resolve_group_mentioned_speakers(
     if ai_clean and connor_clean and ai_clean.casefold() == connor_clean.casefold():
         return []
 
-    candidates: list[tuple[str, str | None]] = []
+    candidates: list[tuple[str, tuple[str, ...] | None]] = []
     for label, key in zip((ai_clean, connor_clean), residents.LEGACY_IDS):
         if label and label.casefold() != user_clean.casefold():
-            candidates.append((label, key))
+            candidates.append((label, (key,)))
     if user_clean:
         # 让用户名参与最长前缀占位，避免 @用户名 被前缀同名的 AI 误匹配
         candidates.append((user_clean, None))
-    candidates.sort(key=lambda item: (-len(item[0]), 0 if item[1] is not None else 1))
+    return _scan_mentions(text, candidates)
 
-    branch_targets: dict[str, str | None] = {}
+
+def resolve_mentions(text: str, labels: dict, speakers) -> list[str]:
+    """按 @名字 点名当前可发言的居民，按出现顺序返回 ID。
+
+    同名的几位一起算被点到（谁也不能替别人认领名字）；主人的名字只用来占位，
+    避免 @主人名 被前缀相同的居民误匹配。原两人同房时仍用 resolve_group_mentioned_speakers。
+    """
+    if not text or ("@" not in text and "＠" not in text):
+        return []
+    user_clean = str(labels.get("user") or "").strip()
+    grouped: dict[str, tuple[str, list[str]]] = {}
+    for key in speakers:
+        name = str(labels.get(key) or "").strip()
+        if not name or name.casefold() == user_clean.casefold():
+            continue
+        grouped.setdefault(name.casefold(), (name, []))[1].append(key)
+    candidates: list[tuple[str, tuple[str, ...] | None]] = [
+        (name, tuple(keys)) for name, keys in grouped.values()]
+    if not candidates:
+        return []
+    if user_clean:
+        candidates.append((user_clean, None))
+    return _scan_mentions(text, candidates)
+
+
+def _scan_mentions(text: str, candidates: list[tuple[str, tuple[str, ...] | None]]) -> list[str]:
+    """最长名字优先匹配 @名字，按出现顺序去重返回被点到的 ID；None 表示只占位不点人。"""
+    candidates = sorted(candidates, key=lambda item: (-len(item[0]), 0 if item[1] is not None else 1))
+    branch_targets: dict[str, tuple[str, ...] | None] = {}
     branches: list[str] = []
     for idx, (name, target) in enumerate(candidates):
         group_name = f"m{idx}"
@@ -197,9 +225,9 @@ def resolve_group_mentioned_speakers(
         if start > 0 and start != last_match_end and _MENTION_PREFIX_BLOCKED_RE.match(text[start - 1]):
             continue
         last_match_end = match.end()
-        target = branch_targets.get(match.lastgroup or "")
-        if target and target not in speakers:
-            speakers.append(target)
+        for target in branch_targets.get(match.lastgroup or "") or ():
+            if target not in speakers:
+                speakers.append(target)
     return speakers
 
 
@@ -261,7 +289,14 @@ def _source_ids_for_chatroom_memory(mem: dict) -> list[str]:
 
 def display_name_for_sender(sender: str) -> str:
     user_name, ai_name, connor_name = get_chatroom_names()
-    return {"user": user_name, "assistant": ai_name, "aion": ai_name, "connor": connor_name}.get(sender, sender)
+    legacy = {"user": user_name, "assistant": ai_name, "aion": ai_name, "connor": connor_name}
+    if sender in legacy:
+        return legacy[sender]
+    try:
+        # 新居民按目录里的显示名；停用后历史发言仍按原名显示。
+        return residents.DIRECTORY.history(sender).name
+    except residents.IdentityError:
+        return sender
 
 
 # ══════════════════════════════════════════════════
@@ -1634,7 +1669,8 @@ async def _fetch_group_timeline(
         else bool(include_cross_messages)
     )
     if cross_enabled:
-        return await fetch_merged_timeline(who, context_limit, include_peer_dm=True)
+        # 别的群聊的消息只在本房现有成员当时都在场时才带进来；私聊与开门对话仍是原两人的获准范围。
+        return await fetch_merged_timeline(who, context_limit, include_peer_dm=True, destination=room_id)
     return await fetch_merged_timeline(
         who,
         context_limit,
@@ -1663,6 +1699,15 @@ async def _load_room_context_flags(room_id: str) -> tuple[bool, bool]:
         return include_group, include_peer_dm
     except Exception:
         return True, True
+
+
+async def _scene_restricted(room_id: str) -> bool:
+    """房里现有主人与原两人之外的成员；不存在的房间写入时会被成员核对拒绝，这里按原样处理。"""
+    if not room_id:
+        return False
+    import context_builder
+    async with context_builder.get_db() as db:
+        return await scenes.expanded(db, room_id)
 
 
 async def _load_room_include_cross_messages(room_id: str) -> bool:
@@ -1724,6 +1769,12 @@ def _group_persona_prefix(actor: str, wb: dict, labels: dict) -> list[dict]:
         return build_persona_prefix(
             wb, persona_title=title, user_title=user_title,
             persona_text=_read_connor_persona(), include_system_prompt=False,
+        )
+    if source == residents.DIRECTORY_PERSONA:
+        # 新居民只带自己登记的人格；世界书里写给原两人的用户资料与系统提示不随之下发。
+        return build_persona_prefix(
+            wb, persona_title=title, user_title=user_title,
+            persona_text=residents.persona_text(actor), user_text="", include_system_prompt=False,
         )
     raise residents.IdentityError()
 
@@ -1788,6 +1839,16 @@ async def _group_context(
     """为一位在场居民构建群聊上下文（系统能力、记忆召回、时间感知与统一时间线）。
     room_messages 仅用于提取 recent_for_digest，实际消息历史由统一时间线构建。
     participants 是本房当前可发言的居民（按房内顺序）；返回 (history, digest_result)。"""
+    if await _scene_restricted(room_id):
+        # 扩员房：旧入口（游戏、日程、相机等）也只拿到群聊范围的上下文，不带跨窗、私聊与全家感知。
+        if participants is None:
+            import context_builder
+            async with context_builder.get_db() as db:
+                participants = (await scenes.roster(db, room_id)).speakers
+        return await scene_group_context(
+            actor, room_id, context_limit, participants=participants,
+            include_image_attachments=include_image_attachments, model_key=model_key,
+        )
     context_limit = max(1, int(context_limit or 30))
     # 上下文分两条通道：instructions 是模型该照做的，data 只是记录与资料。
     wb = load_worldbook()
@@ -1917,6 +1978,48 @@ async def _group_context(
         })
 
     return history, mem_result.get("digest_result", {})
+
+
+@timed("scene_context")
+async def scene_group_context(
+    actor: str,
+    room_id: str,
+    context_limit: int = 30,
+    *,
+    participants,
+    include_image_attachments: bool = True,
+    model_key: str = "",
+) -> tuple[list[dict], dict]:
+    """扩员房或新居民的群聊上下文：人格、群聊说明和本房里自己在场期间的记录（含其中的文档）。
+
+    不带跨窗与私聊、全家感知、工具能力、互动玩法、窗口目录和联想；成员默认不补看加入前的
+    历史。记忆召回等各居民记忆隔离验证后再开放。返回 (history, digest_result)。
+    """
+    context_limit = max(1, int(context_limit or 30))
+    wb = load_worldbook()
+    labels = member_labels(participants)
+    instructions = _group_persona_prefix(actor, wb, labels)
+    instructions.append({"role": "system", "content": _group_note(actor, participants, labels), "_ctx": CTX_RULES})
+    merged = await fetch_merged_timeline(actor, context_limit, room_id=room_id, include_private=False)
+    timeline_history = render_merged_timeline(
+        merged, actor, include_image_attachments=include_image_attachments, include_note=False,
+    )
+    from document_attachments import build_document_context_messages
+    latest_user_text = next(
+        (str(m.get("content") or "") for m in reversed(merged) if m.get("sender") == "user"), "",
+    )
+    existing_chars = sum(len(str(m.get("content") or "")) for m in (*instructions, *timeline_history))
+    data = list(build_document_context_messages(
+        merged,
+        model_key=model_key,
+        existing_context_chars=existing_chars,
+        latest_user_text=latest_user_text,
+        scope_key=f"room:{room_id}:{actor}",
+    ) or [])
+    transcript_note = render_transcript_note()
+    if transcript_note is not None:
+        timeline_history.insert(0, transcript_note)
+    return instructions + data + timeline_history, {}
 
 
 @timed("aion_context")

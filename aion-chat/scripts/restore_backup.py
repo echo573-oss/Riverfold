@@ -61,6 +61,7 @@ STATE_FILES = (
     "date_theater_config.json",
     "wallpaper_config.json",
     "doudizhu_state.json",
+    "residents.json",
 )
 
 

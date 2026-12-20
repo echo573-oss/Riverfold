@@ -15,7 +15,9 @@
     "test_residents.py",
     "test_resident_context.py",
     "test_scene_migration.py",
-    "test_scene_membership.py"
+    "test_scene_membership.py",
+    "test_resident_runtime.py",
+    "test_resident_group.py"
   ],
   "mainPytest": [
     "test_asset_manifest.py",

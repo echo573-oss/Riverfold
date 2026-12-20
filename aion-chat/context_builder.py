@@ -989,9 +989,14 @@ def _merged_timeline_sources(
     include_private: bool = True,
     since_ts: float = None,
     until_ts: float = None,
+    destination: str | None = None,
 ) -> list[tuple[str, str, str, list[str], list]]:
-    """Return the visible timeline sources and their bound filter parameters."""
-    residents.require_actor(who)
+    """Return the visible timeline sources and their bound filter parameters.
+
+    destination 是要把跨窗历史带进去的群聊：别的房间的消息只在目的房现有成员当时都在场时才带。
+    """
+    # 私聊来源只属于原两人；新居民只有群聊来源，成员区间决定能看到哪些消息。
+    residents.DIRECTORY.require(who)
     sources = []
 
     if include_private:
@@ -1030,6 +1035,9 @@ def _merged_timeline_sources(
     if include_group:
         conditions = [scenes.history_filter(who, scenes.GROUP)]
         params = []
+        if destination:
+            conditions.append(scenes.destination_filter(who))
+            params.extend((destination, destination))
         if room_id:
             conditions.append("m.room_id=?")
             params.append(room_id)
@@ -1059,12 +1067,16 @@ async def _load_model_visible_merged_timeline(
     since_ts: float = None,
     until_ts: float = None,
     limit: int = None,
+    destination: str | None = None,
 ) -> list[dict]:
     """Read newest pages until each source has enough model-visible messages.
 
     No limit means a full scan, used by the explicit transcript count API.
     Visibility is evaluated before limiting, including meaningful system events.
     """
+    if include_peer_dm and who not in residents.LEGACY_IDS:
+        # 开门对话只在原两人之间，不向新居民开放。
+        raise residents.IdentityError()
     results = []
     page_size = min(256, max(64, limit or 256))
     async with get_db() as db:
@@ -1074,7 +1086,7 @@ async def _load_model_visible_merged_timeline(
         for source, sender, from_sql, conditions, params in _merged_timeline_sources(
             who, conv_id=conv_id, room_id=room_id, connor_room_id=connor_room_id,
             include_group=include_group, include_private=include_private,
-            since_ts=since_ts, until_ts=until_ts,
+            since_ts=since_ts, until_ts=until_ts, destination=destination,
         ):
             prefix = "" if from_sql == "FROM messages" else "m."
             collected = []
@@ -1127,6 +1139,7 @@ async def fetch_merged_timeline(
     exclude_peer_id: str | None = None,
     since_ts: float = None,
     until_ts: float = None,
+    destination: str | None = None,
 ) -> list[dict]:
     """
     从私聊和群聊同时获取最近的模型可见消息，按时间升序返回。
@@ -1149,6 +1162,7 @@ async def fetch_merged_timeline(
         since_ts=since_ts,
         until_ts=until_ts,
         limit=normalized_limit,
+        destination=destination,
     )
     results = (
         results[-normalized_limit:]
@@ -1230,7 +1244,7 @@ def render_merged_timeline(
 
     返回 [{"role": ..., "content": ..., "attachments": ...}]
     """
-    residents.require_actor(who)
+    residents.DIRECTORY.require(who)
     merged = [
         message
         for message in merged
@@ -1328,7 +1342,11 @@ def render_merged_timeline(
         elif sender == "connor":
             speaker = connor_name
         else:
-            speaker = sender or "未知说话人"
+            # 其他居民按目录显示名署名，不把稳定 ID 交给模型当名字。
+            try:
+                speaker = residents.DIRECTORY.history(sender).name
+            except residents.IdentityError:
+                speaker = sender or "未知说话人"
 
         if source != "peer_dm" and sender in ("user", "assistant", "aion", "connor"):
             def _describe_transfer(match: re.Match) -> str:
