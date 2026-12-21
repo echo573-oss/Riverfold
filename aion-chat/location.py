@@ -13,7 +13,6 @@ from config import (
     DATA_DIR, SETTINGS, atomic_write_json, get_key, get_sentinel_config,
     load_worldbook, save_chat_status,
 )
-import resident_scenes as scenes
 import residents
 from database import get_db
 from private_messages import insert_private_message
@@ -1444,12 +1443,11 @@ async def _call_core_location(
         schedule_mgr,
     )
     from web_search import WebCommandStreamFilter
-    target = schedule_mgr._resolve_target({"origin": "aion"})
+    # 与日程提醒同一套选房：最后活跃的群聊加了其他居民时，位置提醒回岚的私聊（写入时还会再核一次）。
+    target, _sender = await schedule_mgr._checked_target({"origin": residents.PRIMARY})
     is_chatroom = target["type"] == "chatroom"
     target_room_id = (target.get("room_id") or None) if is_chatroom else None
     if is_chatroom:
-        async with get_db() as db:
-            await scenes.check_room(db, target_room_id, residents.PRIMARY)
         try:
             from chatroom import load_chatroom_config
             chatroom_model = (load_chatroom_config().get("aion_model") or "").strip()

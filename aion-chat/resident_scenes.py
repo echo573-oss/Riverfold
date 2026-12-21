@@ -261,40 +261,59 @@ def outsider_present_sql() -> str:
             "AND m.seq>=po.joined_seq AND (po.left_seq IS NULL OR m.seq<po.left_seq))")
 
 
-def life_room_sql(actor: str) -> str:
-    """r 别名的房间能接原两人的生活功能：本人现在在场，且没有主人与原两人之外的当前成员。"""
-    if actor not in residents.LEGACY_IDS:
+# 生活功能（主动联系、日程、相机、位置、牌局战报、购物回执、厨房、串门、愿望）可以署名的写入者。
+LIFE_SENDERS = (OWNER, "system", *residents.LEGACY_IDS)
+
+
+class ExpandedRoom(IdentityError):
+    """房里有主人与原两人之外的成员：生活功能不写进去，调用方可以改投本人的私密窗口。"""
+
+
+def life_room_sql(*actors: str) -> str:
+    """r 别名的房间能接生活功能：没有主人与原两人之外的当前成员；给出的原两人现在都在场。
+
+    不给居民时（系统卡片、主人发出的愿望）只要求没有其他居民。
+    """
+    if any(actor not in residents.LEGACY_IDS for actor in actors):
         raise IdentityError()
-    return (f"(EXISTS (SELECT 1 FROM chatroom_members lm WHERE lm.room_id=r.id AND lm.member_id={actor!r} "
-            "AND lm.left_seq IS NULL) AND NOT EXISTS (SELECT 1 FROM chatroom_members lx WHERE lx.room_id=r.id "
-            f"AND lx.left_seq IS NULL AND lx.member_id NOT IN ({_BASE_SQL})))")
+    parts = [f"EXISTS (SELECT 1 FROM chatroom_members lm WHERE lm.room_id=r.id AND lm.member_id={actor!r} "
+             "AND lm.left_seq IS NULL)" for actor in actors]
+    parts.append("NOT EXISTS (SELECT 1 FROM chatroom_members lx WHERE lx.room_id=r.id "
+                 f"AND lx.left_seq IS NULL AND lx.member_id NOT IN ({_BASE_SQL}))")
+    return "(" + " AND ".join(parts) + ")"
 
 
-async def life_room_filter(db, actor: str) -> str:
+async def life_room_filter(db, *actors: str) -> str:
     """同 life_room_sql；成员表还没建的旧库谈不上扩员，不加限制。"""
-    sql = life_room_sql(actor)
+    sql = life_room_sql(*actors)
     return sql if await has_members(db) else "1=1"
 
 
-async def life_room(db, room_id: str, actor: str) -> bool:
-    if actor in residents.LEGACY_IDS and not await has_members(db):
+async def life_room(db, room_id: str, sender: str) -> bool:
+    if sender in LIFE_SENDERS and not await has_members(db):
         return True
     try:
-        await require_life_room(db, room_id, actor)
+        await require_life_room(db, room_id, sender)
     except IdentityError:
         return False
     return True
 
 
-async def require_life_room(db, room_id: str, actor: str) -> str:
-    """主动联系、日程、相机、购物回执这类带感知与私人内容的消息，只落到原两人本人在场、
-    且没有其他居民的房间；扩员房只接群聊发言。"""
-    if actor not in residents.LEGACY_IDS:
+async def require_life_room(db, room_id: str, sender: str) -> str:
+    """生活功能的消息只落到没有其他居民的房间；署名的原两人之一本人还要在场。
+
+    写入方须在自己的写事务里、紧挨着写入调用它（先 BEGIN IMMEDIATE），生成期间有人加入也在这里拦下；
+    扩员房只接群聊发言。本人已离开（撤权）抛 IdentityError，房里有其他居民抛其子类 ExpandedRoom。
+    """
+    if sender not in LIFE_SENDERS:
         raise IdentityError()
-    kind = await check_room(db, room_id, actor)
-    if await expanded(db, room_id):
-        raise IdentityError()
-    return kind
+    current = await roster(db, room_id)
+    if sender != "system":
+        current.require(sender)
+    # 与 expanded 同一口径：当前成员（含停用但未离开的）只能是主人与原两人。
+    if any(member not in SCENE_BASE for member in current.ids):
+        raise ExpandedRoom()
+    return current.kind
 
 
 async def _boundary(db) -> int:

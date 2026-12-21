@@ -266,6 +266,9 @@ def check_ctx_transcript(repo_root: Path, targets: Iterable[str]) -> list[Violat
 
 _PRIVATE_SQL = re.compile(r"\b(?:(?:insert(?:\s+or\s+\w+)?|replace)\s+into|update|delete\s+from)\s+[\x60\"\[]?messages\b", re.I)
 _ROOM_INSERT = re.compile(r"\b(?:insert(?:\s+or\s+\w+)?|replace)\s+into\s+[\x60\"\[]?chatroom_messages\b", re.I)
+# 写聊天室前必须先在同一函数里核对房间；生活功能的 require_life_room 内含 check_room，同样算数。
+_ROOM_CHECKS = ("scenes.check_room", "resident_scenes.check_room",
+                "scenes.require_life_room", "resident_scenes.require_life_room")
 _MEMORY_SQL = re.compile(r"\b(?:from|join|into|update)\s+[\x60\"\[]?(?:chatroom_)?memories\b", re.I)
 # 房间成对列（aion_model 等）在成员表接管后冻结：运行时 SQL 不得再读写它们，只有迁移模块例外。
 _ROOM_SLOT_SQL = re.compile(r"\b(?:select|insert|update|set)\b[\s\S]*\b(?:aion|connor)_(?:model|persona)\b", re.I)
@@ -298,7 +301,7 @@ def check_resident_boundaries(repo_root: Path, targets: Iterable[str]) -> list[V
             for child in ast.iter_child_nodes(node):
                 scopes[child] = scope
             if (isinstance(node, ast.Await) and isinstance(node.value, ast.Call)
-                    and ast.unparse(node.value.func) in ("scenes.check_room", "resident_scenes.check_room")):
+                    and ast.unparse(node.value.func) in _ROOM_CHECKS):
                 room_checks[scope] = min(room_checks.get(scope, node.lineno), node.lineno)
             reason = ""
             if isinstance(node, ast.Constant) and isinstance(node.value, str):

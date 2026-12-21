@@ -4525,8 +4525,13 @@ async def _save_msg(
     dedupe_target_id: str = "",
     retry_inputs: bytes | None = None,
     expect_version: int | None = None,
+    life: bool = False,
 ) -> dict:
-    """保存消息到数据库；expect_version 是生成开始时的成员版本，期间成员变化则作废不落库。"""
+    """保存消息到数据库；expect_version 是生成开始时的成员版本，期间成员变化则作废不落库。
+
+    life=True 用于生活功能（主动醒来、监控卡片、牌局结算、愿望）：在写事务里核对房里没有其他居民，
+    署名的原两人之一仍在场（resident_scenes.require_life_room）；不满足时抛 IdentityError，由调用方改投。
+    """
     async with get_db() as db:
         await scenes.check_room(db, room_id, sender, version=expect_version)
         if sender == "user":
@@ -4561,10 +4566,13 @@ async def _save_msg(
     duplicate_msg = None
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
+        if life:
+            await db.execute("BEGIN IMMEDIATE")
+            await scenes.require_life_room(db, room_id, sender)
         await scenes.check_room(db, room_id, sender, version=expect_version)
         if sender in residents.LEGACY_IDS:
             from autonomy_state import check_wake_delivery
-            await check_wake_delivery(db, lock_for_write=True)
+            await check_wake_delivery(db, lock_for_write=not life)
         if dedupe_key:
             duplicate = await reserve_message_ingress(
                 db,

@@ -331,6 +331,15 @@ async def accept(task_id: str, store=Depends(access)):
         return await _accept_summary(task_id, store)
 
 
+def _home_life_sql(db) -> str:
+    """维修成果带着工作区细节：只进原两人都在、没有其他居民的群聊。成员表还没建的旧库不加限制。"""
+    import resident_scenes as scenes
+    import residents
+    if not db.execute("SELECT 1 FROM home.sqlite_master WHERE type='table' AND name='chatroom_members'").fetchone():
+        return "1=1"
+    return scenes.life_room_sql(*residents.LEGACY_IDS)
+
+
 async def _accept_summary(task_id, store):
     from config import DB_PATH
     from chatroom import get_chatroom_names
@@ -344,7 +353,8 @@ async def _accept_summary(task_id, store):
         raise HTTPException(409, '任务尚未进入待验收，不能标记完成。')
     with store.connect() as db:
         db.execute('ATTACH DATABASE ? AS home', (str(DB_PATH),))
-        room = db.execute("SELECT id FROM home.chatroom_rooms WHERE type='group' ORDER BY updated_at DESC LIMIT 1").fetchone()
+        room = db.execute(f"SELECT r.id FROM home.chatroom_rooms r WHERE r.type='group' AND {_home_life_sql(db)} "
+                          "ORDER BY r.updated_at DESC LIMIT 1").fetchone()
     if not room:
         raise HTTPException(409, '请先在聊天室创建一个群聊，再回传成果。')
     room_id = room[0]
@@ -362,8 +372,10 @@ async def _accept_summary(task_id, store):
             raise HTTPException(409, "任务尚未进入待验收，不能标记完成。")
         if task['updated'] != snapshot['updated'] or task['revision'] != snapshot['revision']:
             raise HTTPException(409, '整理摘要时任务有了新内容，请检查后重新同步。')
-        if not db.execute("SELECT 1 FROM home.chatroom_rooms WHERE id=? AND type='group'", (room_id,)).fetchone():
-            raise HTTPException(409, "请先在聊天室创建一个群聊，再回传成果。")
+        # 与写入同一个写事务里再核一次：整理摘要期间房里加了其他居民就不写，重新同步会另选群聊。
+        if not db.execute(f"SELECT 1 FROM home.chatroom_rooms r WHERE r.id=? AND r.type='group' AND {_home_life_sql(db)}",
+                          (room_id,)).fetchone():
+            raise HTTPException(409, "这个群聊已不能接维修成果（已删除或有了其他居民），请再同步一次。")
         text = (f"🛠️ 维修室 · {task['title']}\n执行者：{connor}；{user}已验收通过。\n"
                 f"{summary}")
         attachments = [{"type": "system_model_context"}, {"type": "repair_result", "task_id": task_id, 'summary': summary}]

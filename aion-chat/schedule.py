@@ -504,8 +504,13 @@ class ScheduleManager:
         reasoning_content: str = "",
         system_atts: list | None = None,
     ):
-        """将系统消息和 AI 回复保存到聊天室（群聊/Connor 私聊）"""
+        """将系统消息和 AI 回复保存到聊天室（群聊/Connor 私聊）。
+
+        日程、相机与位置共用这一个写口，在写事务里核对：署名的本人已离开照旧拒绝（撤权）；
+        房里有了其他居民就不写进去，改投本人的私密窗口（见 _life_fallback），都没有才显式失败。
+        """
         residents.require_actor(sender)
+        original = dict(music_atts=list(music_atts or []), system_atts=list(system_atts or []))
         system_atts = list(system_atts or [])
         if sys_content:
             if ai_msg_id and not any(
@@ -531,7 +536,13 @@ class ScheduleManager:
         att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
         async with get_db() as db:
             await db.execute("BEGIN IMMEDIATE")
-            await scenes.check_room(db, room_id, sender)
+            try:
+                await scenes.require_life_room(db, room_id, sender)
+            except scenes.ExpandedRoom:
+                await db.rollback()
+                await self._deliver_fallback(room_id, sender, sys_content, ai_text, ai_msg_id, att_json,
+                                             original["music_atts"], reasoning_content, original["system_atts"])
+                return
             if sys_content:
                 await db.execute(
                     "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
@@ -549,6 +560,34 @@ class ScheduleManager:
                   "content": ai_text, "created_at": now2, "attachments": music_atts,
                   "reasoning_content": reasoning_content}
         await manager.broadcast({"type": "chatroom_msg_created", "data": ai_msg})
+
+    async def _life_fallback(self, sender: str, *, exclude: str = "") -> dict | None:
+        """生活功能的目标房有了其他居民、不能再接这条消息时改投本人的私密窗口：
+        岚回最近的私聊对话，Lumi 回最近的单聊；都没有返回 None。"""
+        residents.require_actor(sender)
+        async with get_db() as db:
+            if sender == residents.PRIMARY:
+                row = await (await db.execute(
+                    "SELECT id FROM conversations ORDER BY updated_at DESC LIMIT 1")).fetchone()
+                return {"type": "private", "conv_id": row[0]} if row else None
+            life = await scenes.life_room_filter(db, sender)
+            row = await (await db.execute(
+                f"SELECT r.id FROM chatroom_rooms r WHERE r.type=? AND r.id!=? AND {life} "
+                "ORDER BY r.updated_at DESC LIMIT 1", (scenes.DIRECT, exclude))).fetchone()
+            return {"type": "chatroom", "room_id": row[0]} if row else None
+
+    async def _deliver_fallback(self, room_id, sender, sys_content, ai_text, ai_msg_id, att_json, music_atts,
+                                reasoning_content, system_atts):
+        fallback = await self._life_fallback(sender, exclude=room_id)
+        if fallback is None:
+            raise residents.IdentityError()
+        print(f"[LIFE] 目标房已不能接这条{sender}的消息，改投{fallback['type']}")
+        if fallback["type"] == "private":
+            await self._save_to_private(fallback["conv_id"], sys_content, ai_text, ai_msg_id, att_json, music_atts,
+                                        reasoning_content, system_atts)
+        else:
+            await self._save_to_chatroom(fallback["room_id"], sender, sys_content, ai_text, ai_msg_id, att_json,
+                                         music_atts, reasoning_content, system_atts)
 
     # ── 触发闹铃 ─────────────────────────────────
     async def _fire_alarm(self, item: dict):
@@ -1387,8 +1426,11 @@ async def _sys_msg(conv_id: str, content: str, after_msg_id: str = None):
     await manager.broadcast(event)
 
 
-async def _chatroom_sys_msg(room_id: str, content: str, after_msg_id: str = None):
-    """Insert a chatroom system notice and broadcast it immediately."""
+async def _chatroom_sys_msg(room_id: str, content: str, after_msg_id: str = None, *, actor: str | None = None):
+    """Insert a chatroom system notice and broadcast it immediately.
+
+    写事务里核对房里没有其他居民；不能接时改投 actor（缺省按岚）的私密窗口，与正文同一规则。
+    """
     now = time.time()
     msg_id = f"cm_{time.time_ns()}_sys"
     order_atts = [{"type": "system_model_context"}]
@@ -1397,7 +1439,16 @@ async def _chatroom_sys_msg(room_id: str, content: str, after_msg_id: str = None
     att_json = json.dumps(order_atts, ensure_ascii=False) if order_atts else "[]"
     async with get_db() as db:
         await db.execute("BEGIN IMMEDIATE")
-        await scenes.check_room(db, room_id, "system")
+        try:
+            await scenes.require_life_room(db, room_id, "system")
+        except scenes.ExpandedRoom:
+            await db.rollback()
+            fallback = await schedule_mgr._life_fallback(actor or residents.PRIMARY, exclude=room_id)
+            if fallback is None:
+                raise residents.IdentityError()
+            if fallback["type"] == "private":
+                return await _sys_msg(fallback["conv_id"], content, after_msg_id=after_msg_id)
+            return await _chatroom_sys_msg(fallback["room_id"], content, after_msg_id, actor=actor)
         await db.execute(
             "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
             (msg_id, room_id, "system", content, now, att_json),
@@ -1423,7 +1474,7 @@ async def _process_background_wechat_commands(
             return full_text
 
         async def _save_chatroom_system(system_text: str):
-            await _chatroom_sys_msg(room_id, system_text, after_msg_id=ai_msg_id)
+            await _chatroom_sys_msg(room_id, system_text, after_msg_id=ai_msg_id, actor=sender)
 
         cleaned, _ = await process_wechat_outbound_commands(
             full_text,
@@ -1511,7 +1562,7 @@ async def _process_background_reply_commands(
     )
     if target_type == "chatroom":
         save_hug_system_message = lambda text: _chatroom_sys_msg(
-            source_id or "", text, after_msg_id=ai_msg_id
+            source_id or "", text, after_msg_id=ai_msg_id, actor=sender
         )
     else:
         save_hug_system_message = lambda text: _hug_pillow_sys_msg(

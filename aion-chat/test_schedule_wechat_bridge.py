@@ -94,6 +94,7 @@ class ScheduleWeChatBridgeTests(unittest.IsolatedAsyncioTestCase):
             "room-1",
             "本条为微信消息：Companion：去看手机亮没亮",
             after_msg_id="msg-1",
+            actor="connor",
         )
         record_route.assert_awaited_once_with({
             "source_type": "chatroom",

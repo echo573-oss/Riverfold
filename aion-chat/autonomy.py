@@ -388,12 +388,23 @@ async def append_idle_event(
     return event
 
 
-async def _latest_group_room_id() -> str | None:
+async def _latest_group_room_id(*actors: str) -> str | None:
+    """最近的群聊：主动醒来的内容只进没有其他居民、给出的原两人都在场的房间。"""
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT id FROM chatroom_rooms WHERE type='group' ORDER BY updated_at DESC LIMIT 1")
+        life = await scenes.life_room_filter(db, *actors)
+        cur = await db.execute(
+            f"SELECT r.id FROM chatroom_rooms r WHERE r.type='group' AND {life} ORDER BY r.updated_at DESC LIMIT 1")
         row = await cur.fetchone()
     return row["id"] if row else None
+
+
+async def _life_room_id(room_id: str | None, actor: str) -> str | None:
+    """最后活跃窗口还能不能接这位的生活消息（没有其他居民、本人在场）；不能就当作没有。"""
+    if not room_id:
+        return None
+    async with get_db() as db:
+        return room_id if await scenes.life_room(db, room_id, actor) else None
 
 
 async def _latest_connor_room_id() -> str | None:
@@ -515,13 +526,13 @@ async def _resolve_actor_timeline_kwargs(actor: str) -> dict:
                     }
                 return {
                     "conv_id": conv_id,
-                    "room_id": await _latest_group_room_id(),
+                    "room_id": await _latest_group_room_id(actor),
                     "include_group": True,
                     "include_peer_dm": include_peer_dm,
                 }
         except Exception:
             pass
-        return {"room_id": await _latest_group_room_id()}
+        return {"room_id": await _latest_group_room_id(actor)}
 
     try:
         active_room_id = (manager.get_connor_last_active() or "").strip() or await _latest_connor_room_id()
@@ -541,7 +552,7 @@ async def _resolve_actor_timeline_kwargs(actor: str) -> dict:
                     }
                 return {
                     "connor_room_id": active_room_id,
-                    "room_id": await _latest_group_room_id(),
+                    "room_id": await _latest_group_room_id(actor),
                     "include_group": True,
                     "include_peer_dm": include_peer_dm,
                 }
@@ -549,7 +560,7 @@ async def _resolve_actor_timeline_kwargs(actor: str) -> dict:
                 return _group_timeline_kwargs(active_room_id, include_cross)
     except Exception:
         pass
-    return {"room_id": await _latest_group_room_id()}
+    return {"room_id": await _latest_group_room_id(actor)}
 
 
 async def _actor_context(actor: str, limit: int = 30, *, include_history: bool = True) -> list[dict]:
@@ -704,22 +715,22 @@ async def _save_autonomy_monitor_card(actor: str, monitor_context) -> dict | Non
         else []
     )
 
+    # 监控画面只进本人在场、没有其他居民的房间；写入时房间变了，岚回私聊，Lumi 回最近能接的单聊或群聊。
     room_id = ""
     if actor == "connor":
-        room_id = manager.get_connor_last_active() or await _latest_connor_room_id() or ""
+        room_id = await _life_room_id(manager.get_connor_last_active(), actor) or await _latest_connor_room_id() or ""
     else:
         target = manager.get_aion_last_active()
         if target and target.startswith("chatroom:"):
-            room_id = target.split(":", 1)[1]
+            room_id = await _life_room_id(target.split(":", 1)[1], actor) or ""
     if room_id:
         from routes.chatroom import _save_msg
-        return await _save_msg(
-            room_id,
-            "system",
-            content,
-            attachments=attachments,
-            auto_tts=False,
-        )
+        try:
+            return await _save_msg(room_id, "system", content, attachments=attachments, auto_tts=False, life=True)
+        except residents.IdentityError:
+            retry = await _latest_connor_room_id() if actor == residents.COMPANION else None
+            if retry and retry != room_id:
+                return await _save_msg(retry, "system", content, attachments=attachments, auto_tts=False, life=True)
 
     if actor != "aion":
         return None
@@ -1164,7 +1175,8 @@ async def _save_autonomy_chatroom_message(room_id, sender, content, **kwargs):
             content, source_type="chatroom", source_id=room_id,
             sender=sender, source_msg_id=msg_id,
         )
-    return await _save_msg(room_id, sender, content, **kwargs)
+    # 上面的核对隔着指令处理，落库时在写事务里再核一次：期间有人加入就不写进去。
+    return await _save_msg(room_id, sender, content, life=True, **kwargs)
 
 
 async def _save_private_message(
@@ -1182,15 +1194,19 @@ async def _save_private_message(
         if not force_private:
             target = manager.get_aion_last_active()
             if target and target.startswith("chatroom:"):
-                room_id = target.split(":", 1)[1]
+                # 最后活跃的群聊有了其他居民（或写入时才有）就回私聊，不丢这条消息。
+                room_id = await _life_room_id(target.split(":", 1)[1], actor)
                 if room_id:
-                    return await _save_autonomy_chatroom_message(
-                        room_id,
-                        "aion",
-                        content,
-                        attachments=attachments or [],
-                        auto_tts=auto_tts,
-                    )
+                    try:
+                        return await _save_autonomy_chatroom_message(
+                            room_id,
+                            "aion",
+                            content,
+                            attachments=attachments or [],
+                            auto_tts=auto_tts,
+                        )
+                    except residents.IdentityError:
+                        pass
         return await _save_aion_private_message(
             content,
             attachments,
@@ -1200,16 +1216,25 @@ async def _save_private_message(
         from routes.chatroom import _get_or_create_connor_private_room
         room_id = await _get_or_create_connor_private_room()
     else:
-        room_id = manager.get_connor_last_active() or await _latest_connor_room_id()
+        room_id = await _life_room_id(manager.get_connor_last_active(), actor) or await _latest_connor_room_id()
     if not room_id:
         return None
-    return await _save_autonomy_chatroom_message(
-        room_id,
-        "connor",
-        content,
-        attachments=attachments or [],
-        auto_tts=auto_tts,
-    )
+    try:
+        return await _save_autonomy_chatroom_message(
+            room_id,
+            "connor",
+            content,
+            attachments=attachments or [],
+            auto_tts=auto_tts,
+        )
+    except residents.IdentityError:
+        # 写入时房间才有了其他居民：改投最近一个还能接的窗口，没有就显式失败。
+        retry = None if force_private else await _latest_connor_room_id()
+        if not retry or retry == room_id:
+            raise
+        return await _save_autonomy_chatroom_message(
+            retry, "connor", content, attachments=attachments or [], auto_tts=auto_tts,
+        )
 
 
 async def _send_wake_private_chat(actor: str, content: str) -> dict | None:
@@ -1305,19 +1330,23 @@ async def _create_autonomy_lounge_status(actor: str, friend_name: str):
     from sync_events import broadcast_synced
 
     actor_name = _actor_label(actor)
+
+    async def chatroom_status(room_id: str):
+        async with get_db() as db:
+            handle, message = await create_chatroom_status(db, room_id, actor_name, friend_name)
+        await broadcast_synced(manager, {"type": "chatroom_msg_created", "data": message})
+        return handle
+
+    # 串门状态只进本人在场、没有其他居民的房间；写入时房间变了，岚回私聊，Lumi 回最近能接的窗口。
     if actor == "aion":
         target = manager.get_aion_last_active()
         if target and target.startswith("chatroom:"):
-            room_id = target.split(":", 1)[1]
+            room_id = await _life_room_id(target.split(":", 1)[1], actor)
             if room_id:
-                async with get_db() as db:
-                    handle, message = await create_chatroom_status(
-                        db, room_id, actor_name, friend_name
-                    )
-                await broadcast_synced(
-                    manager, {"type": "chatroom_msg_created", "data": message}
-                )
-                return handle
+                try:
+                    return await chatroom_status(room_id)
+                except residents.IdentityError:
+                    pass
         conv_id, _model = await _latest_conversation()
         if not conv_id:
             return None
@@ -1328,17 +1357,14 @@ async def _create_autonomy_lounge_status(actor: str, friend_name: str):
         await manager.broadcast(event)
         return handle
 
-    room_id = manager.get_connor_last_active() or await _latest_connor_room_id()
+    room_id = await _life_room_id(manager.get_connor_last_active(), actor) or await _latest_connor_room_id()
     if not room_id:
         return None
-    async with get_db() as db:
-        handle, message = await create_chatroom_status(
-            db, room_id, actor_name, friend_name
-        )
-    await broadcast_synced(
-        manager, {"type": "chatroom_msg_created", "data": message}
-    )
-    return handle
+    try:
+        return await chatroom_status(room_id)
+    except residents.IdentityError:
+        retry = await _latest_connor_room_id()
+        return await chatroom_status(retry) if retry and retry != room_id else None
 
 
 async def _settle_autonomy_lounge_status(handle, report_message: dict | None) -> None:
@@ -1502,7 +1528,8 @@ async def _send_autonomy_group_message(
 ) -> dict | None:
     from routes.chatroom import _load_room_and_messages, _reply_aion, _reply_connor
 
-    room_id = await _latest_group_room_id()
+    # 两人互聊只在原两人都在、没有其他居民的群聊里。
+    room_id = await _latest_group_room_id(*residents.LEGACY_IDS)
     if not room_id:
         if require_room:
             raise RuntimeError("没有可用的群聊房间")

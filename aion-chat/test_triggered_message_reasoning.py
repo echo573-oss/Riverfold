@@ -169,6 +169,10 @@ class TriggeredMessageReasoningTests(unittest.IsolatedAsyncioTestCase):
             def _resolve_target(self, payload):
                 return {"type": "chatroom", "room_id": "room_test"}
 
+            async def _checked_target(self, payload):
+                # 位置提醒与日程同一套选房：替身房是原两人的默认名单，核对后仍回这个房间。
+                return self._resolve_target(payload), payload["origin"]
+
         fake_schedule_mgr = FakeScheduleManager()
 
         with ExitStack() as stack:
@@ -221,6 +225,10 @@ class TriggeredMessageReasoningTests(unittest.IsolatedAsyncioTestCase):
 
             def _resolve_target(self, payload):
                 return {"type": "chatroom", "room_id": "room_test"}
+
+            async def _checked_target(self, payload):
+                # 位置提醒与日程同一套选房：替身房是原两人的默认名单，核对后仍回这个房间。
+                return self._resolve_target(payload), payload["origin"]
 
         fake_schedule_mgr = FakeScheduleManager()
 

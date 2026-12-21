@@ -685,7 +685,7 @@ def apply_play(state: dict, player: str, action: str, cards: list[str], speech: 
 
 async def _game_room_filter(db) -> str:
     """牌局只接原两人都在、没有其他居民的群聊：上下文与结算都不进扩员房。"""
-    return " AND ".join([await scenes.life_room_filter(db, actor) for actor in residents.LEGACY_IDS])
+    return await scenes.life_room_filter(db, *residents.LEGACY_IDS)
 
 
 async def _latest_group_context() -> tuple[str, dict, list[dict]]:
@@ -1158,6 +1158,11 @@ async def announce_result():
 
     from routes.chatroom import _save_msg
 
-    msg = await _save_msg(room_id, "system", content, f"cm_{int(time.time() * 1000)}_ddz", attachments=attachments)
+    try:
+        # 选房到写入之间若房里加了其他居民，写事务里会拦下；这次不同步，牌局状态不变，可以再同步一次。
+        msg = await _save_msg(room_id, "system", content, f"cm_{int(time.time() * 1000)}_ddz", attachments=attachments,
+                              life=True)
+    except residents.IdentityError:
+        return {"ok": False, "error": "群聊成员刚有变化，结算没有同步，请再试一次", "state": _public_state(state)}
     spawn(_trigger_group_replies(room_id))
     return {"ok": True, "roomId": room_id, "message": msg, "state": _public_state(state)}

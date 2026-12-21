@@ -1,18 +1,22 @@
 """One public summary per closed table; hidden cards and dice stay at the table."""
+import resident_scenes as scenes
 import tabletop
 
 
 async def last_active_group():
+    """战报落到最近有主人发言的群聊；有其他居民的房间不接（钱包与牌局结果是生活内容）。"""
     from database import get_db
     async with get_db() as db:
-        cur = await db.execute("""
+        life = await scenes.life_room_filter(db)
+        cur = await db.execute(f"""
             SELECT r.id FROM chatroom_rooms r JOIN chatroom_messages m ON m.room_id=r.id
-            WHERE r.type='group' AND m.sender='user' AND r.id NOT GLOB 'billiards_*'
+            WHERE r.type='group' AND m.sender='user' AND r.id NOT GLOB 'billiards_*' AND {life}
             ORDER BY m.created_at DESC LIMIT 1
         """)
         row = await cur.fetchone()
         if not row:
-            cur = await db.execute("SELECT id FROM chatroom_rooms WHERE type='group' AND id NOT GLOB 'billiards_*' ORDER BY updated_at DESC LIMIT 1")
+            cur = await db.execute("SELECT r.id FROM chatroom_rooms r WHERE r.type='group' AND r.id NOT GLOB 'billiards_*' "
+                                   f"AND {life} ORDER BY r.updated_at DESC LIMIT 1")
             row = await cur.fetchone()
         return {'type': 'chatroom', 'id': row[0]} if row else None
 

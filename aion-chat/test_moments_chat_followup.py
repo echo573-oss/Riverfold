@@ -89,6 +89,7 @@ class LastActiveChatRoutingTests(unittest.IsolatedAsyncioTestCase):
             "room_active",
             "connor",
             "我看到你的朋友圈了。",
+            life=True,
             attachments=[],
             auto_tts=True,
         )
@@ -113,6 +114,7 @@ class LastActiveChatRoutingTests(unittest.IsolatedAsyncioTestCase):
             "room_active",
             "connor",
             "刚才接待了一位朋友。",
+            life=True,
             attachments=[attachment],
             auto_tts=False,
         )

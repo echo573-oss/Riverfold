@@ -144,6 +144,9 @@ async def other():
     async def nested():
         await scenes.check_room(db, room_id, actor)
     await db.execute("REPLACE INTO chatroom_messages VALUES (?)")
+async def life():
+    await scenes.require_life_room(db, room_id, "system")
+    await db.execute("INSERT INTO chatroom_messages VALUES (?)")
 """)
             hits = self.guard.check_resident_boundaries(root, [path])
             self.assertEqual([(v.message, v.line) for v in hits], [("room_write", 6), ("room_write", 11)])

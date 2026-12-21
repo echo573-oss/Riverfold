@@ -4,9 +4,11 @@ import resident_scenes as scenes
 import time
 
 
-async def last_active_window():
+async def last_active_window(*, report: bool = False):
+    """主人最后发言的窗口。report=True 给战报用：有其他居民的房间不算（悬浮窗聊天仍按原窗口）。"""
     from database import get_db
     async with get_db() as db:
+        life = await scenes.life_room_filter(db) if report else "1=1"
         candidates = []
         # Compare actual user sends. Startup can re-stamp older inferred routes,
         # and AI replies/result cards must never steal the user's last window.
@@ -17,9 +19,9 @@ async def last_active_window():
         row = await cur.fetchone()
         if row:
             candidates.append((row[1], {'type': 'private', 'id': row[0]}))
-        cur = await db.execute("""
+        cur = await db.execute(f"""
             SELECT m.room_id,m.created_at FROM chatroom_messages m JOIN chatroom_rooms r ON r.id=m.room_id
-            WHERE m.sender='user' AND r.type IN ('group','connor_1v1') AND r.id NOT GLOB 'billiards_*'
+            WHERE m.sender='user' AND r.type IN ('group','connor_1v1') AND r.id NOT GLOB 'billiards_*' AND {life}
             ORDER BY m.created_at DESC LIMIT 1
         """)
         row = await cur.fetchone()
@@ -37,7 +39,8 @@ async def last_active_window():
                     candidates.append((updated, {'type': 'private', 'id': private[0]}))
                 continue
             room_id = value.split(':', 1)[1] if value.startswith('chatroom:') else value
-            cur = await db.execute("SELECT id FROM chatroom_rooms WHERE id=? AND type IN ('group','connor_1v1') AND id NOT GLOB 'billiards_*'", (room_id,))
+            cur = await db.execute("SELECT r.id FROM chatroom_rooms r WHERE r.id=? AND r.type IN ('group','connor_1v1') "
+                                   f"AND r.id NOT GLOB 'billiards_*' AND {life}", (room_id,))
             if await cur.fetchone():
                 candidates.append((updated, {'type': 'chatroom', 'id': room_id}))
         return max(candidates, key=lambda c: c[0])[1] if candidates else None
@@ -65,8 +68,11 @@ async def save_result_card(game, result, target, labels):
     return await save_chat_card(f"pool_result_{game['id']}_{result['rack']}", content, attachments, target)
 
 
-async def save_chat_card(message_id, content, attachments, target):
-    """Persist a compact game report using the same routing and sync as daily chat."""
+async def save_chat_card(message_id, content, attachments, target, *, rerouted=False):
+    """Persist a compact game report using the same routing and sync as daily chat.
+
+    存下的目标房在写入时有了其他居民（或已不存在）时，改投主人现在最近的、能接战报的窗口，不丢这张卡片。
+    """
     from database import get_db
     from sync_events import append_sync_event, broadcast_synced
     from ws import manager
@@ -88,8 +94,16 @@ async def save_chat_card(message_id, content, attachments, target):
             await db.execute('UPDATE conversations SET updated_at=? WHERE id=?', (now, target['id']))
             event_type = 'msg_created'
         else:
+            # 与写入同一个写事务里核对：期间有人加入也不会把战报写进扩员房。
+            await db.execute('BEGIN IMMEDIATE')
             try:
-                await scenes.check_room(db, target['id'], "system")
+                await scenes.require_life_room(db, target['id'], "system")
+            except scenes.ExpandedRoom:
+                await db.rollback()
+                fallback = None if rerouted else await last_active_window(report=True)
+                if not fallback or fallback == target:
+                    return False
+                return await save_chat_card(message_id, content, attachments, fallback, rerouted=True)
             except scenes.IdentityError:
                 return False
             message.update(room_id=target['id'], sender='system')

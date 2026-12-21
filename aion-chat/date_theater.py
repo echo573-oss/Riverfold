@@ -484,13 +484,15 @@ async def _latest_private_target(db, *, private_label: str) -> dict:
 
 
 async def _latest_chatroom_target(db, *, room_type: str, label: str) -> dict | None:
+    # 没指定具体房间时，约会记录不进有其他居民的房间。
+    life = await scenes.life_room_filter(db)
     cur = await db.execute(
-        """
+        f"""
         SELECT r.id, r.title, r.type, r.updated_at,
                MAX(CASE WHEN m.sender != 'system' THEN m.created_at END) AS last_chat_at
         FROM chatroom_rooms r
         LEFT JOIN chatroom_messages m ON m.room_id = r.id
-        WHERE r.type = ?
+        WHERE r.type = ? AND {life}
         GROUP BY r.id
         ORDER BY CASE WHEN last_chat_at IS NULL THEN 0 ELSE 1 END DESC,
                  COALESCE(last_chat_at, r.updated_at, 0) DESC,
@@ -564,8 +566,10 @@ async def list_summary_sync_targets(db, *, private_label: str, ai_name: str = ""
 
 
 async def find_last_chat_target(db, *, private_label: str) -> dict:
+    # 没指定目标时同步到最后聊天的窗口；有其他居民的房间不算。
+    life = await scenes.life_room_filter(db)
     cur = await db.execute(
-        """
+        f"""
         SELECT 'private' AS target_type, conv_id AS target_id, created_at, NULL AS label
         FROM messages
         WHERE role='user'
@@ -573,7 +577,7 @@ async def find_last_chat_target(db, *, private_label: str) -> dict:
         SELECT 'chatroom' AS target_type, m.room_id AS target_id, m.created_at, r.title AS label
         FROM chatroom_messages m
         JOIN chatroom_rooms r ON r.id = m.room_id
-        WHERE m.sender='user'
+        WHERE m.sender='user' AND {life}
         ORDER BY created_at DESC
         LIMIT 1
         """

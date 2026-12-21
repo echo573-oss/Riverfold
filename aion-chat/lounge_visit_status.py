@@ -92,7 +92,14 @@ async def create_chatroom_status(
     created_at = time.time()
     attachments = _attachments(status_id, actor, friend, after_msg_id)
     content = f"{actor} 正在前往拜访 {friend}…"
-    await scenes.check_room(db, room_id, "system")
+    # 串门状态是生活内容：与写入同一个写事务里核对房里没有其他居民。
+    if not db.in_transaction:
+        await db.execute("BEGIN IMMEDIATE")
+    try:
+        await scenes.require_life_room(db, room_id, "system")
+    except scenes.IdentityError:
+        await db.rollback()
+        raise
     await db.execute(
         "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
         (
