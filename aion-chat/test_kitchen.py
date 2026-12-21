@@ -2,6 +2,7 @@ import json
 import tempfile
 import time
 import unittest
+import scene_migration
 from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -163,8 +164,11 @@ class KitchenTests(KitchenFixture):
         from context_builder import _is_model_visible_timeline_message, render_merged_timeline
         async with self.connect() as db:
             await db.execute('CREATE TABLE chatroom_rooms (id TEXT PRIMARY KEY,type TEXT,updated_at REAL)')
+            await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
             await db.execute('CREATE TABLE chatroom_messages (id TEXT PRIMARY KEY,room_id TEXT,sender TEXT,content TEXT,attachments TEXT,created_at REAL)')
-            await db.execute("INSERT INTO chatroom_rooms VALUES ('family','group',0)")
+            await db.execute("INSERT INTO chatroom_rooms(id, type, updated_at) VALUES ('family','group',0)")
             await db.commit()
         epoch=(await self.k.state())['epoch']
         lunch={'meal':'lunch','name':'西兰花炒虾仁','minutes':15,'ingredients':[{'name':'虾仁','amount':.5,'unit':'袋'}],'steps':['炒熟。']}

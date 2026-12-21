@@ -2,6 +2,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+import scene_migration
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -36,6 +37,9 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
                     CREATE TABLE chatroom_rooms(id PRIMARY KEY,type,updated_at);
                     INSERT INTO chatroom_rooms VALUES ('room','group',0);
                 """)
+                await conn.commit()
+                # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+                await scene_migration.migrate(conn)
                 await retry.init_storage(conn)
                 await conn.commit()
             paths = [root/'a.png', root/'b.png']

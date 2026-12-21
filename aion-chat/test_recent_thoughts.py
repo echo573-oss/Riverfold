@@ -1,6 +1,7 @@
 import tempfile
 import time
 import unittest
+import scene_migration
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -793,6 +794,9 @@ class LanThoughtMemoryTests(unittest.IsolatedAsyncioTestCase):
                 CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, title TEXT);
                 CREATE TABLE IF NOT EXISTS chatroom_rooms (id TEXT PRIMARY KEY, type TEXT, updated_at REAL);
             """)
+            await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
             for tbl in ("messages", "chatroom_messages"):
                 cols = {r[1] for r in await (await db.execute(f"PRAGMA table_info({tbl})")).fetchall()}
                 if "attachments" not in cols:

@@ -1,5 +1,8 @@
 """居民目录与存量协议适配。名字只用于显示；注册、在住和入口准入是三件事。"""
+import json
+import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 from uuid import UUID, uuid4
 
 
@@ -11,20 +14,27 @@ class IdentityError(ValueError):
 # 唯一保留旧标识和旧字段含义的适配边界。新居民不分配这些槽位。
 PRIMARY, COMPANION = "aion", "connor"
 LEGACY_IDS = (PRIMARY, COMPANION)
-COVERAGE = {PRIMARY: "main", COMPANION: "second"}
 SENTINEL_KEYS = {PRIMARY: "main_ai", COMPANION: "second_ai"}
 
 
 @dataclass(frozen=True)
 class Resident:
+    """目录只描述数据：稳定 ID、显示名、在住与否、人格原文和聊天线路绑定。
+
+    旧两人的人格与线路仍读原配置（具名兼容绑定），这里的 persona/route 只对新居民生效。
+    """
     name: str
     id: str = field(default_factory=lambda: str(uuid4()))
     active: bool = True
+    persona: str = ""
+    route: str = ""
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not self.name.strip() or type(self.active) is not bool:
             raise IdentityError()
         if not isinstance(self.id, str) or (self.id not in LEGACY_IDS and not _uuid(self.id)):
+            raise IdentityError()
+        if not isinstance(self.persona, str) or not isinstance(self.route, str):
             raise IdentityError()
 
 
@@ -56,7 +66,48 @@ class Directory:
 
 
 # 存量默认名仅供原配置缺失时显示，不参与身份校验。
-DIRECTORY = Directory([Resident("AI", PRIMARY), Resident("第二AI", COMPANION)])
+_BUILTIN = (Resident("AI", PRIMARY), Resident("第二AI", COMPANION))
+# 新居民只登记在数据目录的这份文件里；文件不存在时只有原有两位。
+DIRECTORY_FILE = "residents.json"
+_ENTRY_FIELDS = {"id", "name", "active", "persona", "route"}
+
+
+def load_directory(path) -> Directory:
+    """读取登记文件：内置原有两位，再加文件里的居民。任何一条无效都整份拒绝，不挑着收。"""
+    records = list(_BUILTIN)
+    path = Path(path)
+    if path.exists():
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        entries = payload.get("residents") if isinstance(payload, dict) else None
+        if not isinstance(entries, list):
+            raise IdentityError("居民登记文件格式无效")
+        for entry in entries:
+            if not isinstance(entry, dict) or set(entry) - _ENTRY_FIELDS or entry.get("id") in LEGACY_IDS:
+                raise IdentityError("居民登记文件格式无效")
+            records.append(Resident(entry.get("name"), entry.get("id"), entry.get("active", True),
+                                    entry.get("persona", ""), entry.get("route", "")))
+    return Directory(records)
+
+
+def _registered_directory() -> Directory:
+    import config
+    path = Path(config.DATA_DIR) / DIRECTORY_FILE
+    try:
+        return load_directory(path)
+    except (IdentityError, OSError, ValueError) as exc:
+        # 登记文件坏了只停用新居民：引用他们的房间会在成员核对时拒绝，原有两位照常。
+        logging.getLogger(__name__).error("居民登记文件无效，只启用原有两位：%s", type(exc).__name__)
+        return Directory(_BUILTIN)
+
+
+def reload_directory() -> Directory:
+    """重新读取登记文件（启动时与测试里模拟重启用）。"""
+    global DIRECTORY
+    DIRECTORY = _registered_directory()
+    return DIRECTORY
+
+
+DIRECTORY = _registered_directory()
 
 
 def other(actor: str) -> str:
@@ -96,23 +147,61 @@ def private_reply_actor(message: dict) -> str:
     return actor
 
 
+def display_name(key: str, configured: dict | None = None) -> str:
+    """显示名：configured 里有的（原两人与主人读原配置）照用；其余登记过的居民（含已停用）
+    按目录显示名；未知标识原样返回。"""
+    if configured and key in configured:
+        return configured[key]
+    try:
+        return DIRECTORY.history(key).name
+    except IdentityError:
+        return key
+
+
+def stream_prefix(actor: str) -> str:
+    """流式事件名前缀：旧客户端只认原两个槽位的 aion_/connor_ 事件，其余居民用通用名并带 sender。"""
+    DIRECTORY.require(actor)
+    return actor if actor in LEGACY_IDS else "resident"
+
+
+def message_id(actor: str, now: float) -> str:
+    """回复消息 ID：旧两人沿用原格式；其余居民带随机后缀，首字母相同也不会撞号。"""
+    DIRECTORY.require(actor)
+    if actor in LEGACY_IDS:
+        return f"cm_{int(now * 1000)}_{actor[:1]}"
+    return f"cm_{int(now * 1000)}_r{uuid4().hex[:12]}"
+
+
+def is_self(sender: str, actor: str) -> bool:
+    """时间线里的这条发言是否出自 actor 本人；旧私聊的 assistant 只代表原主槽。"""
+    return sender == actor or (sender == "assistant" and actor == PRIMARY)
+
+
+# 旧两人的人格来源是具名兼容绑定：原主槽读世界书（含系统提示与本机个性化指令），
+# 原第二槽读聊天室配置的人设。新居民只读自己登记的人格原文。
+WORLDBOOK_PERSONA, CHATROOM_PERSONA, DIRECTORY_PERSONA = "worldbook", "chatroom_config", "directory"
+_PERSONA_SOURCES = {PRIMARY: WORLDBOOK_PERSONA, COMPANION: CHATROOM_PERSONA}
+
+
+def persona_source(actor: str) -> str:
+    DIRECTORY.require(actor)
+    return _PERSONA_SOURCES.get(actor, DIRECTORY_PERSONA)
+
+
+def persona_text(actor: str) -> str:
+    """新居民登记的人格原文；旧两人不走这里。"""
+    if persona_source(actor) != DIRECTORY_PERSONA:
+        raise IdentityError()
+    return DIRECTORY.history(actor).persona
+
+
 def voice_actor(sender: str) -> str:
     if sender in ("assistant", "ai"):
         return require_actor(PRIMARY)
     return require_actor(sender)
 
 
-def coverage_key(actor: str) -> str:
-    return COVERAGE[require_actor(actor)]
-
-
 def schedule_actor(origin: str) -> str:
     # 主人建立的日程沿用旧主私聊的提醒线路，不改作者。
     return require_actor(PRIMARY if origin == "user" else origin)
 
-
-def require_coverage(owner: str) -> str:
-    for key, value in COVERAGE.items():
-        if owner == value:
-            return coverage_key(key)
-    raise IdentityError()

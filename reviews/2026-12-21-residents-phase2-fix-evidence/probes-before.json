@@ -1,0 +1,54 @@
+{
+  "P_A1_source_crash_and_uuid_leak": {
+    "get_memory_source": "KeyError: '5b0f4f3e-9d5c-4c4e-8f43-6f4f1c1b2a77'",
+    "memory_library_names": [
+      "你",
+      "5b0f4f3e-9d5c-4c4e-8f43-6f4f1c1b2a77"
+    ],
+    "raw_uuid_in_connor_prompt_evidence": true,
+    "raw_uuid_in_aion_prompt_evidence": true
+  },
+  "P_A2_post_sentinel_leak_to_absent_aion_private": {
+    "source_audience_lane": "group",
+    "leaked_into_aion_private_context": true,
+    "aion_private_profile_excerpt": "以下是基于近期聊天记录整理的你的近期生活与待办，供参考。\n【待办与安排】\n- 苏黎世出差/12-21：下周三去苏黎世签保密协议"
+  },
+  "P_A3_cross_room_recall_and_active_search_leak": {
+    "memory_summary_entered_room_B_with_connor": true,
+    "verbatim_raw_quote_ZETA771_entered_room_B_with_connor": false,
+    "active_memory_search_returned_room_C_secret": true
+  },
+  "P_A4_rejoin_absent_interval_leaks": {
+    "normal_timeline_hides_ZETA771": true,
+    "tool_followup_leaks_ZETA771_to_connor": true,
+    "window_toc_leaks_absent_chapter_to_connor": true
+  },
+  "P_A5_reply_once_after_join_memory_drop_and_prejoin_query": {
+    "prejoin_message_passed_as_recall_query": true,
+    "sage_reply_saved": [
+      "很高兴加入大家！"
+    ],
+    "sage_explicit_memory_saved_count": 0
+  },
+  "P_A6_memory_timestamps_pending_vectors_and_digest_drop": {
+    "missing_source_ids_digest_outcome": {
+      "ok": true,
+      "processed": 6,
+      "created": 0
+    },
+    "missing_source_ids_permanently_covered_count": 2,
+    "digested_memory_source_start_end_ts": [
+      null,
+      null
+    ],
+    "recorded_in_pending_vectors": [],
+    "found_by_backfill_missing_vectors": []
+  },
+  "P_A7_trigger_nonmember_raw_insert_allowed": true,
+  "P_A8_roster_changed_aborts_remaining_valid_speakers": {
+    "speakers_attempted": [
+      "5b0f4f3e-9d5c-4c4e-8f43-6f4f1c1b2a77"
+    ],
+    "messages_saved_after_race": []
+  }
+}

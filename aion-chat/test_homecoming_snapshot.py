@@ -2,6 +2,7 @@ import json
 import sys
 import tempfile
 import unittest
+import scene_migration
 from pathlib import Path
 
 import aiosqlite
@@ -62,12 +63,15 @@ class HomecomingSnapshotTests(unittest.IsolatedAsyncioTestCase):
                 );
                 """
             )
+            await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
             await db.execute(
                 "INSERT INTO conversations VALUES (?,?,?,?,?)",
                 ("conv-main", "Main", "cloud-model", self.now - 1000, self.now - 10),
             )
             await db.executemany(
-                "INSERT INTO chatroom_rooms VALUES (?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO chatroom_rooms(id, title, type, aion_persona, connor_persona, context_minutes, ai_chat_rounds, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
                 [
                     ("room-second", "Second", "connor_1v1", "", "", 30, 1,
                      self.now - 1000, self.now - 10),
@@ -100,7 +104,7 @@ class HomecomingSnapshotTests(unittest.IsolatedAsyncioTestCase):
                 "INSERT INTO messages VALUES (?,?,?,?,?,?)", recent_rows
             )
             await db.executemany(
-                "INSERT INTO chatroom_messages VALUES (?,?,?,?,?,?)",
+                "INSERT INTO chatroom_messages(id, room_id, sender, content, attachments, created_at) VALUES (?,?,?,?,?,?)",
                 [
                     ("second-1", "room-second", "user", "hello", "[]", self.now - 8),
                     ("group-1", "room-group", "connor", "group hello", "[]", self.now - 7),

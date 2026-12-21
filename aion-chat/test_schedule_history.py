@@ -1,6 +1,7 @@
 import sys
 import tempfile
 import unittest
+import scene_migration
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
@@ -294,6 +295,9 @@ class ScheduleHistoryRuntimeRaceTests(unittest.IsolatedAsyncioTestCase):
                   ('monitor','monitor','2001-01-01 00:00','测试',1,'active','aion','direct',NULL),
                   ('invalid','alarm','2001-01-01 00:00','无效',1,'active','foreign','',NULL);
             """)
+            await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
             await db.execute("INSERT INTO schedules VALUES ('idle',?,'2001-01-01 00:00','',1,'active','connor','',NULL)",
                              (pc.PROACTIVE_TYPE,))
             await db.commit()

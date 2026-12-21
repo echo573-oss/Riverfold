@@ -1,5 +1,6 @@
 import time
 import unittest
+import scene_migration
 from unittest.mock import AsyncMock, patch
 
 import capabilities
@@ -226,6 +227,7 @@ class PromptOptimizationTests(unittest.IsolatedAsyncioTestCase):
             patch.object(capabilities, "is_capability_enabled", return_value=True),
             patch.object(capabilities, "_is_web_search_available", return_value=True),
             patch.object(chatroom_routes, "_load_room_and_messages", new=AsyncMock(return_value=({"id": "r1", "type": "connor_1v1"}, sample_msgs))),
+            patch.object(chatroom_routes, "_room_roster", new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "connor_1v1"))),
             patch.object(chatroom_routes, "_stream_connor_model", new=fake_connor_stream),
             patch.object(chatroom_routes, "_save_msg", new=AsyncMock()),
             patch("schedule._process_background_reply_commands", new=AsyncMock(side_effect=lambda t, **_kw: t)),

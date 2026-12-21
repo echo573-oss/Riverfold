@@ -3387,6 +3387,37 @@ async def get_scope_toc_revision(scope_type: str, scope_id: str) -> tuple[int, s
             await db.rollback()
 
 
+# 访客模式的读者：没有记忆库，也不是任何房间的成员。
+GUEST_READER = "guest"
+
+
+async def _reader_chapter_ids(db: aiosqlite.Connection, room_id: str, actor: str,
+                              rows: list[dict[str, Any]]) -> set[str]:
+    """聊天室章节只注入给整段都在场的读者：起止消息落在本人同一段在场区间里；
+    中途缺席、加入前或起止消息已不在的章节不带。"""
+    import resident_scenes as scenes
+    if actor == GUEST_READER or not await scenes.has_members(db):
+        # 访客模式不是房间成员、也没有记忆库，沿用原章节规则（目前没有生产调用方）；成员表还没建的旧库谈不上缺席。
+        return {str(r["id"]) for r in rows}
+    try:
+        current = await scenes.roster(db, room_id)
+    except scenes.IdentityError:
+        return set()
+    ids = list(dict.fromkeys(i for r in rows for i in (r.get("start_msg_id"), r.get("end_msg_id")) if i))
+    seqs: dict[str, Any] = {}
+    if ids:
+        cur = await db.execute(
+            "SELECT id, seq FROM chatroom_messages WHERE room_id=? AND id IN (SELECT value FROM json_each(?))",
+            (room_id, json.dumps(ids)),
+        )
+        seqs = {str(r[0]): r[1] for r in await cur.fetchall()}
+    return {
+        str(r["id"]) for r in rows
+        if any(s.member == actor and s.covers(seqs.get(r.get("start_msg_id"))) and s.covers(seqs.get(r.get("end_msg_id")))
+               for s in current.stints)
+    }
+
+
 async def _load_eligible_toc_chapters_snapshot(
     scope_type: str,
     scope_id: str,
@@ -3417,6 +3448,8 @@ async def _load_eligible_toc_chapters_snapshot(
             scope_msg_ids = await _resolve_scope_matching_msg_ids(
                 db, scope_type, scope_id, covered_memories,
             )
+            present_ids = (await _reader_chapter_ids(db, scope_id, actor_clean, all_rows)
+                           if scope_type == "chatroom" else None)
         finally:
             await db.rollback()
 
@@ -3442,6 +3475,9 @@ async def _load_eligible_toc_chapters_snapshot(
 
     eligible_l0: list[dict[str, Any]] = []
     eligible_l1: list[dict[str, Any]] = []
+    def _reader_present(ch: dict[str, Any]) -> bool:
+        return present_ids is None or ch.get("id") in present_ids
+
     for ch in all_rows:
         if ch.get("status") != "active":
             continue
@@ -3450,12 +3486,12 @@ async def _load_eligible_toc_chapters_snapshot(
         if int(ch.get("level") or 0) == 1:
             kids = children_by_parent.get(ch["id"], [])
             if not kids or any(
-                k.get("status") != "active" or _touches_timeline(k)
+                k.get("status") != "active" or _touches_timeline(k) or not _reader_present(k)
                 for k in kids
             ):
                 continue
             eligible_l1.append(ch)
-        else:
+        elif _reader_present(ch):
             eligible_l0.append(ch)
 
     return eligible_l0, eligible_l1, digest_anchor, scope_msg_ids, inject_mode, rev_token

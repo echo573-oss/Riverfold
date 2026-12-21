@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+import scene_migration
 from unittest.mock import AsyncMock, patch
 
 import aiosqlite
@@ -55,6 +56,7 @@ class ChatroomActiveMemoryCommandTest(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(chatroom, "is_capability_enabled", return_value=True),
             patch.object(chatroom, "_get_room_type", AsyncMock(return_value="group")),
+            patch.object(chatroom, "_room_roster", new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "group"))),
             patch.object(chatroom, "_chatroom_sys_msg", save_status),
             patch.object(chatroom, "_name_for_identity", return_value="星野"),
         ):
@@ -80,6 +82,7 @@ class ChatroomActiveMemoryCommandTest(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(chatroom, "is_capability_enabled", return_value=True),
             patch.object(chatroom, "_get_room_type", AsyncMock(return_value="group")),
+            patch.object(chatroom, "_room_roster", new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "group"))),
             patch.object(chatroom, "_chatroom_sys_msg", save_status),
             patch.object(chatroom, "_name_for_identity", return_value="星野"),
         ):
@@ -103,6 +106,8 @@ class ChatroomActiveMemoryCommandTest(unittest.IsolatedAsyncioTestCase):
                 await db.execute("CREATE TABLE chatroom_rooms (id TEXT, type TEXT)")
                 await db.execute("INSERT INTO chatroom_rooms VALUES ('room-1','group')")
                 await db.commit()
+                # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+                await scene_migration.migrate(db)
 
             with (
                 patch.object(chatroom, "get_db", side_effect=lambda: aiosqlite.connect(db_path)),
@@ -215,6 +220,7 @@ class ChatroomFollowupAndAiChatTests(unittest.IsolatedAsyncioTestCase):
                 "_load_room_and_messages",
                 new=AsyncMock(return_value=({"id": "room-1", "type": "group", "context_minutes": 30}, msgs)),
             ),
+            patch.object(chatroom, "_room_roster", new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "group"))),
             patch.object(chatroom, "get_chatroom_names", return_value=("小F", "Aion", "Connor")),
             patch.object(chatroom, "build_context_segments", side_effect=fake_segments),
             patch.object(chatroom, "append_now_playing_state", new=AsyncMock()),
@@ -262,6 +268,7 @@ class ChatroomFollowupAndAiChatTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(chatroom, "_load_room_and_messages", new=AsyncMock(side_effect=lambda *_a, **_k: ({"id": "room-1", "type": "group", "context_minutes": 30}, list(msgs_no_new_user)))),
+            patch.object(chatroom, "_room_roster", new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "group"))),
             patch.object(chatroom, "load_chatroom_config", return_value={"reply_order": "aion"}),
             patch.object(chatroom, "_reply_aion", side_effect=fake_aion_1),
             patch.object(chatroom, "_reply_connor", side_effect=fake_connor_1),
@@ -294,6 +301,7 @@ class ChatroomFollowupAndAiChatTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(chatroom, "_load_room_and_messages", new=AsyncMock(side_effect=lambda *_a, **_k: ({"id": "room-1", "type": "group", "context_minutes": 30}, list(msgs_with_new_user)))),
+            patch.object(chatroom, "_room_roster", new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "group"))),
             patch.object(chatroom, "load_chatroom_config", return_value={"reply_order": "aion"}),
             patch.object(chatroom, "_reply_aion", side_effect=fake_aion_2),
             patch.object(chatroom, "_reply_connor", side_effect=fake_connor_2),

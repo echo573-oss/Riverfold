@@ -13,7 +13,14 @@
     "test_db_connection.py",
     "test_guard_check.py",
     "test_residents.py",
-    "test_resident_context.py"
+    "test_resident_context.py",
+    "test_scene_migration.py",
+    "test_scene_membership.py",
+    "test_resident_runtime.py",
+    "test_resident_group.py",
+    "test_resident_memory.py",
+    "test_resident_audience.py",
+    "test_resident_life_rooms.py"
   ],
   "mainPytest": [
     "test_asset_manifest.py",

@@ -1,0 +1,168 @@
+{
+  "R1_workspace_route_checks": {
+    "direct_codex_aion": {
+      "blocked_by_require_scene_route": true,
+      "error": "有其他居民的房间里只走接口线路：这条线路不可用或会读本机文件，请给这个房间换一条接口线路"
+    },
+    "direct_codex_connor": {
+      "blocked_by_require_scene_route": true,
+      "error": "有其他居民的房间里只走接口线路：这条线路不可用或会读本机文件，请给这个房间换一条接口线路"
+    },
+    "direct_kiro_aion": {
+      "blocked_by_require_scene_route": true,
+      "error": "有其他居民的房间里只走接口线路：这条线路不可用或会读本机文件，请给这个房间换一条接口线路"
+    },
+    "direct_agy_acp_aion": {
+      "blocked_by_require_scene_route": true,
+      "error": "有其他居民的房间里只走接口线路：这条线路不可用或会读本机文件，请给这个房间换一条接口线路"
+    },
+    "legacy_alias_agy_acp_aion": {
+      "blocked_by_require_scene_route": true,
+      "error": "有其他居民的房间里只走接口线路：这条线路不可用或会读本机文件，请给这个房间换一条接口线路"
+    },
+    "legacy_alias_agy_acp_connor": {
+      "blocked_by_require_scene_route": true,
+      "error": "有其他居民的房间里只走接口线路：这条线路不可用或会读本机文件，请给这个房间换一条接口线路"
+    },
+    "effort_suffix_agy_cli_aion": {
+      "blocked_by_require_scene_route": true,
+      "error": "有其他居民的房间里只走接口线路：这条线路不可用或会读本机文件，请给这个房间换一条接口线路"
+    },
+    "stale_unknown_key_aion": {
+      "blocked_by_require_scene_route": true,
+      "error": "有其他居民的房间里只走接口线路：这条线路不可用或会读本机文件，请给这个房间换一条接口线路"
+    },
+    "stale_unknown_key_connor": {
+      "blocked_by_require_scene_route": true,
+      "error": "有其他居民的房间里只走接口线路：这条线路不可用或会读本机文件，请给这个房间换一条接口线路"
+    },
+    "gemini_cli_direct": {
+      "blocked_by_require_scene_route": true,
+      "error": "有其他居民的房间里只走接口线路：这条线路不可用或会读本机文件，请给这个房间换一条接口线路"
+    },
+    "valid_api_aion": {
+      "blocked_by_require_scene_route": false,
+      "route_resolved": "DeepSeek V4.1 Flash",
+      "stream_ai_resolves_to": "DeepSeek V4.1 Flash",
+      "stream_ai_provider": "deepseek",
+      "deprecated": false
+    }
+  },
+  "R2_life_feature_bypasses": {
+    "schedule_save_to_chatroom_allowed_expanded_room": true,
+    "schedule_save_to_chatroom_landed_in": "private:conv_p",
+    "location_target_on_expanded_last_active": {
+      "target": {
+        "type": "chatroom",
+        "room_id": "room_A"
+      },
+      "check_room_passed": true
+    },
+    "location_checked_target_on_expanded_last_active": [
+      {
+        "type": "private"
+      },
+      "aion"
+    ],
+    "tabletop_report_target_and_saved": {
+      "target": {
+        "type": "chatroom",
+        "id": "room_D"
+      },
+      "saved_into_expanded_room": false,
+      "landed_in": "room_D"
+    },
+    "billiards_stale_target_rerouted_to": "room_D",
+    "billiards_report_target_and_saved": {
+      "target": {
+        "type": "chatroom",
+        "id": "room_D"
+      },
+      "saved_into_expanded_room": false,
+      "landed_in": "room_D"
+    },
+    "kitchen_notice_landed_in": "room_D",
+    "wishes_group_room": "room_B",
+    "autonomy_latest_group_room_id": "room_D",
+    "autonomy_lounge_status_target": {
+      "channel": "private",
+      "scope_id": "conv_p",
+      "message_id": "msg_1797862689419826000_lounge_status",
+      "status_id": "d8ff0396b0014e279884d11426c1dbf7"
+    }
+  },
+  "R3_audience_and_backfill": {
+    "profile_lanes_4_rooms": {
+      "chatroom:m_b_u": "group",
+      "chatroom:m_c_sec": "aion",
+      "chatroom:m_d_sec": "connor"
+    },
+    "P_A3_private_vs_group_and_private_sharing": {
+      "fts_ZETA771_private_hits": 1,
+      "fts_ZETA771_room_B_hits": 0,
+      "fts_PRIV888_room_A_expanded_hits": 0,
+      "fts_PRIV888_room_B_pair_hits": 1,
+      "fts_connor1v1_for_aion_in_B_hits": 0,
+      "fts_aion_priv_for_connor_in_B_hits": 0,
+      "ams_history_ZETA771_private": true,
+      "ams_history_ZETA771_room_B": false,
+      "ams_summary_room_B_hits": [],
+      "ams_PRIV888_in_expanded_room_A": false,
+      "open_chatroom_msg_in_B": 0,
+      "open_memory_in_B": 0,
+      "open_private_mem_in_A": 0
+    },
+    "rejoin_room_C_semantics": {
+      "aion_admits_own_room_C_absent_mem_after_connor_rejoins": true,
+      "connor_sees_m_c_sec_after_rejoin": []
+    },
+    "P_A6_vector_backfill": {
+      "before_has_embedding": false,
+      "source_ts": [
+        1700000200.0,
+        1700000200.0
+      ],
+      "found_default_300s_cooldown": false,
+      "found_zero_cooldown": true,
+      "backfill_result": {
+        "checked": 1,
+        "filled": 1,
+        "failed": 0
+      },
+      "after_has_embedding": true,
+      "after_scope_preserved": true,
+      "pending_left": 0
+    }
+  },
+  "R4_synthetic_db_migration": {
+    "synthetic_v3_upgrade_and_rollback": {
+      "first_migrate": {
+        "status": "migrated",
+        "rooms": 2,
+        "messages": 3,
+        "completed_at": 1797862689.9559846
+      },
+      "repeat_migrates": [
+        {
+          "status": "ready"
+        },
+        {
+          "status": "ready"
+        }
+      ],
+      "min_reader_after_backfill": 3,
+      "min_reader_after_trigger_upgrade": 3,
+      "min_reader_after_join": 4,
+      "v3_reader_blocked_after_join": true,
+      "member_rows_after_3_restarts": 5,
+      "seq_after_3_restarts": 3,
+      "trigger_matches_constant": true,
+      "v3_trigger_blocked_nonmember": true,
+      "upgraded_f67ec01_trigger_blocked_nonmember": true,
+      "upgrade_migrate_status": {
+        "status": "ready"
+      },
+      "null_sender_allowed_by_trigger": true
+    }
+  }
+}

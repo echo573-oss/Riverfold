@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+import scene_migration
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -28,6 +29,9 @@ class CompositionTests(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO conversations VALUES('private',0);
                 INSERT INTO chatroom_rooms VALUES('group','group',0),('companion','connor_1v1',0);
             ''')
+            await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
         self.block = '[COMPOSE]' + json.dumps({
             'title': '晚灯', 'cycles': 4,
             'code': 'setcpm(76/4);note("e5@2 [g5 a5] g5").s("piano")',

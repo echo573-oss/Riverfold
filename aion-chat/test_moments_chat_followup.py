@@ -1,5 +1,6 @@
 import sys
 import unittest
+import scene_migration
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -67,7 +68,10 @@ class LastActiveChatRoutingTests(unittest.IsolatedAsyncioTestCase):
         db = await aiosqlite.connect(":memory:")
         self.addAsyncCleanup(db.close)
         await db.execute("CREATE TABLE chatroom_rooms(id TEXT, type TEXT)")
-        await db.execute("INSERT INTO chatroom_rooms VALUES ('room_active','group')")
+        await db.commit()
+        # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+        await scene_migration.migrate(db)
+        await db.execute("INSERT INTO chatroom_rooms(id, type) VALUES ('room_active','group')")
         from contextlib import nullcontext
         self.enterContext(patch("autonomy.get_db", return_value=nullcontext(db)))
 
@@ -85,6 +89,7 @@ class LastActiveChatRoutingTests(unittest.IsolatedAsyncioTestCase):
             "room_active",
             "connor",
             "我看到你的朋友圈了。",
+            life=True,
             attachments=[],
             auto_tts=True,
         )
@@ -109,6 +114,7 @@ class LastActiveChatRoutingTests(unittest.IsolatedAsyncioTestCase):
             "room_active",
             "connor",
             "刚才接待了一位朋友。",
+            life=True,
             attachments=[attachment],
             auto_tts=False,
         )

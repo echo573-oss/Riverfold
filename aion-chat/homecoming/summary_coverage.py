@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import sqlite3
-import residents
+import memory_store
 
 
 async def filter_uncovered(
     db, owner_id: str, messages: list[dict]
 ) -> tuple[list[dict], set[str]]:
-    residents.require_coverage(owner_id)
+    # 归巢的既有覆盖只属于原两人，不当作通用登记。
+    memory_store.legacy_coverage(owner_id)
     if not messages:
         return list(messages), set()
     message_ids = [str(item.get("id") or "") for item in messages]

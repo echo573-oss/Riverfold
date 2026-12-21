@@ -1,0 +1,18 @@
+运行：2026-12-21，aion-chat 目录下 python ../reviews/2026-12-21-residents-phase2-fix-evidence/mutation-round3.py，退出码 0
+
+断言拦住｜记忆不按目的地核对｜test_memories_follow_sources_and_destination_members｜+ ['old', 'private', 'gone'] : 乙在 B 房：她缺席时的原话、以及可能取自那段时间的无来源记忆都不带
+断言拦住｜召回与检索不按目的地核对｜test_group_recall_and_active_search_keep_the_absent_secret_out_of_room_b｜-                     occurred_end=0.0)]
+断言拦住｜画像按房型归受众｜test_profile_lanes_follow_who_was_present_and_sentinel_reads_only_that_audience｜ : 扩员后的消息不进任何画像
+断言拦住｜目录章节不核在场｜test_room_chapters_go_only_to_readers_present_for_the_whole_chapter｜AssertionError: '缺席章节摘要' unexpectedly found in '[背景记忆]\n以下是你记得的近期事件和当前窗口更早聊过的脉络（按时间从早到晚排列，在对话中如果有关联可以自然提起）：\n- [2026-12-21 17:56] 缺席章节：缺席章节摘要'
+[RESIDENT_MEMORY] 没有记下：IdentityError
+断言拦住｜触发消息不按读者可见｜test_first_reply_after_joining_uses_only_visible_messages_and_keeps_its_note｜+ [''] : 加入前的话不作查询词
+断言拦住｜一人离开中断整轮｜test_a_speaker_removed_mid_turn_does_not_cancel_the_others｜+ ['aion']
+断言拦住｜原两人房一人作废中断整轮｜test_a_roster_change_in_an_original_pair_room_lets_the_next_speaker_continue｜+ ['connor']
+断言拦住｜已迁移库不刷新断言｜test_never_joined_writer_is_refused_and_old_trigger_is_refreshed｜AssertionError: IntegrityError not raised
+断言拦住｜生活功能落到扩员房｜test_life_features_land_only_in_rooms_without_other_residents｜+ [('chatroom:B',), ('chatroom:C',)]
+断言拦住｜提醒与相机唤醒落到扩员房｜test_reminders_and_camera_wakeups_fall_back_from_expanded_rooms｜+ ({'type': 'private'}, 'aion') : 岚的提醒回私聊
+断言拦住｜牌局与回执选到扩员房｜test_life_features_land_only_in_rooms_without_other_residents｜ : 牌局结算只同步到原两人都在的群聊
+断言拦住｜扩员房放行命令行线路｜test_workspace_routes_stay_out_of_expanded_rooms｜AssertionError: RouteError not raised
+断言拦住｜整理吞掉缺来源的记忆｜test_memories_keep_event_times_and_unsourced_items_leave_the_batch_retryable｜AssertionError: DigestError not raised
+断言拦住｜写入归属不按规范 ID｜test_a_note_changes_only_the_speakers_store_and_is_not_announced｜'5b0f4f3e-9d5c-4c4e-8f43-6f4f1c1b2a77'
+14/14 处变异由目标断言拦住

@@ -104,13 +104,13 @@ class UndefinedRoomUsageTests(unittest.TestCase):
         )
 
     def test_reply_connor_resolves_room_type_internally(self):
-        """`_reply_connor` 必须自己查房间类型，而不是引用不存在的 room 变量。"""
+        """群聊回复核（原 `_reply_connor` 的流程）必须自己查房间类型，而不是引用不存在的 room 变量。"""
         source = CHATROOM_PY.read_text(encoding="utf-8")
         tree = ast.parse(source)
         target = next(
             node for node in ast.walk(tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == "_reply_connor"
+            and node.name == "_reply_resident"
         )
         body = ast.get_source_segment(source, target)
         self.assertIn("_get_room_type(room_id)", body)

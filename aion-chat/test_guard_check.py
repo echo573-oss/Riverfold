@@ -144,9 +144,28 @@ async def other():
     async def nested():
         await scenes.check_room(db, room_id, actor)
     await db.execute("REPLACE INTO chatroom_messages VALUES (?)")
+async def life():
+    await scenes.require_life_room(db, room_id, "system")
+    await db.execute("INSERT INTO chatroom_messages VALUES (?)")
 """)
             hits = self.guard.check_resident_boundaries(root, [path])
             self.assertEqual([(v.message, v.line) for v in hits], [("room_write", 6), ("room_write", 11)])
+
+    def test_frozen_room_slot_columns_are_only_touched_by_the_migration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = '''
+a = "SELECT aion_model, connor_model FROM chatroom_rooms WHERE id=?"
+b = "UPDATE chatroom_rooms SET connor_persona=? WHERE id=?"
+c = "CREATE TABLE chatroom_rooms (id TEXT, aion_persona TEXT DEFAULT '')"
+d = "SELECT model FROM chatroom_members WHERE room_id=?"
+e = cfg.get("connor_model")
+'''
+            for rel in ("aion-chat/example.py", "aion-chat/scene_migration.py"):
+                self._write(root, rel, source)
+            hits = self.guard.check_resident_boundaries(root, ["aion-chat/example.py", "aion-chat/scene_migration.py"])
+            self.assertEqual([(v.path, v.message, v.line) for v in hits],
+                             [("aion-chat/example.py", "room_slot_sql", 2), ("aion-chat/example.py", "room_slot_sql", 3)])
 
     def test_private_broadcast_requires_transaction_event(self):
         with tempfile.TemporaryDirectory() as tmp:

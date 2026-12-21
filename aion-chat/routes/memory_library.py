@@ -6,6 +6,7 @@ from datetime import date as Date, datetime, timedelta
 from typing import Literal
 
 import aiosqlite
+import residents
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
@@ -876,7 +877,8 @@ async def memory_sources(store: Store, mem_id: str, page: int = Query(1, ge=1), 
     user, main, companion = _names()
     names = {'user': user, 'assistant': main, 'aion': main, 'connor': companion, 'system': '系统消息'}
     for row in rows:
-        row['name'] = names.get(row['role'], row['role'])
+        # 信箱按 sender_label / speaker / role 的顺序取显示名：给出显示名，免得露出稳定 ID。
+        row['name'] = row['speaker'] = residents.display_name(row['role'], names)
     return {'messages': rows, 'total': total, 'page': page,
             'exact': exact, 'has_more': page*limit < total}
 

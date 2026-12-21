@@ -1,4 +1,5 @@
 import unittest
+import scene_migration
 import asyncio
 import copy
 import sqlite3
@@ -810,6 +811,9 @@ class EnglishCornerTimelineTests(unittest.IsolatedAsyncioTestCase):
                 );
                 """
             )
+            await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
             await db.executemany(
                 "INSERT INTO messages VALUES (?, ?, ?, ?, ?, '[]')",
                 [
@@ -819,14 +823,14 @@ class EnglishCornerTimelineTests(unittest.IsolatedAsyncioTestCase):
                 ],
             )
             await db.executemany(
-                "INSERT INTO chatroom_rooms VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO chatroom_rooms(id, title, type, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
                 [
                     ("connor-room", "Connor", "connor_1v1", 1.0, 1.0),
                     ("group-room", "Group", "group", 1.0, 1.0),
                 ],
             )
             await db.executemany(
-                "INSERT INTO chatroom_messages VALUES (?, ?, ?, ?, ?, '[]')",
+                "INSERT INTO chatroom_messages(id, room_id, sender, content, created_at, attachments) VALUES (?, ?, ?, ?, ?, '[]')",
                 [
                     ("connor-old", "connor-room", "user", "old Connor private", 90.0),
                     ("connor-new", "connor-room", "connor", "new Connor private", 106.0),
@@ -872,11 +876,11 @@ class EnglishCornerTimelineTests(unittest.IsolatedAsyncioTestCase):
                 ("other-conv", "other-conv", "user", "other private", 107.0),
             )
             await db.execute(
-                "INSERT INTO chatroom_rooms VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO chatroom_rooms(id, title, type, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
                 ("other-group", "Other group", "group", 1.0, 1.0),
             )
             await db.execute(
-                "INSERT INTO chatroom_messages VALUES (?, ?, ?, ?, ?, '[]')",
+                "INSERT INTO chatroom_messages(id, room_id, sender, content, created_at, attachments) VALUES (?, ?, ?, ?, ?, '[]')",
                 ("other-group-new", "other-group", "user", "other group", 108.0),
             )
             await db.commit()

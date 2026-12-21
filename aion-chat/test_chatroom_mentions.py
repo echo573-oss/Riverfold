@@ -1,5 +1,6 @@
 import time
 import unittest
+import scene_migration
 from unittest.mock import AsyncMock, patch
 
 import chatroom
@@ -85,6 +86,7 @@ class GroupMentionRoutingTests(unittest.IsolatedAsyncioTestCase):
                 "_load_room_and_messages",
                 new=AsyncMock(return_value=({"id": "room-1", "type": room_type, "context_minutes": 30}, [user_msg])),
             ),
+            patch.object(chatroom_routes, "_room_roster", new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, room_type))),
             patch.object(chatroom_routes, "record_chatroom_active", new=AsyncMock()),
             patch.object(chatroom_routes, "load_chatroom_config", return_value={"reply_order": reply_order, "connor_model": "Codex-Sol"}),
             patch.object(chatroom_routes, "get_chatroom_names", return_value=names),
@@ -208,6 +210,7 @@ class GroupMentionRoutingTests(unittest.IsolatedAsyncioTestCase):
             patch.object(chatroom_routes, "get_chatroom_names", return_value=("用户", "Aion", "Connor")),
             patch.object(chatroom_routes, "instant_digest", new=AsyncMock(return_value={"first_responder": "aion"})),
             patch.object(chatroom_routes, "_load_room_and_messages", new=AsyncMock(return_value=({"id": "room-1", "type": "group"}, []))),
+            patch.object(chatroom_routes, "_room_roster", new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "group"))),
             patch.object(chatroom_routes, "_reply_aion", new=fake_aion),
             patch.object(chatroom_routes, "_reply_connor", new=fake_connor),
         ):

@@ -1,0 +1,47 @@
+--- reaudit_probes_0cf1ae4.py（复验原版）
++++ reaudit_probes_after.py（收尾轮复跑副本）
+@@ -15,3 +15,3 @@
+ 
+-WT_ROOT = Path(r"<复验工作树>")
++WT_ROOT = Path(r"<施工工作树>")  # 收尾轮：指向施工工作树
+ MAIN_ROOT = Path(r"<主仓库>")
+@@ -165,2 +165,10 @@
+         await db.commit()
++
++    async def _landed(message_id):
++        async with database.get_db() as db:
++            row = await (await db.execute("SELECT room_id FROM chatroom_messages WHERE id=?", (message_id,))).fetchone()
++            if row:
++                return row[0]
++            row = await (await db.execute("SELECT conv_id FROM messages WHERE id=?", (message_id,))).fetchone()
++            return f"private:{row[0]}" if row else None
+ 
+@@ -216,2 +224,3 @@
+             r2["schedule_save_to_chatroom_allowed_expanded_room"] = True
++            r2["schedule_save_to_chatroom_landed_in"] = await _landed("cm_loc_leak")
+         except Exception as exc:
+@@ -229,2 +238,4 @@
+         r2["location_target_on_expanded_last_active"] = {"target": loc_target, "check_room_passed": loc_check_passed}
++        r2["location_checked_target_on_expanded_last_active"] = list(
++            await schedule.schedule_mgr._checked_target({"origin": "aion"}))
+ 
+@@ -234,9 +245,16 @@
+         tt_saved = await billiards_reports.save_chat_card("table_test_1", "【德扑结算】钱包变动 +50.00元", [{"type": "table_game_result"}], tt_target)
+-    r2["tabletop_report_target_and_saved"] = {"target": tt_target, "saved_into_expanded_room": tt_saved and tt_target["id"] == "room_A"}
++    r2["tabletop_report_target_and_saved"] = {"target": tt_target, "saved_into_expanded_room": tt_saved and tt_target["id"] == "room_A",
++                                              "landed_in": await _landed("table_test_1")}
+ 
+     # 2d. billiards.reports.last_active_window() + save_chat_card
+-    bil_target = await billiards_reports.last_active_window()
++    bil_target = await billiards_reports.last_active_window(report=True)
++    r2["billiards_stale_target_rerouted_to"] = None
++    with patch("ws.manager.broadcast", AsyncMock()):
++        if await billiards_reports.save_chat_card("pool_stale_1", "【台球战报】旧目标", [{"type": "billiards_result"}],
++                                                  {"type": "chatroom", "id": "room_A"}):
++            r2["billiards_stale_target_rerouted_to"] = await _landed("pool_stale_1")
+     with patch("ws.manager.broadcast", AsyncMock()):
+         bil_saved = await billiards_reports.save_chat_card("pool_test_1", "【台球战报】胜局", [{"type": "billiards_result"}], bil_target)
+-    r2["billiards_report_target_and_saved"] = {"target": bil_target, "saved_into_expanded_room": bil_saved and bil_target["id"] == "room_A"}
++    r2["billiards_report_target_and_saved"] = {"target": bil_target, "saved_into_expanded_room": bil_saved and bil_target["id"] == "room_A",
++                                               "landed_in": await _landed("pool_test_1")}
+ 

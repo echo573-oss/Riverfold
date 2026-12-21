@@ -202,7 +202,7 @@ async def publish_result(service, sid):
     for result in game.get('result_reports', []):
         # Already published legacy results are not dumped into daily chat on upgrade.
         if not result.get('chat_published', result['published']):
-            target = result.get('chat_target') or await last_active_window()
+            target = result.get('chat_target') or await last_active_window(report=True)
             if target:
                 await mark(result['rack'], chat_target=target)
                 if await save_result_card(game, result, target, labels):

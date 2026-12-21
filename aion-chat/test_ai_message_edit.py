@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 import aiosqlite
 from database import ensure_sync_events
+import scene_migration
 from fastapi import HTTPException
 
 import context_builder
@@ -29,6 +30,9 @@ class AiMessageEditTests(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO chatroom_rooms VALUES('group','group'),('private','connor_1v1');
             """)
             await ensure_sync_events(db)
+            await db.commit()
+            # 与启动时相同：旧结构的聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
         for target in (chat, chatroom, context_builder):
             p = patch.object(target, 'get_db', self.db)
             p.start()
@@ -47,7 +51,9 @@ class AiMessageEditTests(unittest.IsolatedAsyncioTestCase):
 
     async def insert(self, table, msg_id, room, sender):
         async with self.db() as db:
-            await db.execute(f'INSERT INTO {table} VALUES(?,?,?,?,?,?,?)',
+            columns = ('id,conv_id,role,content,created_at,attachments,starred' if table == 'messages'
+                       else 'id,room_id,sender,content,created_at,attachments,reasoning_content')
+            await db.execute(f'INSERT INTO {table}({columns}) VALUES(?,?,?,?,?,?,?)',
                              (msg_id, room, sender, '旧错字', 123,
                               json.dumps([{'type': 'image', 'url': '/keep.png'}]),
                               1 if table == 'messages' else '保留思考'))

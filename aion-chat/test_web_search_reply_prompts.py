@@ -1,5 +1,6 @@
 import time
 import unittest
+import scene_migration
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -74,6 +75,7 @@ class ChatroomWebSearchPersonaTests(unittest.IsolatedAsyncioTestCase):
                 "_load_room_and_messages",
                 new=AsyncMock(return_value=({"id": "room-1", "type": "connor_1v1"}, [])),
             ),
+            patch.object(chatroom_routes, "_room_roster", new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "connor_1v1"))),
             patch.object(chatroom_routes, "_stream_connor_model", new=fake_connor_stream),
             patch.object(chatroom_routes, "_save_msg", new=AsyncMock()),
             patch("schedule._process_background_reply_commands", new=passthrough_reply_commands),
@@ -132,6 +134,7 @@ class WebSearchFollowupExecutionTests(unittest.IsolatedAsyncioTestCase):
                 "_load_room_and_messages",
                 new=AsyncMock(return_value=({"id": "room-1", "type": "connor_1v1"}, [])),
             ),
+            patch.object(chatroom_routes, "_room_roster", new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "connor_1v1"))),
             patch.object(chatroom_routes, "_stream_connor_model", new=fake_connor_stream),
             patch.object(chatroom_routes, "_save_msg", new=fake_save_msg),
             patch.object(chatroom_routes, "_chatroom_sys_msg", new=fake_sys_msg),

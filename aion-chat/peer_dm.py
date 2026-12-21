@@ -1,6 +1,7 @@
 """岚与 Lumi 的双人会话；闭门正文只在本次任务内存里流转。"""
 
 import residents
+import resident_scenes as scenes
 import asyncio
 import contextvars
 import json
@@ -295,14 +296,20 @@ async def start_exchange(*, opener=None, opener_context=""):
                 previous = await db.execute_fetchall("SELECT opener FROM peer_dm_exchanges ORDER BY created_at DESC LIMIT 1")
                 opener = _other(previous[0]["opener"]) if previous else "aion"
             rooms = await db.execute_fetchall(
-                "SELECT aion_model,connor_model FROM chatroom_rooms WHERE type='group' ORDER BY updated_at DESC LIMIT 1"
+                "SELECT id FROM chatroom_rooms WHERE type='group' ORDER BY updated_at DESC LIMIT 1"
             )
+            # 两人私下对话沿用最近群聊里两人的线路覆盖；覆盖从成员表翻译，不读冻结的成对列。
+            room = {}
+            if rooms:
+                try:
+                    room = scenes.legacy_room_fields(await scenes.roster(db, rooms[0]["id"]))
+                except residents.IdentityError:
+                    room = {}
             await db.execute(
                 "INSERT INTO peer_dm_exchanges(id,opener,created_at,updated_at) VALUES (?,?,?,?)",
                 (id_, opener, now, now),
             )
             await db.commit()
-        room = dict(rooms[0]) if rooms else {}
         clean = contextvars.Context()
         if autonomous:
             from antigravity_cli import PRIORITY_BACKGROUND, agy_priority_context

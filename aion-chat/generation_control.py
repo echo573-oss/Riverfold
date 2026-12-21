@@ -15,10 +15,14 @@ from collections import OrderedDict
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 from local_http import require_local
+import residents
 from reply_timing import ReplyTiming
 
 
 _current = contextvars.ContextVar('chat_generation', default=None)
+# 旧两人的流事件名前缀与通用居民事件；私聊没有前缀。
+_LEGACY_PREFIXES = tuple(residents.LEGACY_IDS)
+_STREAM_PREFIXES = ('', 'resident', *_LEGACY_PREFIXES)
 _active = {}
 _stopped = OrderedDict()
 
@@ -186,25 +190,29 @@ class GenerationQueue(asyncio.Queue):
             kind = item.get('type', '')
             if scope.cancelled:
                 return  # stop() has already released the SSE reader.
-            speaker = kind.split('_')[0] if kind.startswith(('aion_', 'connor_')) else 'assistant'
-            if kind in ('start', 'aion_start', 'connor_start'):
+            # 事件自带的 sender 是唯一依据；旧事件名前缀只用来兼容没有 sender 的旧入口。
+            prefix, _, action = kind.rpartition('_')
+            speaker = item.get('sender') or (prefix if prefix in _LEGACY_PREFIXES else 'assistant')
+            if action == 'start' and prefix in _STREAM_PREFIXES:
                 msg_id = item['id']
                 self.speaker_ids[speaker] = msg_id
                 scope.message_ids.add(msg_id)
-                scope.partials[msg_id] = {'id': msg_id, 'sender': speaker, 'content': ''}
+                scope.partials[msg_id] = {'id': msg_id, 'sender': speaker, 'content': '',
+                                          'roster_version': item.get('roster_version')}
             msg_id = self.speaker_ids.get(speaker)
             if msg_id:
                 partial = scope.partials[msg_id]
-                if kind in ('chunk', 'aion_chunk', 'connor_chunk'):
+                if action == 'chunk' and prefix in _STREAM_PREFIXES:
                     partial['content'] += item.get('content', '')
                 elif kind in ('replace', 'snapshot'):
                     partial['content'] = item.get('content', '')
-                elif kind in ('stream_reset', 'aion_reset', 'connor_reset'):
+                elif kind == 'stream_reset' or (action == 'reset' and prefix in _STREAM_PREFIXES):
                     partial['content'] = ''
                 phase = None
-                if kind in ('start', 'aion_start', 'connor_start'):
+                if action == 'start' and prefix in _STREAM_PREFIXES:
                     phase = 'context_ready'
-                elif kind in ('chunk', 'aion_chunk', 'connor_chunk', 'replace', 'snapshot') and item.get('content'):
+                elif ((action == 'chunk' and prefix in _STREAM_PREFIXES) or kind in ('replace', 'snapshot')) \
+                        and item.get('content'):
                     phase = 'first_visible_text'
                 if phase:
                     report = scope.timing.report(phase, msg_id, scope)

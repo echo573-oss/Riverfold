@@ -13,6 +13,7 @@ from datetime import datetime
 
 import aiosqlite
 
+import residents
 from automatic_task_status import record as record_task_status
 from config import get_sentinel_config, load_worldbook
 from database import get_db
@@ -491,6 +492,10 @@ async def _context_for_job(job):
             f'WHERE {parent}=? AND created_at<=? AND {role}!=? ORDER BY created_at DESC LIMIT 12',
             (job['parent_id'], job['source_ts'], 'system'),
         )).fetchall()
+        if not private:
+            # 同一房间里不同时段在场的人可能不同：只把与本条同一受众的消息交给模型。
+            lanes = await source_audiences(db, [f"chatroom:{r['id']}" for r in rows], user_only=False)
+            rows = [r for r in rows if lanes.get(f"chatroom:{r['id']}") == lane]
     sources, messages = {}, []
     job['_audience'] = lane
     job['_source_times'] = {}
@@ -501,7 +506,7 @@ async def _context_for_job(job):
         if label:
             sources[label] = f"{job['scope']}:{r['id']}"
             job['_source_times'][label] = r['created_at']
-        messages.append({'speaker': names.get(r['speaker'], r['speaker']), 'source': label,
+        messages.append({'speaker': residents.display_name(r['speaker'], names), 'source': label,
                          'time': datetime.fromtimestamp(r['created_at']).astimezone().isoformat(timespec='seconds'),
                          'text': r['content']})
     if job['source_id'] not in sources.values():

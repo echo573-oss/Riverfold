@@ -1,0 +1,100 @@
+file	status	cases	failing	verdict	baseline	baseline_status	baseline_failing
+test_active_memory_recall	PASS	15		PASS	0cf1ae4	PASS	
+test_active_memory_search_chatroom	PASS	12		PASS	0cf1ae4	PASS	
+test_agent_delegation	PASS	10		PASS	0cf1ae4	PASS	
+test_antigravity_acp	PASS	15		PASS	0cf1ae4	PASS	
+test_antigravity_cli	PASS	59		PASS	0cf1ae4	PASS	
+test_autonomy_album	PASS	6		PASS	0cf1ae4	PASS	
+test_autonomy_journey	PASS	15		PASS	0cf1ae4	PASS	
+test_autonomy_monitor_opt_out	PASS	16		PASS	0cf1ae4	PASS	
+test_autonomy_niche_routes	PASS	5		PASS	0cf1ae4	PASS	
+test_autonomy_niches	PASS	9		PASS	0cf1ae4	PASS	
+test_autonomy_reply_metadata	PASS	10		PASS	0cf1ae4	PASS	
+test_autonomy_river	PASS	3		PASS	0cf1ae4	PASS	
+test_autonomy_routes	PASS	6		PASS	0cf1ae4	PASS	
+test_autonomy_state	PASS	24		PASS	0cf1ae4	PASS	
+test_autonomy_trace	PASS	12		PASS	0cf1ae4	PASS	
+test_autonomy_wake_delivery	PASS	10		PASS	0cf1ae4	PASS	
+test_calendar_memory_compression	PASS	33		PASS	0cf1ae4	PASS	
+test_camera_phone_screen_freshness	PASS	3		PASS	0cf1ae4	PASS	
+test_camera_snapshot_attachment	PASS	7		PASS	0cf1ae4	PASS	
+test_chat_regenerate	PASS	2		PASS			
+test_chat_stream_safety	PASS	5		PASS			
+test_chatroom_reply_scope_type	PASS	3		PASS	0cf1ae4	PASS	
+test_chatroom_stream_safety	PASS	19		PASS	0cf1ae4	PASS	
+test_chatroom_voice_connor_model	PASS	6		PASS	0cf1ae4	PASS	
+test_chatroom_wechat_system_display	PASS	8		PASS	0cf1ae4	PASS	
+test_codex_usage_logging	PASS	1		PASS	0cf1ae4	PASS	
+test_compositions	PASS	9		PASS	0cf1ae4	PASS	
+test_context_blocks	PASS	42		PASS	0cf1ae4	PASS	
+test_daily_compression_safety	PASS	5		PASS	0cf1ae4	PASS	
+test_date_theater	PASS	31		PASS	0cf1ae4	PASS	
+test_deprecated_cli_models	PASS	6		PASS			
+test_document_attachments	PASS	6		PASS	0cf1ae4	PASS	
+test_doudizhu	PASS	16		PASS	0cf1ae4	PASS	
+test_elevenlabs_voice	PASS	30		PASS	0cf1ae4	PASS	
+test_floating_chat	PASS	5		PASS	0cf1ae4	PASS	
+test_generation_control	PASS	11		PASS	0cf1ae4	PASS	
+test_guard_check	PASS	10		PASS	0cf1ae4	PASS	
+test_health_miband_ingestion	PASS	4		PASS	0cf1ae4	PASS	
+test_hearttree	PASS	30		PASS	0cf1ae4	PASS	
+test_idle_autonomy_actions	FAIL	25	ERROR test_idle_autonomy_actions.IdleAutonomyWebRoamTests.test_aion_private_idle_message_saves_link_preview_attachments; FAIL test_idle_autonomy_actions.IdleAutonomyPrivateChatTests.test_action_selection_returns_complete_chat_text_without_clipping; FAIL test_idle_autonomy_actions.IdleAutonomyRoleChatTests.test_selecting_peer_chat_requires_no_opening_text	SAME-AS-BASELINE	0cf1ae4	FAIL	ERROR test_idle_autonomy_actions.IdleAutonomyWebRoamTests.test_aion_private_idle_message_saves_link_preview_attachments; FAIL test_idle_autonomy_actions.IdleAutonomyPrivateChatTests.test_action_selection_returns_complete_chat_text_without_clipping; FAIL test_idle_autonomy_actions.IdleAutonomyRoleChatTests.test_selecting_peer_chat_requires_no_opening_text
+test_idle_autonomy_friend_visit	FAIL	0		NO-UNITTEST-CASES	0cf1ae4	FAIL	
+test_independent_autonomy	PASS	21		PASS	0cf1ae4	PASS	
+test_kiro_acp	PASS	22		PASS	0cf1ae4	PASS	
+test_kitchen	PASS	53		PASS	0cf1ae4	PASS	
+test_location_api_usage	PASS	16		PASS	0cf1ae4	PASS	
+test_location_chat_status_cache	PASS	1		PASS			
+test_lounge_actor_context	FAIL	0		NO-UNITTEST-CASES			
+test_lounge_context_bridge	FAIL	0		NO-UNITTEST-CASES			
+test_lounge_friends	FAIL	0		NO-UNITTEST-CASES			
+test_lounge_friends_routes	FAIL	0		NO-UNITTEST-CASES			
+test_lounge_receptions	FAIL	0		NO-UNITTEST-CASES			
+test_lounge_visit	FAIL	0		NO-UNITTEST-CASES			
+test_lounge_visit_commands	FAIL	0		NO-UNITTEST-CASES			
+test_lounge_visit_reporting	FAIL	0		NO-UNITTEST-CASES	0cf1ae4	FAIL	
+test_lounge_visit_repository	FAIL	0		NO-UNITTEST-CASES	0cf1ae4	FAIL	
+test_lounge_visit_status	FAIL	0		NO-UNITTEST-CASES	0cf1ae4	FAIL	
+test_mcp_chat	PASS	20		PASS			
+test_memory_coverage	PASS	17		PASS	0cf1ae4	PASS	
+test_memory_library	PASS	17		PASS	0cf1ae4	PASS	
+test_memory_search_evidence	FAIL	7	ERROR test_memory_search_evidence.MemoryEvidenceTests.test_reply_routes_can_continue_search_and_save_only_final_answer	SAME-AS-BASELINE	0cf1ae4	FAIL	ERROR test_memory_search_evidence.MemoryEvidenceTests.test_reply_routes_can_continue_search_and_save_only_final_answer
+test_memory_write_policy	PASS	19		PASS	0cf1ae4	PASS	
+test_miband_ai_commands	PASS	6		PASS	0cf1ae4	PASS	
+test_miband_background_commands	PASS	4		PASS	0cf1ae4	PASS	
+test_model_audio_input	PASS	23		PASS	0cf1ae4	PASS	
+test_moments_chat_followup	PASS	6		PASS	0cf1ae4	PASS	
+test_openclaw_weixin_bridge	PASS	20		PASS			
+test_outdoor_loading_sync	PASS	7		PASS			
+test_pat	PASS	14		PASS	0cf1ae4	PASS	
+test_phone_camera_alert_audio	PASS	7		PASS	0cf1ae4	PASS	
+test_private_sync	PASS	15		PASS	0cf1ae4	PASS	
+test_private_sync_evolution	PASS	5		PASS	0cf1ae4	PASS	
+test_prompt_optimizations	FAIL	8	FAIL test_prompt_optimizations.PromptOptimizationTests.test_private_memory_search_uses_transcript_note_and_labeled_timeline	SAME-AS-BASELINE	0cf1ae4	FAIL	FAIL test_prompt_optimizations.PromptOptimizationTests.test_private_memory_search_uses_transcript_note_and_labeled_timeline
+test_repair_room	PASS	30		PASS	0cf1ae4	PASS	
+test_repair_worker_idle	PASS	2		PASS			
+test_resident_audience	PASS	10		PASS	0cf1ae4	PASS	
+test_resident_compat_drill	PASS	4		PASS	0cf1ae4	PASS	
+test_resident_context	PASS	1		PASS	0cf1ae4	PASS	
+test_resident_group	PASS	15		PASS	0cf1ae4	PASS	
+test_resident_life_rooms	PASS	7		PASS	0cf1ae4	PASS	
+test_resident_memory	PASS	14		PASS	0cf1ae4	PASS	
+test_resident_runtime	PASS	13		PASS	0cf1ae4	PASS	
+test_residents	PASS	15		PASS	0cf1ae4	PASS	
+test_role_device_context_injection	PASS	7		PASS	0cf1ae4	PASS	
+test_scene_membership	PASS	6		PASS	0cf1ae4	PASS	
+test_scene_migration	PASS	14		PASS	0cf1ae4	PASS	
+test_schedule_command_tolerance	PASS	2		PASS	0cf1ae4	PASS	
+test_schedule_connor_runtime	PASS	1		PASS	0cf1ae4	PASS	
+test_schedule_history	PASS	12		PASS	0cf1ae4	PASS	
+test_schedule_stream_safety	PASS	3		PASS	0cf1ae4	PASS	
+test_schedule_wechat_bridge	PASS	6		PASS（整轮里因测试替身未更新而失败，替身/期望更新后单独复跑）	0cf1ae4	PASS	
+test_stream_safety_background_wiring	PASS	4		PASS	0cf1ae4	PASS	
+test_system_logs	PASS	29		PASS	0cf1ae4	PASS	
+test_system_message_roles	PASS	9		PASS	0cf1ae4	PASS	
+test_tabletop	PASS	28		PASS	0cf1ae4	PASS	
+test_triggered_message_reasoning	PASS	5		PASS（整轮里因测试替身未更新而失败，替身/期望更新后单独复跑）	0cf1ae4	PASS	
+test_web_search_reply_prompts	PASS	5		PASS	0cf1ae4	PASS	
+test_widget_control	PASS	10		PASS	0cf1ae4	PASS	
+test_window_cross_messages_toggle	PASS	18		PASS	0cf1ae4	PASS	
+test_window_toc	PASS	29		PASS	0cf1ae4	PASS	

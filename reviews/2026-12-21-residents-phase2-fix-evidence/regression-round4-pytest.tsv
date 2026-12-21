@@ -1,0 +1,12 @@
+file	status	passed	suite	verdict
+test_idle_autonomy_friend_visit	PASS	7	pytest	PASS
+test_lounge_actor_context	PASS	5	pytest	PASS
+test_lounge_context_bridge	PASS	5	pytest	PASS
+test_lounge_friends	PASS	21	pytest	PASS
+test_lounge_friends_routes	PASS	16	pytest	PASS
+test_lounge_receptions	PASS	2	pytest	PASS
+test_lounge_visit	FAIL	29	pytest	SAME-AS-BASELINE（0cf1ae4、a70785f 上同为 3 例失败）
+test_lounge_visit_commands	PASS	15	pytest	PASS
+test_lounge_visit_reporting	PASS	9	pytest	PASS
+test_lounge_visit_repository	PASS	13	pytest	PASS
+test_lounge_visit_status	PASS	8	pytest	PASS

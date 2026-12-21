@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+import scene_migration
 from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -23,6 +24,9 @@ class ShoppingNoticeTests(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO conversations VALUES('private-old',1),('private-latest',2);
                 INSERT INTO chatroom_rooms VALUES('group-last','group',1),('connor-private','connor_1v1',2);
             """)
+            await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
         self.items = [{"item_id": str(123450+i), "title": "商品"+str(i),
                        "image": "https://img.alicdn.com/test.jpg", "url": "https://item.taobao.com/item.htm?id="+str(123450+i)} for i in range(4)]
 

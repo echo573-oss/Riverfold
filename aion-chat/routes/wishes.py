@@ -6,6 +6,8 @@ import time
 from typing import Any, Optional
 
 import aiosqlite
+import resident_scenes as scenes
+import residents
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
@@ -95,9 +97,12 @@ async def _save_main_user_message(conv_id: str, content: str, attachments: list[
 
 
 async def _get_or_create_group_room() -> str:
+    """愿望发到原两人都在、没有其他居民的最近群聊；没有这样的群聊就新建一个。"""
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT id FROM chatroom_rooms WHERE type='group' ORDER BY updated_at DESC LIMIT 1")
+        life = await scenes.life_room_filter(db, *residents.LEGACY_IDS)
+        cur = await db.execute(
+            f"SELECT r.id FROM chatroom_rooms r WHERE r.type='group' AND {life} ORDER BY r.updated_at DESC LIMIT 1")
         row = await cur.fetchone()
         if row:
             return row["id"]
@@ -106,9 +111,9 @@ async def _get_or_create_group_room() -> str:
         room_id = f"cr_{time.time_ns()}"
         title = "群聊"
         await db.execute(
-            "INSERT INTO chatroom_rooms (id, title, type, aion_persona, connor_persona, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (room_id, title, "group", "", "", now, now),
+            "INSERT INTO chatroom_rooms (id, title, type, created_at, updated_at) "
+            "VALUES (?,?,?,?,?)",
+            (room_id, title, "group", now, now),
         )
         await db.commit()
 
@@ -218,8 +223,16 @@ async def api_announce_wish(wish_id: str, body: WishAnnounce):
 
     from routes.chatroom import _get_or_create_connor_private_room, _save_msg
 
-    room_id = await _get_or_create_connor_private_room() if target == "connor" else await _get_or_create_group_room()
-    message = await _save_msg(room_id, "user", message_text, msg_id=f"cm_{time.time_ns()}_wish", attachments=[attachment], auto_tts=False)
+    pick = _get_or_create_connor_private_room if target == "connor" else _get_or_create_group_room
+    room_id = await pick()
+    try:
+        message = await _save_msg(room_id, "user", message_text, msg_id=f"cm_{time.time_ns()}_wish",
+                                  attachments=[attachment], auto_tts=False, life=True)
+    except residents.IdentityError:
+        # 选房后、写入前房里加了其他居民：重新选一个（必要时新建），愿望内容不进扩员房。
+        room_id = await pick()
+        message = await _save_msg(room_id, "user", message_text, msg_id=f"cm_{time.time_ns()}_wish",
+                                  attachments=[attachment], auto_tts=False, life=True)
     await _mark_wish_mentioned(wish["id"])
     return {"ok": True, "target": target, "message": message, "room_id": room_id, "url": f"/chatroom?room={room_id}"}
 

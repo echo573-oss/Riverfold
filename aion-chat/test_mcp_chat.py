@@ -191,20 +191,28 @@ class MCPChatroomWiringTests(unittest.TestCase):
     def test_three_room_reply_paths_call_mcp_guard(self):
         source = (Path(__file__).resolve().parent / "routes" / "chatroom.py").read_text(encoding="utf-8")
         module = ast.parse(source)
-        targets = {"_generate_connor_reply", "_reply_aion", "_reply_connor"}
+        # 群聊回复（原两人与新居民）已并入同一个回复核 _reply_resident；_reply_aion / _reply_connor 只是原名入口。
+        targets = {"_generate_connor_reply", "_reply_resident"}
+        functions = {node.name: node for node in module.body if isinstance(node, ast.AsyncFunctionDef)}
         found = {}
-        for node in module.body:
-            if not isinstance(node, ast.AsyncFunctionDef) or node.name not in targets:
-                continue
+        for name in targets & set(functions):
             calls = [
-                call for call in ast.walk(node)
+                call for call in ast.walk(functions[name])
                 if isinstance(call, ast.Call)
                 and isinstance(call.func, ast.Name)
                 and call.func.id == "_maybe_inject_room_mcp_context"
             ]
-            found[node.name] = calls
+            found[name] = calls
         self.assertEqual(set(found), targets)
         self.assertTrue(all(len(found[name]) == 1 for name in targets))
+        for name in ("_reply_aion", "_reply_connor"):
+            self.assertTrue(any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                                and call.func.id == "_reply_resident" for call in ast.walk(functions[name])), name)
+        # 扩员房只开放群聊发言：回复核里的工具接入只在原获准范围（full）里。
+        guarded = [node for node in ast.walk(functions["_reply_resident"])
+                   if isinstance(node, ast.If) and isinstance(node.test, ast.Name) and node.test.id == "full"
+                   and any(call in found["_reply_resident"] for call in ast.walk(node))]
+        self.assertTrue(guarded)
 
 
 class MCPConnectionConcurrencyTests(unittest.IsolatedAsyncioTestCase):

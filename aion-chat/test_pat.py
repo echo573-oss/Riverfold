@@ -3,6 +3,7 @@ import contextlib
 import json
 import tempfile
 import unittest
+import scene_migration
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -11,6 +12,23 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import capabilities as pat
+
+
+def _migrate_sync(conn):
+    """同步建库的测试夹具：按文件路径执行与启动相同的成员迁移；放到独立线程，不占用当前事件循环。"""
+    import threading
+    path = conn.execute('PRAGMA database_list').fetchone()[2]
+    errors = []
+    def run():
+        try:
+            asyncio.run(scene_migration.migrate_file(path))
+        except BaseException as exc:  # noqa: BLE001 - 原样交给调用方
+            errors.append(exc)
+    worker = threading.Thread(target=run)
+    worker.start()
+    worker.join(60)
+    if errors:
+        raise errors[0]
 
 
 class PatTests(unittest.TestCase):
@@ -29,6 +47,9 @@ class PatTests(unittest.TestCase):
                 INSERT INTO conversations VALUES ('private', 0);
                 INSERT INTO chatroom_rooms VALUES ('group', 'group', 0), ('companion', 'connor_1v1', 0);
             """)
+            db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            _migrate_sync(db)
         async def setup_sync():
             from database import ensure_sync_events
             async with aiosqlite.connect(path) as db:

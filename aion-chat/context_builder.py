@@ -528,6 +528,7 @@ async def build_memory_blocks(
     include_source_details: bool = True,
     max_recalled_memories: int = 8,
     recall_trace=None,
+    audience: tuple[str, str] | None = None,
 ) -> dict:
     """
     执行 instant_digest + 记忆召回，返回注入用的文本块和调试信息。
@@ -640,6 +641,16 @@ async def build_memory_blocks(
             main_matched, main_candidates = results[i]
         elif label == "chatroom_recall":
             chatroom_mems = results[i]
+
+    if audience is not None:
+        # 群聊里召回的记忆带给在场的人听：每条都要能带进这个房间（memory_audience）。
+        import memory_audience
+        reader, room_id = audience
+        async with get_db() as db:
+            surfaced = await memory_audience.admit(reader, surfaced, room_id, db=db)
+            main_matched = await memory_audience.admit(reader, main_matched, room_id, db=db)
+            main_candidates = await memory_audience.admit(reader, main_candidates, room_id, db=db)
+            chatroom_mems = await memory_audience.admit(reader, chatroom_mems, room_id, db=db)
 
     # 背景记忆（未决事项置顶，普通记忆按发生时间从早到晚正序排列）
     if surfaced:
@@ -989,9 +1000,14 @@ def _merged_timeline_sources(
     include_private: bool = True,
     since_ts: float = None,
     until_ts: float = None,
+    destination: str | None = None,
 ) -> list[tuple[str, str, str, list[str], list]]:
-    """Return the visible timeline sources and their bound filter parameters."""
-    residents.require_actor(who)
+    """Return the visible timeline sources and their bound filter parameters.
+
+    destination 是要把跨窗历史带进去的群聊：别的房间的消息只在目的房现有成员当时都在场时才带。
+    """
+    # 私聊来源只属于原两人；新居民只有群聊来源，成员区间决定能看到哪些消息。
+    residents.DIRECTORY.require(who)
     sources = []
 
     if include_private:
@@ -1030,6 +1046,9 @@ def _merged_timeline_sources(
     if include_group:
         conditions = [scenes.history_filter(who, scenes.GROUP)]
         params = []
+        if destination:
+            conditions.append(scenes.destination_filter(who))
+            params.extend((destination, destination))
         if room_id:
             conditions.append("m.room_id=?")
             params.append(room_id)
@@ -1059,12 +1078,16 @@ async def _load_model_visible_merged_timeline(
     since_ts: float = None,
     until_ts: float = None,
     limit: int = None,
+    destination: str | None = None,
 ) -> list[dict]:
     """Read newest pages until each source has enough model-visible messages.
 
     No limit means a full scan, used by the explicit transcript count API.
     Visibility is evaluated before limiting, including meaningful system events.
     """
+    if include_peer_dm and who not in residents.LEGACY_IDS:
+        # 开门对话只在原两人之间，不向新居民开放。
+        raise residents.IdentityError()
     results = []
     page_size = min(256, max(64, limit or 256))
     async with get_db() as db:
@@ -1074,7 +1097,7 @@ async def _load_model_visible_merged_timeline(
         for source, sender, from_sql, conditions, params in _merged_timeline_sources(
             who, conv_id=conv_id, room_id=room_id, connor_room_id=connor_room_id,
             include_group=include_group, include_private=include_private,
-            since_ts=since_ts, until_ts=until_ts,
+            since_ts=since_ts, until_ts=until_ts, destination=destination,
         ):
             prefix = "" if from_sql == "FROM messages" else "m."
             collected = []
@@ -1127,6 +1150,7 @@ async def fetch_merged_timeline(
     exclude_peer_id: str | None = None,
     since_ts: float = None,
     until_ts: float = None,
+    destination: str | None = None,
 ) -> list[dict]:
     """
     从私聊和群聊同时获取最近的模型可见消息，按时间升序返回。
@@ -1149,6 +1173,7 @@ async def fetch_merged_timeline(
         since_ts=since_ts,
         until_ts=until_ts,
         limit=normalized_limit,
+        destination=destination,
     )
     results = (
         results[-normalized_limit:]
@@ -1230,7 +1255,7 @@ def render_merged_timeline(
 
     返回 [{"role": ..., "content": ..., "attachments": ...}]
     """
-    residents.require_actor(who)
+    residents.DIRECTORY.require(who)
     merged = [
         message
         for message in merged
@@ -1328,7 +1353,11 @@ def render_merged_timeline(
         elif sender == "connor":
             speaker = connor_name
         else:
-            speaker = sender or "未知说话人"
+            # 其他居民按目录显示名署名，不把稳定 ID 交给模型当名字。
+            try:
+                speaker = residents.DIRECTORY.history(sender).name
+            except residents.IdentityError:
+                speaker = sender or "未知说话人"
 
         if source != "peer_dm" and sender in ("user", "assistant", "aion", "connor"):
             def _describe_transfer(match: re.Match) -> str:
@@ -1340,14 +1369,14 @@ def render_merged_timeline(
                 if target:
                     if source == "private" and who == residents.PRIMARY:
                         return match.group(0)  # 旧主私聊不解析具名转账。
-                    names = (user_name, ai_name, connor_name)
+                    labels = dict(zip(("user", *residents.LEGACY_IDS), (user_name, ai_name, connor_name)))
+                    # 钱包只开给原有两个槽位：还原旧转账记录时按钱包持有者解析，不代表房内成员。
+                    wallets = ("user", *residents.LEGACY_IDS) if source == "group" else ("user", residents.COMPANION)
                     try:
-                        key = scenes.transfer_recipient(
-                            target, names, scenes.GROUP if source == "group" else scenes.DIRECT, sender=sender,
-                        )
+                        key = scenes.transfer_recipient(target, labels, wallets, sender=sender)
                     except residents.IdentityError:
                         return match.group(0)
-                    recipient = dict(zip(("user", *residents.LEGACY_IDS), names))[key]
+                    recipient = labels[key]
                 elif sender == "user":
                     # 旧群聊无名转账曾入伴侣钱包；仅还原存量记录，不用于新转账。
                     recipient = ai_name if source == "private" and who == "aion" else connor_name

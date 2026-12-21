@@ -1,4 +1,5 @@
 import unittest
+import scene_migration
 from unittest.mock import AsyncMock, patch
 
 from routes import chatroom as chatroom_routes
@@ -11,6 +12,7 @@ class ChatroomVoiceConnorModelTests(unittest.IsolatedAsyncioTestCase):
             patch.object(chatroom_routes, "_load_room_and_messages", new=AsyncMock(
                 return_value=({"id": "room-1", "type": "group"}, []),
             )),
+            patch.object(chatroom_routes, "_room_roster", new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "group"))),
             patch.object(chatroom_routes, "load_chatroom_config", return_value={
                 "aion_model": "group-model",
             }),
@@ -79,6 +81,7 @@ class ChatroomVoiceConnorModelTests(unittest.IsolatedAsyncioTestCase):
                 "_load_room_and_messages",
                 new=fake_load_room_and_messages,
             ),
+            patch.object(chatroom_routes, "_room_roster", new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "group"))),
             patch.object(
                 chatroom_routes,
                 "record_chatroom_active",
@@ -195,7 +198,8 @@ class ChatroomVoiceConnorModelTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(settings_a["room"]["aion_model"], "Model-A1")
         self.assertEqual(settings_a["room"]["connor_model"], "Model-C1")
-        self.assertEqual(settings_b["room"]["aion_model"], "Model-A2")
+        # 房间覆盖记在成员上：原主槽不在 Lumi 单聊房里，旧客户端带来的成对字段不再落库，读回全局默认。
+        self.assertEqual(settings_b["room"]["aion_model"], "Global-A")
         self.assertEqual(settings_b["room"]["connor_model"], "Model-C2")
         self.assertEqual(saved_cfg["aion_model"], "Global-A")
         self.assertEqual(saved_cfg["connor_model"], "Global-C")

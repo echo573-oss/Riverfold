@@ -1,3 +1,4 @@
+import scene_migration
 import asyncio
 import json
 import sys
@@ -1708,8 +1709,14 @@ class WindowTocTests(unittest.IsolatedAsyncioTestCase):
 
         async def run_actor_turn(actor: str, *, switch_during_continuation: bool = False):
             async with database.get_db() as db:
-                await db.execute("UPDATE chatroom_rooms SET type=? WHERE id=?",
-                                 ("connor_1v1" if actor == "connor_1v1" else "group", room_id))
+                kind = "connor_1v1" if actor == "connor_1v1" else "group"
+                await db.execute("UPDATE chatroom_rooms SET type=? WHERE id=?", (kind, room_id))
+                # 房型不再推导成员：切换房型时一并换成该房型的默认成员。
+                await db.execute("DELETE FROM chatroom_members WHERE room_id=?", (room_id,))
+                await db.executemany(
+                    "INSERT INTO chatroom_members(room_id, member_id, position, joined_seq, left_seq, persona, model, "
+                    "created_at, updated_at) VALUES (?,?,?,0,NULL,'','',1,1)",
+                    [(room_id, member, position) for position, member in enumerate(scene_migration.LEGACY_ROSTERS[kind])])
                 await db.commit()
             # 重置回 standard 模式
             await window_toc.update_scope_state("chatroom", room_id, inject_mode="standard")

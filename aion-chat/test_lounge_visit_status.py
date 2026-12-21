@@ -1,3 +1,4 @@
+import scene_migration
 import asyncio
 import json
 from contextlib import asynccontextmanager
@@ -42,6 +43,9 @@ async def _database():
         );
         """
     )
+    await db.commit()
+    # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+    await scene_migration.migrate(db)
     await database.ensure_sync_events(db)
     return db
 
@@ -162,7 +166,7 @@ def test_restart_recovery_downgrades_or_deletes_active_status_once():
                 ensure_ascii=False,
             )
             await db.execute(
-                "INSERT INTO chatroom_messages VALUES (?,?,?,?,?,?)",
+                "INSERT INTO chatroom_messages(id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
                 ("report-1", "room-1", "connor", "home", 10.0, report_attachment),
             )
             await db.commit()

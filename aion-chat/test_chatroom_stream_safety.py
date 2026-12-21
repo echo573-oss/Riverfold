@@ -1,6 +1,7 @@
 import asyncio
 import tempfile
 import unittest
+import scene_migration
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from contextlib import ExitStack, asynccontextmanager
@@ -76,6 +77,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                     "resolve_model_transport_mode": lambda _: mode,
                     "TTSStreamer": make_streamer, "_save_msg": save,
                     "_get_room_type": AsyncMock(return_value="group"),
+                    "_room_roster": AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "group")),
                     "_send_private_whisper": AsyncMock(return_value={"target_type": "conversation" if sender == "aion" else "room", "target_id": "private-target"}),
                     "_extract_and_save_images": AsyncMock(return_value=[]),
                     "_emit_chatroom_debug": AsyncMock(),
@@ -105,6 +107,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
     async def test_whisper_delivery_failure_has_no_sent_receipt(self):
         with (
             patch.object(chatroom_routes, "_get_room_type", new=AsyncMock(return_value="group")),
+            patch.object(chatroom_routes, "_room_roster", new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "group"))),
             patch.object(chatroom_routes, "_send_private_whisper", new=AsyncMock(side_effect=RuntimeError("delivery failed"))),
         ):
             content, triggered = await chatroom_routes._process_chatroom_commands(
@@ -122,6 +125,9 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 );
                 INSERT INTO chatroom_rooms VALUES ('private', 'connor_1v1', 0);
             """)
+            await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
 
             @asynccontextmanager
             async def get_db():
@@ -174,6 +180,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                     "build_connor_group_context": AsyncMock(return_value=([], {})),
                     "build_connor_1v1_context": AsyncMock(return_value=([], {})),
                     "_get_room_type": AsyncMock(return_value="connor_1v1" if route == "connor_private" else "group"),
+                    "_room_roster": AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "connor_1v1" if route == "connor_private" else "group")),
                     "stream_ai": stream, "_stream_connor_model": stream,
                     "resolve_model_transport_mode": lambda _: "legacy",
                     "TTSStreamer": make_streamer, "_save_msg": save,
@@ -231,6 +238,9 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO chatroom_rooms VALUES ('room', 'group', 0);
                 INSERT INTO chatroom_messages VALUES ('user', 'room', 'user', 'hello', '[]', '', 1);
             """)
+            await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
 
             @asynccontextmanager
             async def get_db():
@@ -282,6 +292,9 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO chatroom_messages VALUES ('u1', 'room_1v1', 'user', 'hello', '[]', '', 1);
                 INSERT INTO chatroom_messages VALUES ('c1', 'room_1v1', 'connor', 'old reply', '[]', '', 2);
             """)
+            await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
 
             @asynccontextmanager
             async def get_db():
@@ -317,6 +330,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
             for name, value in {
                 "build_aion_group_context": AsyncMock(return_value=([], {})),
                 "_get_room_type": AsyncMock(return_value="group"),
+                "_room_roster": AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "group")),
                 "_process_voice_attachments": MagicMock(),
                 "stream_ai": stream,
                 "resolve_model_transport_mode": MagicMock(return_value="legacy"),
@@ -345,6 +359,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
             patch.object(chatroom_routes, "load_chatroom_config", return_value={"reply_order": "aion"}),
             patch.object(chatroom_routes, "instant_digest", new=AsyncMock(return_value={})),
             patch.object(chatroom_routes, "_get_room_type", new=AsyncMock(return_value="group")),
+            patch.object(chatroom_routes, "_room_roster", new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "group"))),
             patch.object(chatroom_routes, "build_aion_group_context", new=AsyncMock(side_effect=RuntimeError("context unavailable"))),
             patch.object(chatroom_routes, "_save_msg", new=AsyncMock(return_value={"id": "failure"})) as save,
             patch.object(chatroom_routes, "_load_room_and_messages", new=AsyncMock(return_value=({}, []))),
@@ -364,6 +379,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
             for name, value in {
                 "build_aion_group_context": AsyncMock(return_value=([], {})),
                 "_get_room_type": AsyncMock(return_value="group"),
+                "_room_roster": AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "group")),
                 "_process_voice_attachments": MagicMock(), "stream_ai": stream,
                 "resolve_model_transport_mode": MagicMock(return_value="legacy"),
                 "TTSStreamer": MagicMock(return_value=tts),
@@ -435,7 +451,8 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(save_msg.await_args.kwargs["attachments"][0]["type"], "chatroom_reply_failure")
         self.assertEqual(
             await queue.get(),
-            {"type": "aion_failed", "content": saved["content"], "message": saved},
+            # 第二批起每条流事件都带稳定 sender，旧客户端忽略多出的字段。
+            {"type": "aion_failed", "content": saved["content"], "message": saved, "sender": "aion"},
         )
 
     async def test_connor_failure_keeps_original_sender_even_without_text(self):

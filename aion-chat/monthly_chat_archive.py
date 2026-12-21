@@ -109,29 +109,18 @@ def _make_targets(
             )
     else:
         room_type = "connor_1v1" if kind == "connor" else "group"
+        # 成对列已冻结不再读写；归档房由建房触发器得到默认成员与空覆盖。
         template = db.execute(
-            "SELECT aion_persona,connor_persona,context_minutes,ai_chat_rounds FROM chatroom_rooms WHERE id=?",
-            (active_id,),
+            "SELECT context_minutes,ai_chat_rounds FROM chatroom_rooms WHERE id=?", (active_id,),
         ).fetchone()
         for year, month in months:
             target_id = active_id if (year, month) == latest_month else f"cr_month_{kind}_{year}_{month:02d}"
             targets[(year, month)] = target_id
             db.execute(
-                "INSERT INTO chatroom_rooms "
-                "(id,title,type,aion_persona,connor_persona,context_minutes,ai_chat_rounds,created_at,updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
-                "title=excluded.title,type=excluded.type",
-                (
-                    target_id,
-                    window_title(kind, year, month, window_labels),
-                    room_type,
-                    template[0],
-                    template[1],
-                    template[2],
-                    template[3],
-                    0.0,
-                    0.0,
-                ),
+                "INSERT INTO chatroom_rooms (id,title,type,context_minutes,ai_chat_rounds,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,type=excluded.type",
+                (target_id, window_title(kind, year, month, window_labels), room_type,
+                 template[0], template[1], 0.0, 0.0),
             )
     return targets
 
@@ -319,10 +308,21 @@ def archive_chat_windows(
         db.backup(backup)
     finally:
         backup.close()
+    # 归档按成员表合并房间：备份之后先走与启动相同的成员迁移，迁移停在异常房时不归档。
+    import asyncio
+    import scene_migration
+    if asyncio.run(scene_migration.migrate_file(db_path))["status"] == "halted":
+        db.close()
+        raise AssertionError("聊天室成员尚未迁移完成，不能按月归档")
 
     try:
         baseline_foreign_key_violations = set(db.execute("PRAGMA foreign_key_check").fetchall())
         db.execute("BEGIN IMMEDIATE")
+        # 按月合并会把同类房间并入默认名单的新房；成员偏离默认的房间合并后会改变谁能看到哪段历史。
+        from scene_migration import deviating_rooms_sync
+        deviating = deviating_rooms_sync(db)
+        if deviating:
+            raise AssertionError(f"成员偏离默认名单的房间不能按月合并：{deviating}")
         before_counts = _counts(db)
         old_conversation_created_at = dict(
             db.execute("SELECT id,created_at FROM conversations").fetchall()

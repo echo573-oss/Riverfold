@@ -1,0 +1,64 @@
+{
+  "P_A1_source_crash_and_uuid_leak": {
+    "get_memory_source": "no_error",
+    "memory_library_names": [
+      "你",
+      "小满"
+    ],
+    "raw_uuid_in_connor_prompt_evidence": false,
+    "raw_uuid_in_aion_prompt_evidence": false
+  },
+  "P_A2_post_sentinel_leak_to_absent_aion_private": {
+    "source_audience_lane": null,
+    "leaked_into_aion_private_context": false,
+    "aion_private_profile_excerpt": ""
+  },
+  "P_A3_cross_room_recall_and_active_search_leak": {
+    "memory_summary_entered_room_B_with_connor": false,
+    "verbatim_raw_quote_ZETA771_entered_room_B_with_connor": false,
+    "active_memory_search_returned_room_C_secret": true
+  },
+  "P_A4_rejoin_absent_interval_leaks": {
+    "normal_timeline_hides_ZETA771": true,
+    "tool_followup_leaks_ZETA771_to_connor": false,
+    "window_toc_leaks_absent_chapter_to_connor": false
+  },
+  "P_A5_reply_once_after_join_memory_drop_and_prejoin_query": {
+    "prejoin_message_passed_as_recall_query": false,
+    "sage_reply_saved": [
+      "很高兴加入大家！"
+    ],
+    "sage_explicit_memory_saved_count": 1
+  },
+  "P_A6_memory_timestamps_pending_vectors_and_digest_drop": {
+    "missing_source_ids_digest_outcome": {
+      "raised": "DigestError: 整理结果里有 1 条记忆没有写明来自哪几条消息，这批没有登记，稍后重试"
+    },
+    "missing_source_ids_permanently_covered_count": 0,
+    "digested_memory_source_start_end_ts": [
+      1700000102.0,
+      1700000103.0
+    ],
+    "recorded_in_pending_vectors": [
+      [
+        "chatroom",
+        "rm_9b697ec60e1c944208e56736"
+      ]
+    ],
+    "found_by_backfill_missing_vectors": []
+  },
+  "P_A7_trigger_nonmember_raw_insert_allowed": false,
+  "P_A8_roster_changed_aborts_remaining_valid_speakers": {
+    "mentioned_ai_name": "AI",
+    "speakers_attempted": [
+      "5b0f4f3e-9d5c-4c4e-8f43-6f4f1c1b2a77",
+      "aion"
+    ],
+    "messages_saved_after_race": [
+      [
+        "aion",
+        "aion 的正常回复"
+      ]
+    ]
+  }
+}

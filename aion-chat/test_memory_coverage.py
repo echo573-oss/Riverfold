@@ -7,6 +7,7 @@
 - digest 写入后登记来源，反向也能避开
 """
 
+import scene_migration
 import asyncio
 import sys
 import unittest
@@ -154,6 +155,8 @@ class ChatroomExplicitWriteCoverageTests(unittest.IsolatedAsyncioTestCase):
         """)
         await ensure_coverage_schema(self.db)
         await self.db.commit()
+        # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+        await scene_migration.migrate(self.db)
 
     async def asyncTearDown(self):
         await self.db.close()
@@ -256,6 +259,12 @@ class ChatroomExplicitWriteCoverageTests(unittest.IsolatedAsyncioTestCase):
                 return False
 
         await self.db.execute("UPDATE chatroom_rooms SET type='group' WHERE id='room'")
+        # 房型不再推导成员：把这间房的成员换成群聊的默认名单。
+        await self.db.execute("DELETE FROM chatroom_members WHERE room_id='room'")
+        await self.db.executemany(
+            "INSERT INTO chatroom_members(room_id, member_id, position, joined_seq, left_seq, persona, model, "
+            "created_at, updated_at) VALUES ('room',?,?,0,NULL,'','',1,1)",
+            [(member, position) for position, member in enumerate(scene_migration.LEGACY_ROSTERS['group'])])
         await self.db.execute("UPDATE chatroom_messages SET sender='aion' WHERE id='cm_reply'")
         queue = asyncio.Queue()
         with patch("routes.chatroom.get_db", lambda: _Ctx(self.db)), \

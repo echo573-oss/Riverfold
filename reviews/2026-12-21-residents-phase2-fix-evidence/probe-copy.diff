@@ -1,0 +1,42 @@
+--- run_probes.py（审核方原版）
++++ run_probes_after.py（修复后复跑用副本）
+@@ -203,3 +203,3 @@
+             "source_ts": now_ts,
+-            "_audience": audiences["chatroom:m_zurich"],
++            "_audience": audiences.get("chatroom:m_zurich"),  # 修复后该消息不归入任何画像受众，原探针此处 KeyError
+             "_audiences": audiences,
+@@ -376,11 +376,14 @@
+          patch.object(resident_memory, "get_embedding", AsyncMock(return_value=None)):
+-        bad_src_outcome = await resident_memory.digest(
+-            SAGE,
+-            minimum=1,
+-            call_model=AsyncMock(
+-                return_value=json.dumps(
+-                    {"memories": [{"content": "用户对花生严重过敏", "type": "important", "importance": 0.9, "source_message_ids": []}]}
+-                )
+-            ),
+-        )
++        try:  # 修复后整理缺来源会抛 DigestError（不登记、可重试），原探针按旧返回值取值
++            bad_src_outcome = await resident_memory.digest(
++                SAGE,
++                minimum=1,
++                call_model=AsyncMock(
++                    return_value=json.dumps(
++                        {"memories": [{"content": "用户对花生严重过敏", "type": "important", "importance": 0.9, "source_message_ids": []}]}
++                    )
++                ),
++            )
++        except resident_memory.DigestError as exc:
++            bad_src_outcome = {"raised": f"DigestError: {exc}"}
+     async with database.get_db() as db:
+@@ -473,3 +476,5 @@
+          patch.object(window_toc, "schedule_check", MagicMock()):
+-        resp = await cr.send_message("room_race", cr.MsgSend(content="@小满 @岚 你们都说说"))
++        # 沙箱里主槽的显示名不是“岚”，原探针的 @岚 点不到人；这里用沙箱里的真实显示名。
++        race_ai_name = chatroom.get_chatroom_names()[1]
++        resp = await cr.send_message("room_race", cr.MsgSend(content=f"@小满 @{race_ai_name} 你们都说说"))
+         async for _ in resp.body_iterator:
+@@ -485,2 +490,3 @@
+     results["P_A8_roster_changed_aborts_remaining_valid_speakers"] = {
++        "mentioned_ai_name": race_ai_name,
+         "speakers_attempted": race_speakers_called,

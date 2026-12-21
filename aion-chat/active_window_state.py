@@ -5,6 +5,8 @@ import time
 
 import aiosqlite
 
+import resident_scenes as scenes
+import residents
 from database import get_db
 from ws import manager
 
@@ -42,11 +44,18 @@ async def record_chatroom_active(room_id: str, room_type: str, *, manager_obj=ma
 
     values: dict[str, str] = {}
     if room_type == "group":
-        aion_target = f"chatroom:{room_id}"
-        manager_obj.set_aion_last_active(aion_target)
-        manager_obj.set_connor_last_active(room_id)
-        values[AION_LAST_ACTIVE_KEY] = aion_target
-        values[CONNOR_LAST_ACTIVE_KEY] = room_id
+        # 主动联系、日程、相机等生活功能会落到最后活跃窗口：只记本人在场、没有其他居民的房间。
+        async with get_db() as db:
+            life = {actor for actor in residents.LEGACY_IDS if await scenes.life_room(db, room_id, actor)}
+        if residents.PRIMARY in life:
+            aion_target = f"chatroom:{room_id}"
+            manager_obj.set_aion_last_active(aion_target)
+            values[AION_LAST_ACTIVE_KEY] = aion_target
+        if residents.COMPANION in life:
+            manager_obj.set_connor_last_active(room_id)
+            values[CONNOR_LAST_ACTIVE_KEY] = room_id
+        if not values:
+            return
     elif room_type == "connor_1v1":
         manager_obj.set_connor_last_active(room_id)
         values[CONNOR_LAST_ACTIVE_KEY] = room_id
@@ -70,6 +79,8 @@ async def _infer_missing_routes(
     rows: dict[str, str],
 ) -> dict[str, str]:
     inferred: dict[str, str] = {}
+    aion_life = await scenes.life_room_filter(db, residents.PRIMARY)
+    connor_life = await scenes.life_room_filter(db, residents.COMPANION)
 
     if AION_LAST_ACTIVE_KEY not in rows:
         candidates: list[tuple[float, str]] = []
@@ -84,7 +95,7 @@ async def _infer_missing_routes(
             "SELECT m.room_id, MAX(m.created_at) "
             "FROM chatroom_messages m "
             "JOIN chatroom_rooms r ON r.id=m.room_id "
-            "WHERE m.sender='user' AND r.type='group' "
+            f"WHERE m.sender='user' AND r.type='group' AND {aion_life} "
             "GROUP BY m.room_id ORDER BY MAX(m.created_at) DESC LIMIT 1"
         )
         group_row = await cur.fetchone()
@@ -99,7 +110,7 @@ async def _infer_missing_routes(
             "SELECT m.room_id, MAX(m.created_at) "
             "FROM chatroom_messages m "
             "JOIN chatroom_rooms r ON r.id=m.room_id "
-            "WHERE m.sender='user' AND r.type IN ('group','connor_1v1') "
+            f"WHERE m.sender='user' AND r.type IN ('group','connor_1v1') AND {connor_life} "
             "GROUP BY m.room_id ORDER BY MAX(m.created_at) DESC LIMIT 1"
         )
         connor_row = await cur.fetchone()
@@ -142,7 +153,7 @@ async def restore_active_windows(*, manager_obj=manager) -> dict[str, str | None
                 restored[AION_LAST_ACTIVE_KEY] = "private"
             elif aion_value and aion_value.startswith("chatroom:"):
                 room_id = aion_value.split(":", 1)[1]
-                if await _room_type(db, room_id) == "group":
+                if await _room_type(db, room_id) == "group" and await scenes.life_room(db, room_id, residents.PRIMARY):
                     manager_obj.set_aion_last_active(aion_value)
                     restored[AION_LAST_ACTIVE_KEY] = aion_value
                 else:
@@ -152,7 +163,8 @@ async def restore_active_windows(*, manager_obj=manager) -> dict[str, str | None
 
             connor_value = rows.get(CONNOR_LAST_ACTIVE_KEY)
             if connor_value:
-                if await _room_type(db, connor_value) in {"group", "connor_1v1"}:
+                if await _room_type(db, connor_value) in {"group", "connor_1v1"} and \
+                        await scenes.life_room(db, connor_value, residents.COMPANION):
                     manager_obj.set_connor_last_active(connor_value)
                     restored[CONNOR_LAST_ACTIVE_KEY] = connor_value
                 else:

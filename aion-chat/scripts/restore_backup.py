@@ -61,6 +61,7 @@ STATE_FILES = (
     "date_theater_config.json",
     "wallpaper_config.json",
     "doudizhu_state.json",
+    "residents.json",
 )
 
 
@@ -307,6 +308,28 @@ def extract_bundle(bundle: Path, target: Path, preserve_dir: Path | None = None)
         return manifest
 
 
+def bundle_reader_problem(bundle: Path) -> str | None:
+    """备份库要求的最低读者版本高于本版代码时拒绝恢复：旧代码读新格式数据会越权或冒名。"""
+    import database
+    import schema_meta
+
+    with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(bundle) as archive:
+        if "chat.db" not in archive.namelist():
+            return None
+        copy = Path(tmp) / "chat.db"
+        with archive.open("chat.db") as src, open(copy, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+        con = sqlite3.connect(f"file:{copy.as_posix()}?mode=ro", uri=True)
+        try:
+            required = schema_meta.min_reader_sync(con)
+        finally:
+            con.close()
+    if required > database.SCHEMA_VERSION:
+        return (f"这份备份要求结构版本不低于 {required} 的代码读取，当前代码为 {database.SCHEMA_VERSION}；"
+                "请先切换到兼容版本再恢复。")
+    return None
+
+
 def restore(
     bundle: Path,
     target_data_dir: Path,
@@ -334,6 +357,11 @@ def restore(
             print(f"  - {item}")
         return 1
     print(f"  完整性校验通过，共 {len(manifest.get('files', []))} 个文件")
+
+    reader_problem = bundle_reader_problem(bundle)
+    if reader_problem:
+        print(reader_problem)
+        return 1
 
     server_conflict = _find_running_server_conflict(target_data_dir)
     if server_conflict:

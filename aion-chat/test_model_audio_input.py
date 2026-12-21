@@ -216,10 +216,10 @@ class LatestUserVoiceRetentionTests(unittest.TestCase):
 
     def test_ambient_context_is_appended_before_final_voice_pruning(self):
         source = (ROOT / "routes" / "chatroom.py").read_text(encoding="utf-8")
-        aion_block = source[source.index("async def _reply_aion"):source.index("async def _reply_connor")]
-        connor_block = source[source.index("async def _reply_connor"):source.index("@router.post(\"/rooms/{room_id}/ai-chat\")")]
+        # 两位原居民的群聊回复已共用 _reply_resident 一套流程。
+        shared_block = source[source.index("async def _reply_resident"):source.index("async def _reply_aion")]
 
-        for block in (aion_block, connor_block):
+        for block in (shared_block,):
             self.assertLess(block.index("if ambient_context:"), block.index("_process_voice_attachments("))
 
 

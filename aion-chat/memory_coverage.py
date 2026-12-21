@@ -13,15 +13,16 @@ embedding 区分度不足（不同事件也有 0.88，真重复只有 0.84），
 
 from __future__ import annotations
 
+import memory_store
 import residents
 import sqlite3
 import json
 import re
 
 
-# 与 homecoming 的 owner_id 语义保持一致：main=主私聊, second=聊天室。
-OWNER_MAIN = residents.coverage_key(residents.PRIMARY)
-OWNER_SECOND = residents.coverage_key(residents.COMPANION)
+# 覆盖键只由 memory_store 决定：原两人沿用 main/second，其他居民是 resident:<规范 ID>。
+OWNER_MAIN = memory_store.coverage_key(residents.PRIMARY)
+OWNER_SECOND = memory_store.coverage_key(residents.COMPANION)
 
 _SCHEMA_READY = False
 
@@ -82,12 +83,9 @@ async def ensure_coverage_schema(db) -> None:
 
 
 def _known_owner(owner_id: str) -> bool:
-    # 保留同步层命名空间；不能凭正则冒充已注册主体，也不能给旧槽位创建第二个键。
+    # 不能凭前缀冒充已注册主体，也不能给旧槽位创建第二个键（规则见 memory_store.coverage_actor）。
     try:
-        if isinstance(owner_id, str) and owner_id.startswith("resident:"):
-            key = residents.DIRECTORY.require(owner_id.removeprefix("resident:"))
-            return key not in residents.LEGACY_IDS
-        residents.require_coverage(owner_id)
+        memory_store.coverage_actor(owner_id)
         return True
     except residents.IdentityError:
         return False
@@ -167,7 +165,7 @@ async def filter_uncovered_messages(
     ``chatroom:cm_x``）；没有时才用 ``id_key`` + ``namespace`` 兜底补前缀。
     主私聊 digest 的消息流混合私聊与群聊，两种命名空间并存，不能统一补前缀。
     """
-    residents.require_coverage(owner_id)
+    memory_store.coverage_actor(owner_id)
     if not messages:
         return list(messages), set()
     candidates = []

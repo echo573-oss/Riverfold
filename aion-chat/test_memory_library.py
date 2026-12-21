@@ -3,6 +3,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+import scene_migration
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -46,9 +47,12 @@ class MemoryLibraryTests(unittest.IsolatedAsyncioTestCase):
             await db.execute('CREATE TABLE messages (id TEXT, conv_id TEXT, role TEXT, content TEXT, created_at REAL)')
             await db.execute('CREATE TABLE chatroom_rooms (id TEXT, type TEXT)')
             await db.execute('CREATE TABLE chatroom_messages (id TEXT, room_id TEXT, sender TEXT, content TEXT, created_at REAL)')
+            await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
             await db.execute("INSERT INTO messages VALUES ('m','window','system','拍一拍',100)")
-            await db.execute("INSERT INTO chatroom_rooms VALUES ('private','connor_1v1')")
-            await db.execute("INSERT INTO chatroom_messages VALUES ('c','private','system','点歌',100)")
+            await db.execute("INSERT INTO chatroom_rooms(id, type) VALUES ('private','connor_1v1')")
+            await db.execute("INSERT INTO chatroom_messages(id, room_id, sender, content, created_at) VALUES ('c','private','system','点歌',100)")
             await db.commit()
         app = FastAPI()
         app.include_router(library.router)
@@ -323,7 +327,7 @@ class MemoryLibraryTests(unittest.IsolatedAsyncioTestCase):
         unread_url = '/api/memory-library/mailbox/unread'
         unread_before = self.client.get(unread_url).json()
         async with self.connect() as db:
-            await db.execute("INSERT INTO chatroom_rooms VALUES ('group','group')")
+            await db.execute("INSERT INTO chatroom_rooms(id, type) VALUES ('group','group')")
             await db.commit()
 
         with patch.object(chatroom, 'get_db', self.connect), \
@@ -339,7 +343,7 @@ class MemoryLibraryTests(unittest.IsolatedAsyncioTestCase):
                     reply_text = '我会记住这个约定。'
                     content = f'我和知约好了一起去看海。知说：「{user_text}」我说：「{reply_text}」'
                     async with self.connect() as db:
-                        await db.executemany("INSERT INTO chatroom_messages VALUES (?,?,?,?,?)", [
+                        await db.executemany("INSERT INTO chatroom_messages(id, room_id, sender, content, created_at) VALUES (?,?,?,?,?)", [
                             (user_id, room_id, 'user', user_text, 200 + 2 * offset),
                             (reply_id, room_id, 'connor', reply_text, 201 + 2 * offset),
                         ])

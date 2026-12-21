@@ -10,6 +10,13 @@ from uuid import UUID
 
 import residents as r
 import resident_scenes as scenes
+import scene_migration
+
+GROUP_IDS = ("user", *r.LEGACY_IDS)
+
+
+def labels(names):
+    return dict(zip(GROUP_IDS, names))
 
 
 class DirectoryTests(unittest.TestCase):
@@ -42,17 +49,17 @@ class DirectoryTests(unittest.TestCase):
             "同名先说", dict(zip(("user", *r.LEGACY_IDS), names))), "random")
         for label in ("同名", "不认识", "", "读者"):
             with self.assertRaises(r.IdentityError):
-                scenes.transfer_recipient(label, names, scenes.GROUP)
+                scenes.transfer_recipient(label, labels(names), GROUP_IDS)
         changed = ("读者", "同名", "新名")
-        self.assertEqual(scenes.transfer_recipient("新名", changed, scenes.GROUP), r.COMPANION)
+        self.assertEqual(scenes.transfer_recipient("新名", labels(changed), GROUP_IDS), r.COMPANION)
         self.assertEqual(chatroom.resolve_group_mentioned_speakers("@新名", changed), [r.COMPANION])
-        self.assertEqual(scenes.transfer_recipient("读者", names, scenes.GROUP, sender=r.COMPANION), "user")
-        self.assertEqual(scenes.transfer_recipient("", names, scenes.GROUP, sender=r.PRIMARY), "user")
+        self.assertEqual(scenes.transfer_recipient("读者", labels(names), GROUP_IDS, sender=r.COMPANION), "user")
+        self.assertEqual(scenes.transfer_recipient("", labels(names), GROUP_IDS, sender=r.PRIMARY), "user")
         for label in ("同名", "陌生人", " "):
             with self.assertRaises(r.IdentityError):
-                scenes.transfer_recipient(label, names, scenes.GROUP, sender=r.PRIMARY)
+                scenes.transfer_recipient(label, labels(names), GROUP_IDS, sender=r.PRIMARY)
         self.assertEqual(r.private_author("assistant"), r.PRIMARY)
-        self.assertEqual(scenes.members(scenes.DIRECT), ("user", r.COMPANION))
+        self.assertEqual(scene_migration.default_roster("d", scenes.DIRECT).ids, ("user", r.COMPANION))
         for key in ("assistant", "main", "second", "main_ai", "chatroom", "user", "system", None):
             with self.assertRaises(r.IdentityError):
                 r.require_actor(key)
@@ -74,11 +81,18 @@ class DirectoryTests(unittest.TestCase):
             store = album.AlbumStore(Path(folder) / "album")
             queue = agent_delegation.AgentDelegationManager(base_dir=Path(folder) / "queue")
             queue.record_heartbeat(agent_delegation.DEFAULT_EXECUTOR_ID)
+            # 第二批 2C 起覆盖键归 memory_store：在住的已登记居民有自己的 resident:<ID>，其余照旧拒绝。
+            import memory_store
+            self.assertEqual(memory_store.coverage_key(guest.id), "resident:" + guest.id)
+            self.assertEqual(memory_store.coverage_actor("resident:" + guest.id), guest.id)
+            for key in ("unknown", "userX", "", stopped.id):
+                with self.subTest(key=key), self.assertRaises(r.IdentityError):
+                    memory_store.coverage_key(key)
             for key in ("unknown", "userX", "", guest.id, stopped.id):
-                for operation in (r.require_actor, r.coverage_key, r.other, wish_pool.normalize_author,
+                for operation in (r.require_actor, r.other, wish_pool.normalize_author,
                                   proactive_companionship.is_proactive_enabled, schedule.get_schedule_origin_name,
                                   lambda k: store.save_photo(b"x", source="generated", actor=k),
-                                  lambda k: scenes.require_member(scenes.GROUP, k)):
+                                  lambda k: scene_migration.default_roster("g", scenes.GROUP).require(k)):
                     with self.subTest(key=key, op=operation), self.assertRaises(r.IdentityError):
                         operation(key)
                 with self.assertRaises(HTTPException):
@@ -145,7 +159,6 @@ class RoomBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 (autonomy._save_autonomy_chatroom_message, ("g", key, "[PAT:x]")),
                 (moments._get_recent_memories, (key, 1)),
                 (lounge_actor_context.build_lounge_actor_context, (key, "test", [])),
-                (chatroom.recall_chatroom_memories, ("test", "g", key)),
                 (chatroom.save_chatroom_memory, ("g", key, "test")),
                 (schedule.process_schedule_commands, ("test", None, key)),
                 (agent_delegation.agent_delegation_mgr._deliver_actor_message, ({"actor": key}, "test")),
@@ -153,6 +166,11 @@ class RoomBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 kwargs = {"rps_actor": key} if fn == cr._dispatch_group_reply else {}
                 with self.subTest(fn=fn, key=key), self.assertRaises(r.IdentityError):
                     await fn(*args, **kwargs)
+        # 第二批 2C 起：在住的已登记居民有自己的聊天室记忆作用域，召回只读本人作用域；未知标识照旧拒绝。
+        with patch.object(chatroom, "get_embedding", AsyncMock(return_value=None)):
+            self.assertEqual(await chatroom.recall_chatroom_memories("test", "g", guest.id), [])
+        with self.assertRaises(r.IdentityError):
+            await chatroom.recall_chatroom_memories("test", "g", "unknown")
         for room in ("d", "missing", "x"):
             with self.assertRaises(r.IdentityError):
                 await cr._save_msg(room, r.PRIMARY, "test")
@@ -315,6 +333,8 @@ class RoomBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def test_mixed_room_cannot_be_overwritten_or_trigger_a_transfer(self):
         cr = self.cr
         async with self.db.get_db() as db:
+            # 非成员署名的旧行：库内成员断言现在会拒绝写入，这里绕过断言构造。
+            await db.execute("DROP TRIGGER IF EXISTS trg_chatroom_messages_revoked")
             await db.executemany("INSERT INTO chatroom_messages(id,room_id,sender,content,created_at) VALUES(?,'d',?,'旧信',?)",
                                  [("ok", r.COMPANION, 4), ("foreign", r.PRIMARY, 5)])
             await db.commit()
@@ -339,6 +359,8 @@ class RoomBoundaryTests(unittest.IsolatedAsyncioTestCase):
             await db.execute("INSERT INTO conversations(id,title,created_at,updated_at) VALUES('p','P',1,1)")
             await db.executemany("INSERT INTO messages(id,conv_id,role,content,created_at) VALUES(?,'p',?,'正文',2)",
                                  [("ok","assistant"), ("wrong","foreign"), (None,"user")])
+            # 非成员署名的旧行：库内成员断言现在会拒绝写入，这里绕过断言构造。
+            await db.execute("DROP TRIGGER IF EXISTS trg_chatroom_messages_revoked")
             await db.executemany("INSERT INTO chatroom_messages(id,room_id,sender,content,created_at) VALUES(?,'g',?,'原文',3)",
                                  [("shared",r.COMPANION), ("visitor","foreign")])
             await db.execute("INSERT INTO memories(id,content,created_at,source_start_ts,source_end_ts) VALUES('a','原文',5,1,4)")

@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+import scene_migration
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -62,6 +63,7 @@ class MiBandBackgroundCommandTest(unittest.IsolatedAsyncioTestCase):
         band_processor = AsyncMock(return_value="群里叫你")
         queue = asyncio.Queue()
         with patch.object(chatroom, "_get_room_type", AsyncMock(return_value="group")), \
+             patch.object(chatroom, "_room_roster", AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "group"))), \
              patch.object(chatroom, "process_wechat_outbound_commands", AsyncMock(return_value=("群里叫你 [BAND_NOTE_SINGLE:看手环]", []))), \
              patch.object(chatroom, "process_schedule_commands", AsyncMock(side_effect=lambda text, *args, **kwargs: text)), \
              patch("routes.chat._process_home_commands", AsyncMock(side_effect=lambda text: text)), \

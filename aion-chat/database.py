@@ -10,7 +10,20 @@ from message_dedup import ensure_message_ingress_dedupe_table
 # 数据库结构版本。写在 SQLite 的 PRAGMA user_version 里，
 # 以后新增迁移时按版本号顺序推进，而不是继续堆裸 ALTER TABLE。
 # 现有表结构都是「幂等迁移」写出来的，改结构时顺手把这里往上加一。
-SCHEMA_VERSION = 3
+# 4：聊天室成员表与全局消息序号（scene_migration），并开始记录最低兼容读者版本。
+SCHEMA_VERSION = 4
+
+
+async def _require_compatible_reader(db) -> None:
+    """库里已有本版代码读不懂的新格式数据时拒绝启动，不让幂等迁移改动它。"""
+    import schema_meta
+
+    required = await schema_meta.min_reader(db)
+    if required > SCHEMA_VERSION:
+        raise RuntimeError(
+            f"数据库要求结构版本不低于 {required} 的代码读取，当前代码为 {SCHEMA_VERSION}；"
+            "请改用兼容版本或按回退与恢复说明处理，不要直接打开这份库。"
+        )
 
 
 async def read_schema_version(db) -> int:
@@ -128,6 +141,7 @@ async def ensure_sync_events(db):
 
 async def init_db():
     async with connect_db(DB_PATH) as db:
+        await _require_compatible_reader(db)
         await db.execute("""
             CREATE TABLE IF NOT EXISTS conversations (
                 id TEXT PRIMARY KEY,
@@ -1215,6 +1229,11 @@ async def init_db():
         from persona_lab_core import ensure_persona_lab_schema
         await ensure_persona_lab_schema(db)
         await db.commit()
+        import scene_migration
+        result = await scene_migration.migrate(db)
+        if result["status"] == "halted":
+            # 有异常房时不写任何成员，所有聊天室按“成员未知”拒绝；私聊不受影响。
+            print(f"[db] 聊天室成员回填已停止，差异：{result['anomalies']}", flush=True)
         await _stamp_schema_version(db)
 
 

@@ -1,3 +1,4 @@
+import scene_migration
 import json
 import sys
 import tempfile
@@ -845,6 +846,8 @@ class CalendarCompressionRunTests(unittest.IsolatedAsyncioTestCase):
                 ("comp-cr", "r1", "connor", "压缩后的群聊摘要", when, when, when, "[]", "daily", "active", 1, "b2", json.dumps(["cold-cr"])),
             )
             await db.commit()
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            await scene_migration.migrate(db)
 
         with patch.object(memory, "get_db", self._connect), patch.object(
             chatroom, "get_db", self._connect

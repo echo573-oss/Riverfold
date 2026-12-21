@@ -3,6 +3,7 @@ import sys
 import re
 import tempfile
 import unittest
+import scene_migration
 from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -115,10 +116,13 @@ class GroupWindowContinuityTest(unittest.IsolatedAsyncioTestCase):
                         id TEXT, room_id TEXT, sender TEXT, content TEXT,
                         created_at REAL, attachments TEXT
                     );
-                    INSERT INTO chatroom_rooms VALUES
+                    INSERT INTO chatroom_rooms(id, type) VALUES
                         ('old-group', 'group'), ('new-group', 'group'),
                         ('private-room', 'connor_1v1');
                 """)
+                await db.commit()
+                # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+                await scene_migration.migrate(db)
                 # Insert out of time order; include private rows for each actor.
                 for i in reversed(range(1, 41)):
                     content = f"timeline-row-{i:02d}"
@@ -131,7 +135,7 @@ class GroupWindowContinuityTest(unittest.IsolatedAsyncioTestCase):
                     else:
                         room_id = "new-group" if i == 40 else "old-group"
                     await db.execute(
-                        "INSERT INTO chatroom_messages VALUES (?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO chatroom_messages(id, room_id, sender, content, created_at, attachments) VALUES (?, ?, ?, ?, ?, ?)",
                         (str(i), room_id, "user", content, i, "[]"),
                     )
                 await db.commit()
@@ -176,21 +180,24 @@ class BoundedTimelineTest(unittest.IsolatedAsyncioTestCase):
                     CREATE TABLE messages (id TEXT, conv_id TEXT, role TEXT, content TEXT, created_at REAL, attachments TEXT);
                     CREATE TABLE chatroom_rooms (id TEXT, type TEXT);
                     CREATE TABLE chatroom_messages (id TEXT, room_id TEXT, sender TEXT, content TEXT, created_at REAL, attachments TEXT);
-                    INSERT INTO chatroom_rooms VALUES ('old','group'),('new','group'),('private','connor_1v1');
+                    INSERT INTO chatroom_rooms(id, type) VALUES ('old','group'),('new','group'),('private','connor_1v1');
                 ''')
-                await db.executemany('INSERT INTO chatroom_messages VALUES (?,?,?,?,?,?)',
+                await db.commit()
+                # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+                await scene_migration.migrate(db)
+                await db.executemany('INSERT INTO chatroom_messages(id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)',
                     [(str(i), 'old', 'user', f'old-{i}', i, '[]') for i in range(1000)])
                 # Several pages of invisible notices, including equal timestamps.
-                await db.executemany('INSERT INTO chatroom_messages VALUES (?,?,?,?,?,?)',
+                await db.executemany('INSERT INTO chatroom_messages(id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)',
                     [(f'h{i}', 'new', 'system', 'UI only', 2000, '[]') for i in range(150)])
                 events = [('pat', '拍一拍', '[{"type":"system_model_context"}]'),
                           ('supervision', '查看了动态：今天正常', '[]'),
                           ('web', '搜索了天气', '[]'), ('music', '点了一首歌', '[]')]
                 for i, (msg_id, content, attachments) in enumerate(events):
-                    await db.execute('INSERT INTO chatroom_messages VALUES (?,?,?,?,?,?)',
+                    await db.execute('INSERT INTO chatroom_messages(id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)',
                                      (msg_id, 'old', 'system', content, 1500 + i, attachments))
                 await db.execute("INSERT INTO messages VALUES ('p','conv','user','private',1504,'[]')")
-                await db.execute("INSERT INTO chatroom_messages VALUES ('c','private','user','private',1504,'[]')")
+                await db.execute("INSERT INTO chatroom_messages(id, room_id, sender, content, created_at, attachments) VALUES ('c','private','user','private',1504,'[]')")
                 await db.commit()
 
             fetched = []
@@ -222,7 +229,7 @@ class BoundedTimelineTest(unittest.IsolatedAsyncioTestCase):
                     ties = await cb.fetch_merged_timeline(who, 70, until_ts=999)
                     self.assertEqual([m['id'] for m in ties], [str(i) for i in range(930,1000)])
                 async with aiosqlite.connect(path) as db:
-                    await db.executemany('INSERT INTO chatroom_messages VALUES (?,?,?,?,?,?)',
+                    await db.executemany('INSERT INTO chatroom_messages(id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)',
                         [(f'tie{i}', 'new', 'user', 'same instant', 3000, '[]') for i in range(100)])
                     await db.commit()
                 # More equal-time visible rows than one page: no skips or duplicates.
@@ -254,18 +261,21 @@ class Connor1v1IsolationTest(unittest.IsolatedAsyncioTestCase):
                         id TEXT, room_id TEXT, sender TEXT, content TEXT,
                         created_at REAL, attachments TEXT
                     );
-                    INSERT INTO chatroom_rooms VALUES
+                    INSERT INTO chatroom_rooms(id, type) VALUES
                         ('group-room', 'group'),
                         ('connor-old', 'connor_1v1'),
                         ('connor-new', 'connor_1v1');
                     INSERT INTO messages VALUES
                         ('main-1', 'main-conv', 'user', 'main-msg-1', 100, '[]');
-                    INSERT INTO chatroom_messages VALUES
+                    INSERT INTO chatroom_messages(id, room_id, sender, content, created_at, attachments) VALUES
                         ('old-1', 'connor-old', 'user', 'connor-old-msg-1', 101, '[]'),
                         ('old-2', 'connor-old', 'connor', 'connor-old-msg-2', 102, '[]'),
                         ('grp-1', 'group-room', 'user', 'group-msg-1', 103, '[]'),
                         ('new-1', 'connor-new', 'user', 'connor-new-msg-1', 104, '[]');
                 """)
+                await db.commit()
+                # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+                await scene_migration.migrate(db)
                 await db.commit()
 
             with (
