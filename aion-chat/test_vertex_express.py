@@ -238,6 +238,82 @@ class VertexExpressTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data["vertex_key"], "AQ.1234567890abcd")
             self.assertEqual(data["vertex_key_masked"], "AQ.1*********abcd")
 
+    async def test_vertex_connect_error_before_response_retries_once_and_succeeds(self):
+        import httpx
+
+        class _FlakyStream:
+            def __init__(self, responses):
+                self._responses = list(responses)
+                self.calls = []
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            def stream(self, *args, **kwargs):
+                self.calls.append((args, kwargs))
+                return self._responses.pop(0)
+
+        class _FailEnter:
+            async def __aenter__(self):
+                raise httpx.ConnectError("")
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+        ok_resp = _FakeStreamResponse([
+            'data: {"usageMetadata":{"totalTokenCount":5},"candidates":[{"content":{"parts":[{"text":"重连成功"}]},"finishReason":"STOP"}]}'
+        ])
+        client = _FlakyStream([_FailEnter(), ok_resp])
+        with (
+            patch("ai_providers._vertex_endpoint", return_value=("https://aiplatform.googleapis.com/test", {})),
+            patch("ai_providers.httpx.AsyncClient", return_value=client),
+            patch("ai_providers._GEMINI_CONNECT_RETRY_DELAY", 0),
+        ):
+            chunks = [c async for c in call_vertex.__wrapped__([{"role": "user", "content": "测试"}], "model", {})]
+        self.assertEqual(chunks, ["重连成功"])
+        self.assertEqual(len(client.calls), 2)
+
+    async def test_vertex_connect_error_raises_after_single_retry_and_never_retries_mid_stream(self):
+        import httpx
+
+        class _FailEnter:
+            async def __aenter__(self):
+                raise httpx.ConnectError("refused")
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+        class _MidStreamFail(_FakeStreamResponse):
+            async def aiter_lines(self):
+                yield 'data: {"candidates":[{"content":{"parts":[{"text":"半句"}]}}]}'
+                raise httpx.ConnectError("dropped mid-stream")
+
+        client_twice = _FakeAsyncClient(_FailEnter())
+        with (
+            patch("ai_providers._vertex_endpoint", return_value=("https://aiplatform.googleapis.com/test", {})),
+            patch("ai_providers.httpx.AsyncClient", return_value=client_twice),
+            patch("ai_providers._GEMINI_CONNECT_RETRY_DELAY", 0),
+        ):
+            with self.assertRaises(httpx.ConnectError):
+                _ = [c async for c in call_vertex.__wrapped__([{"role": "user", "content": "测试"}], "model", {})]
+        self.assertEqual(len(client_twice.calls), 2)
+
+        client_mid = _FakeAsyncClient(_MidStreamFail([]))
+        with (
+            patch("ai_providers._vertex_endpoint", return_value=("https://aiplatform.googleapis.com/test", {})),
+            patch("ai_providers.httpx.AsyncClient", return_value=client_mid),
+            patch("ai_providers._GEMINI_CONNECT_RETRY_DELAY", 0),
+        ):
+            received = []
+            with self.assertRaises(httpx.ConnectError):
+                async for c in call_vertex.__wrapped__([{"role": "user", "content": "测试"}], "model", {}):
+                    received.append(c)
+        self.assertEqual(received, ["半句"])
+        self.assertEqual(len(client_mid.calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

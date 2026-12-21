@@ -78,7 +78,7 @@ from session_cache_helpers import (
 )
 from config import VERTEX_CREDENTIALS_PATH
 from vertex_route import VERTEX_US_HOST, load_vertex_credentials, vertex_endpoint, vertex_us_project
-from stream_safety import StreamActivity
+from stream_safety import StreamActivity, describe_stream_error
 
 # CLI 状态前缀：yield 此前缀的 chunk 会被 _bg_generate 拦截为状态事件，不送入 TTS 和正文
 CLI_STATUS_PREFIX = "\x00CLI_STATUS:"
@@ -90,6 +90,7 @@ _ANTIGRAVITY_PRINT_TIMEOUT_RE = re.compile(r"\d+(?:ms|s|m|h)?")
 # 思考模型在首个正文分片前可能长时间静默：HTTP 读超时必须晚于应用层的空闲保护
 # （stream_safety 聊天 300s / 剧场 600s），否则线路会抢在保护之前抛出没有消息的 ReadTimeout。
 _GEMINI_STREAM_TIMEOUT = httpx.Timeout(connect=30.0, read=600.0, write=120.0, pool=60.0)
+_GEMINI_CONNECT_RETRY_DELAY = 0.5
 MODEL_RAW_RESPONSE_DIR = DATA_DIR / "model_raw_responses"
 MODEL_RAW_RESPONSE_RETENTION_SECONDS = 3 * 24 * 60 * 60
 THINK_TAG_OPEN = "<think>"
@@ -881,70 +882,85 @@ async def _stream_gemini(messages, url, headers, meta, temperature, max_tokens, 
             except Exception:
                 diagnostics = None
                 log.warning("Vertex 缓存诊断不可用，继续正常请求")
-        async with client.stream("POST", url, headers=headers, json=payload) as resp:
-            own_stream(resp)
-            if resp.status_code != 200:
-                body = await resp.aread()
-                try:
-                    err = json.loads(body).get("error", {}).get("message", body.decode())
-                except (ValueError, TypeError, AttributeError, KeyError):
-                    # 错误体不是预期格式，退回原文；只影响错误提示，不该影响主流程
-                    err = body.decode(errors="replace")[:500]
-                yield f"[Gemini错误 {resp.status_code}] {err}"
-                return
-            async for line in resp.aiter_lines():
-                if line.startswith("data: "):
-                    try:
-                        chunk = json.loads(line[6:])
-                        if not version_recorded and isinstance(chunk, dict):
-                            mv = chunk.get("modelVersion")
-                            rid = chunk.get("responseId")
-                            if mv or rid:
-                                if meta is not None and mv:
-                                    meta["response_model"] = str(mv)
-                                update_runtime_info({
-                                    "model_version": mv,
-                                    "response_id": rid,
-                                })
-                                if mv:
-                                    version_recorded = True
-                        if meta is not None and "usageMetadata" in chunk:
-                            u = chunk["usageMetadata"]
-                            meta["prompt_tokens"] = u.get("promptTokenCount", 0)
-                            meta["completion_tokens"] = u.get("candidatesTokenCount", 0)
-                            meta["total_tokens"] = u.get("totalTokenCount", 0)
-                            meta["raw"] = u  # 保留原始 usageMetadata 数据
-                        if diagnostics is not None and isinstance(chunk.get("usageMetadata"), dict):
+        for attempt in range(2):
+            stream_entered = False
+            try:
+                async with client.stream("POST", url, headers=headers, json=payload) as resp:
+                    stream_entered = True
+                    own_stream(resp)
+                    if resp.status_code != 200:
+                        body = await resp.aread()
+                        try:
+                            err = json.loads(body).get("error", {}).get("message", body.decode())
+                        except (ValueError, TypeError, AttributeError, KeyError):
+                            # 错误体不是预期格式，退回原文；只影响错误提示，不该影响主流程
+                            err = body.decode(errors="replace")[:500]
+                        yield f"[Gemini错误 {resp.status_code}] {err}"
+                        return
+                    async for line in resp.aiter_lines():
+                        if line.startswith("data: "):
                             try:
-                                vertex_cache_diagnostics.observe(diagnostics, chunk["usageMetadata"])
-                                update_runtime_info({"environment": {"vertex_cache_diagnostics": diagnostics}})
-                            except Exception:
-                                diagnostics = None
-                                log.warning("Vertex 用量诊断不可用，继续正常回复")
-                        candidate = (chunk.get("candidates") or [{}])[0]
-                        normal_stop_seen = normal_stop_seen or candidate.get("finishReason") == "STOP"
-                        parts = candidate.get("content", {}).get("parts", [])
-                        for part in parts:
-                            text = part.get("text", "") if isinstance(part, dict) else ""
-                            if not text:
-                                continue
-                            if part.get("thought"):
-                                if meta is not None:
-                                    meta["reasoning_content"] = meta.get("reasoning_content", "") + text
-                                yield StreamActivity()
-                            else:
-                                yield text
-                        if normal_stop_seen and isinstance(chunk.get("usageMetadata"), dict) and chunk["usageMetadata"]:
-                            if working:
-                                native_working_memory.completed(meta)
-                            return
-                    except Exception as exc:
-                        # 单个分片解析失败不该中断整条流，但必须留下痕迹：
-                        # 以前这里静默吞掉，用户只会看到"回复少了一段"，服务端查不到原因。
-                        # 也不能用裸 except：它连 CancelledError 一起吞，客户端断开时取消信号传不出去。
-                        dropped_chunks += 1
-                        log.warning("[Gemini] 丢弃无法解析的流式分片（累计 %d 个）: %s: %s",
-                                    dropped_chunks, type(exc).__name__, exc)
+                                chunk = json.loads(line[6:])
+                                if not version_recorded and isinstance(chunk, dict):
+                                    mv = chunk.get("modelVersion")
+                                    rid = chunk.get("responseId")
+                                    if mv or rid:
+                                        if meta is not None and mv:
+                                            meta["response_model"] = str(mv)
+                                        update_runtime_info({
+                                            "model_version": mv,
+                                            "response_id": rid,
+                                        })
+                                        if mv:
+                                            version_recorded = True
+                                if meta is not None and "usageMetadata" in chunk:
+                                    u = chunk["usageMetadata"]
+                                    meta["prompt_tokens"] = u.get("promptTokenCount", 0)
+                                    meta["completion_tokens"] = u.get("candidatesTokenCount", 0)
+                                    meta["total_tokens"] = u.get("totalTokenCount", 0)
+                                    meta["raw"] = u  # 保留原始 usageMetadata 数据
+                                if diagnostics is not None and isinstance(chunk.get("usageMetadata"), dict):
+                                    try:
+                                        vertex_cache_diagnostics.observe(diagnostics, chunk["usageMetadata"])
+                                        update_runtime_info({"environment": {"vertex_cache_diagnostics": diagnostics}})
+                                    except Exception:
+                                        diagnostics = None
+                                        log.warning("Vertex 用量诊断不可用，继续正常回复")
+                                candidate = (chunk.get("candidates") or [{}])[0]
+                                normal_stop_seen = normal_stop_seen or candidate.get("finishReason") == "STOP"
+                                parts = candidate.get("content", {}).get("parts", [])
+                                for part in parts:
+                                    text = part.get("text", "") if isinstance(part, dict) else ""
+                                    if not text:
+                                        continue
+                                    if part.get("thought"):
+                                        if meta is not None:
+                                            meta["reasoning_content"] = meta.get("reasoning_content", "") + text
+                                        yield StreamActivity()
+                                    else:
+                                        yield text
+                                if normal_stop_seen and isinstance(chunk.get("usageMetadata"), dict) and chunk["usageMetadata"]:
+                                    if working:
+                                        native_working_memory.completed(meta)
+                                    return
+                            except Exception as exc:
+                                # 单个分片解析失败不该中断整条流，但必须留下痕迹：
+                                # 以前这里静默吞掉，用户只会看到"回复少了一段"，服务端查不到原因。
+                                # 也不能用裸 except：它连 CancelledError 一起吞，客户端断开时取消信号传不出去。
+                                dropped_chunks += 1
+                                log.warning("[Gemini] 丢弃无法解析的流式分片（累计 %d 个）: %s: %s",
+                                            dropped_chunks, type(exc).__name__, exc)
+                break
+            except httpx.ConnectError as exc:
+                if stream_entered or attempt >= 1:
+                    raise
+                log.warning(
+                    "[%s] 建连失败（%s），%.1fs 后重试一次",
+                    "Vertex" if provider_name == "vertex" else "Gemini",
+                    describe_stream_error(exc),
+                    _GEMINI_CONNECT_RETRY_DELAY,
+                )
+                await asyncio.sleep(_GEMINI_CONNECT_RETRY_DELAY)
 
 # ── AiPro 中转站  ────────────────────────────────────────https://vip.aipro.love
 @logged_ai_call("aipro")

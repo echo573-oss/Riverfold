@@ -58,10 +58,28 @@ _STOP_NOTICES = {
 
 
 def describe_stream_error(error: BaseException) -> str:
-    """异常没有可读消息时补上类型名，避免日志里只剩一个空冒号。"""
+    """异常没有可读消息时补上类型名与底层原因，避免日志里只剩一个空冒号。"""
     text = str(error).strip()
     name = type(error).__name__
-    return f"{name}: {text}" if text else f"{name}（无详细信息）"
+    if text:
+        return f"{name}: {text}"
+    seen: set[int] = {id(error)}
+    current = error.__cause__ or error.__context__
+    last_cause_name = ""
+    for _ in range(6):
+        if current is None or id(current) in seen:
+            break
+        seen.add(id(current))
+        cause_name = type(current).__name__
+        cause_text = str(current).strip()
+        if cause_text:
+            return f"{name}: {cause_text}" if cause_name == name else f"{name}: {cause_name}: {cause_text}"
+        if cause_name != name:
+            last_cause_name = cause_name
+        current = current.__cause__ or current.__context__
+    if last_cause_name:
+        return f"{name}（原因: {last_cause_name}）"
+    return f"{name}（无详细信息）"
 
 _DISALLOWED_CONTROL = re.compile(
     "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f]"

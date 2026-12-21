@@ -207,6 +207,23 @@ class ConsumeSafeStreamTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(describe_stream_error(httpx.ReadTimeout("")), "ReadTimeout（无详细信息）")
         self.assertEqual(describe_stream_error(RuntimeError("   ")), "RuntimeError（无详细信息）")
 
+    def test_describe_stream_error_extracts_underlying_cause_for_empty_error(self):
+        try:
+            try:
+                raise OSError("proxy closed connection")
+            except OSError as inner:
+                raise httpx.ConnectError("") from inner
+        except httpx.ConnectError as outer:
+            self.assertEqual(describe_stream_error(outer), "ConnectError: OSError: proxy closed connection")
+
+        try:
+            try:
+                raise TimeoutError("")
+            except TimeoutError as inner:
+                raise httpx.ConnectError("") from inner
+        except httpx.ConnectError as outer:
+            self.assertEqual(describe_stream_error(outer), "ConnectError（原因: TimeoutError）")
+
 
 if __name__ == "__main__":
     unittest.main()
