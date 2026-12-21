@@ -952,6 +952,32 @@ class LanThoughtMemoryTests(unittest.IsolatedAsyncioTestCase):
         final_active = {item["id"]: item for item in await recent_thoughts.list_active_recent_thoughts("aion", limit=20)}
         self.assertFalse(final_active[t_omit["id"]]["needs_expiry_review"])
 
+    async def test_thought_review_prompt_and_promote_keywords(self):
+        t_kw = await recent_thoughts.save_recent_thought(
+            "aion", "以后聊到小王子和书房图纸时，记得延续折页手账的思路。", source_action="web_roam"
+        )
+        ctx = await recent_thoughts.prepare_thought_review("aion", limit=5)
+        self.assertIsNotNone(ctx)
+        self.assertIn('"keywords":""', ctx["prompt"])
+        self.assertIn("2～4 个逗号分隔的具体主题词", ctx["prompt"])
+
+        stats = await recent_thoughts.apply_thought_reviews(
+            "aion",
+            [{
+                "id": t_kw["id"],
+                "action": "promote",
+                "promote_target": "memory_card",
+                "promoted_content": "聊到《小王子》和书房图纸时，延续折页手账的思路。",
+                "keywords": "小王子, 书房图纸, 折页手账",
+                "reason": "值得长期记住",
+            }],
+            reviewed_ids=[t_kw["id"]],
+        )
+        self.assertEqual(1, stats["promoted_cards"])
+        cards = await recent_thoughts.list_long_term_thought_cards("aion")
+        self.assertEqual(1, len(cards))
+        self.assertEqual("小王子, 书房图纸, 折页手账", cards[0]["keywords"])
+
 
 class DiaryBrowseTests(unittest.IsolatedAsyncioTestCase):
     async def test_home_dynamics_can_choose_silence(self):

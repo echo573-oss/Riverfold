@@ -1913,8 +1913,8 @@ async def _run_room_visit(actor: str) -> dict:
         "   [{\"status\":\"private\",\"title\":\"\",\"content\":\"\",\"mood\":\"\",\"readers\":[],\"commenters\":[],\"response_expectation\":\"open\",\"passphrase\":\"\",\"passphrase_hint\":\"\",\"referenced_note_id\":null}]\n"
         "4. update_notes: 调整你自己房间里一篇已有笔记的状态或扩邀读者（已有人读过原文的只能扩邀读者、调整留言权与期待，不可改正文与撤回阅读权）\n"
         "   [{\"note_id\":\"...\",\"status\":\"diary\",\"readers\":[\"user\"],\"commenters\":[\"user\"],\"response_expectation\":\"open\"}]\n"
-        "5. thought_card_ops: 整理你房间里的「长期想法映射区」卡片（随时可新建/修订/归档，与记忆库实时同步；勿放入私人页或暗号页隐私）\n"
-        "   [{\"op\":\"create|update|archive\",\"card_id\":\"改或归档时填\",\"content\":\"\",\"keywords\":\"\"}]\n"
+        "5. thought_card_ops: 整理你房间里的「长期想法映射区」卡片（随时可新建/修订/归档，与记忆库实时同步；勿放入私人页或暗号页隐私；create/update 时在 keywords 填 2～4 个逗号分隔的具体主题词/对象名，避开“喜欢、日常、感觉”等泛词，方便以后按话题召回）\n"
+        "   [{\"op\":\"create|update|archive\",\"card_id\":\"改或归档时填\",\"content\":\"\",\"keywords\":\"主题词1,主题词2\"}]\n"
         + diary_thought_hint + "\n"
         '严格输出 JSON：{"unlock_attempts":[],"comments":[],"write_notes":[],"update_notes":[],"thought_card_ops":[]'
         + (',"diary_thought":""' if invited_diary_notes else "") + "}"

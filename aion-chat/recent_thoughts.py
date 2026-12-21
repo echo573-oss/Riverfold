@@ -1119,12 +1119,12 @@ async def prepare_thought_review(actor: str, *, limit: int = 10) -> dict | None:
         + expiry_notice
         + "\n".join(lines)
         + "\n请只在唯一的总 JSON 根对象里新增可选数组字段 \"thought_reviews\"（不要单独输出第二个 JSON 对象），数组中每项格式：\n"
-        '{"id":"thought_...","action":"keep|update|done|fade|promote","updated_content":"","promote_target":"private_note|memory_card","promoted_content":"","promoted_title":"","reason":""}\n'
+        '{"id":"thought_...","action":"keep|update|done|fade|promote","updated_content":"","promote_target":"private_note|memory_card","promoted_content":"","promoted_title":"","keywords":"","reason":""}\n'
         "- keep：继续放在近期想法里（确认保留，并自动再续 14 天）。\n"
         "- update：修改后继续放在近期想法里（在 updated_content 写更新后的版本，并重新计时 14 天）。\n"
         "- done：已经在对话里聊透消化，划掉结束。\n"
         "- fade：不想再留着或已过时，直接删除淡出。\n"
-        f"- promote：确实沉淀出长期价值或想单独收好，结束原短期条目并二选一放入 promote_target：\"private_note\"（挪进自己房间的私密私人页，不进聊天记忆，可配 promoted_title）或 \"memory_card\"（转成面向未来聊天按话题召回的「{card_name}」长期想法卡片）；可在 promoted_content 填整理后的正文。"
+        f"- promote：确实沉淀出长期价值或想单独收好，结束原短期条目并二选一放入 promote_target：\"private_note\"（挪进自己房间的私密私人页，不进聊天记忆，可配 promoted_title）或 \"memory_card\"（转成面向未来聊天按话题召回的「{card_name}」长期想法卡片）；可在 promoted_content 填整理后的正文，转成 memory_card 时请在 keywords 填 2～4 个逗号分隔的具体主题词/对象名（避开“喜欢、日常、感觉”等泛词，方便以后聊到相关话题时召回）。"
     )
     return {
         "actor": actor,
