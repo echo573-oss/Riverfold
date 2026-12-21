@@ -38,6 +38,11 @@ class _TTSProbe:
         self.parts.append(text)
 
 
+def _uses_name(fn, name):
+    import ast
+    return any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(fn))
+
+
 class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
     async def test_all_six_route_wrappers_forward_status_as_activity(self):
         import ast
@@ -53,9 +58,10 @@ class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
         checked = 0
         for filename in ('chat.py', 'chatroom.py'):
             tree = ast.parse((Path(__file__).parent / 'routes' / filename).read_text(encoding='utf-8'))
-            for fn in ast.walk(tree):
-                if not isinstance(fn, ast.AsyncFunctionDef) or fn.name != 'content_stream':
-                    continue
+            for fn, full in ((f, path) for f in ast.walk(tree)
+                             if isinstance(f, ast.AsyncFunctionDef) and f.name == 'content_stream'
+                             # 原两人群聊回复已并入同一个回复核：原获准范围与扩员房两条路都要转发状态。
+                             for path in ((True, False) if _uses_name(f, 'full') else (None,))):
                 queue = asyncio.Queue()
                 env = {'stream_ai': source, '_stream_connor_model': source, 'kitchen_stream': chat_routes.kitchen_stream,
                        'model_started': lambda: lambda c: None, 'kitchen_state': {}, 'conv_id': 'conv', 'room_id': 'room',
@@ -69,14 +75,17 @@ class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                        # 窗内目录：content_stream 会把 toc_meta 交给 stream_with_fresh_toc，
                        # 空字典即"没有目录"，走不刷新目录的直连路径。
                        'toc_meta': {},
-                       '_refresh_room_toc_before_model': AsyncMock()}
+                       '_refresh_room_toc_before_model': AsyncMock(),
+                       # 回复核（_reply_resident）里的闭包变量。
+                       'full': full, 'actor': 'aion', 'prefix': 'aion', 'ambient_context': '',
+                       'route': SimpleNamespace(stream=source), '_get_room_type': AsyncMock(return_value='group')}
                 factory = ast.parse('def factory():\n    has_reply = False\n    pass\n    return content_stream\n')
                 factory.body[0].body[1] = fn
                 ast.fix_missing_locations(factory)
                 exec(compile(factory, filename, 'exec'), env)
                 with patch('kitchen_chat.kitchen.enabled', return_value=False):
                     chunks = [c async for c in env['factory']()()]
-                with self.subTest(filename=filename, line=fn.lineno):
+                with self.subTest(filename=filename, line=fn.lineno, full=full):
                     self.assertEqual(sum(isinstance(c, StreamActivity) for c in chunks), 2)
                     self.assertEqual(''.join(chunks), 'reply')
                     self.assertEqual(queue.qsize(), 1)
