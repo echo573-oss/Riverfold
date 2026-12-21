@@ -4,6 +4,7 @@
 - 性质：轻量只读调查。未改代码，未跑任何测试，未碰 `data/`。
 - 源码基线：`kiro/residents-phase2-73f48c03` @ `f67ec01`（独立工作树）。下文行号均指这个版本。
 - 复用的已有成果：Carbon 第二批复审（`reviews/2026-12-21-residents-phase2-independent-audit.md`）、Opus 架构可行性研究（arch-lab `19-resident-architecture-feasibility/kiro-opus5.5-20261219-e7f8ba27/REPORT.md` 与 `raw/findings-S3.md`）。Opus 的调用链勘察基于第一批之前的 main，本报告只在 `f67ec01` 上复核它与现状的差异，不重复整条链路。
+- 状态（2026-12-21 第二批复验后补注）：下文推荐的 A′ 只作阶段性施工参考，回复核心的最终架构尚未裁决。
 - 证据标注：**【统计】** 用 AST/difflib 脚本对源码做的只读统计；**【阅读】** 源码阅读；**【推断】** 未运行验证的推断。
 
 ---
