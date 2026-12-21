@@ -162,7 +162,7 @@ def siwc_autostart_enabled() -> bool:
     return bool(SETTINGS.get("siwc_autostart", True))
 
 
-SENTINEL_ROUTES = {"original", "codex_luna"}
+SENTINEL_ROUTES = {"original", "codex_luna", "codex_luna_6"}
 CODEX_VERBOSITY_LEVELS = ("low", "medium", "high")
 
 
@@ -205,13 +205,13 @@ def get_sentinel_config() -> dict:
     返回哨兵模型配置。Luna 使用本机 Codex 登录态；原线路保持兼容。
     """
     route = normalize_sentinel_route(SETTINGS.get("sentinel_route"))
-    if route == "codex_luna":
+    if route in ("codex_luna", "codex_luna_6"):
         return {
-            "route": "codex_luna",
+            "route": route,
             "provider": "codex",
             "base_url": "",
             "api_key": "",
-            "model": "gpt-5.6-luna",
+            "model": "gpt-6-luna" if route == "codex_luna_6" else "gpt-5.6-luna",
             "reasoning_effort": "none",
             "use_openai": False,
             "ready": True,

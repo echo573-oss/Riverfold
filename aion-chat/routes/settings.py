@@ -126,6 +126,7 @@ class SettingsUpdate(BaseModel):
     sentinel_base_url: Optional[str] = None
     sentinel_api_key: Optional[str] = None
     sentinel_model: Optional[str] = None
+    window_toc_model: Optional[str] = None
     embedding_base_url: Optional[str] = None
     embedding_api_key: Optional[str] = None
     embedding_model: Optional[str] = None
@@ -267,6 +268,7 @@ async def get_settings():
         "sentinel_base_url": SETTINGS.get("sentinel_base_url", ""),
         "sentinel_api_key": SETTINGS.get("sentinel_api_key", ""),
         "sentinel_model": SETTINGS.get("sentinel_model", ""),
+        "window_toc_model": SETTINGS.get("window_toc_model", ""),
         "embedding_base_url": SETTINGS.get("embedding_base_url", ""),
         "embedding_api_key": SETTINGS.get("embedding_api_key", ""),
         "embedding_model": SETTINGS.get("embedding_model", ""),
@@ -418,6 +420,8 @@ async def update_settings(body: SettingsUpdate):
         SETTINGS["sentinel_api_key"] = body.sentinel_api_key
     if body.sentinel_model is not None:
         SETTINGS["sentinel_model"] = body.sentinel_model
+    if body.window_toc_model is not None:
+        SETTINGS["window_toc_model"] = body.window_toc_model.strip()
     if body.embedding_base_url is not None:
         SETTINGS["embedding_base_url"] = body.embedding_base_url
     if body.embedding_api_key is not None:

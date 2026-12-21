@@ -1002,6 +1002,7 @@ body[data-theme="light"] .transport-mode-btn.is-active {
               <select class="form-input" id="sentinelRouteInput" onchange="updateSentinelRouteUi()">
                 <option value="original">原线路（自定义 / Qwen / Gemini）</option>
                 <option value="codex_luna">GPT-5.6 Luna（Codex 登录态）</option>
+                <option value="codex_luna_6">GPT-6 Luna（Codex 登录态）</option>
               </select>
             </div>
           </div>
@@ -1018,6 +1019,16 @@ body[data-theme="light"] .transport-mode-btn.is-active {
             <div class="field full">
               <label class="form-label">模型名称</label>
               <input class="form-input mono-input" type="text" id="sentinelModelInput" placeholder="例：Qwen/Qwen3.6-35B-A3B" autocomplete="off">
+            </div>
+          </div>
+        </div>
+        <div class="sub-block">
+          <p class="sub-title">滚动压缩目录模型</p>
+          <p class="hint">留空则跟随上方哨兵模型；填写模型 key（需在模型列表内）后，日常滚动压缩摘要会单独使用该模型。</p>
+          <div class="settings-grid">
+            <div class="field full">
+              <label class="form-label" for="windowTocModelInput">模型 key</label>
+              <input class="form-input mono-input" type="text" id="windowTocModelInput" placeholder="留空跟随哨兵，例：gemini-2.5-flash" autocomplete="off">
             </div>
           </div>
         </div>
@@ -1430,7 +1441,7 @@ function updateImageGenProviderUi() {
 
 function updateSentinelRouteUi() {
   var route = $("sentinelRouteInput").value;
-  var useLuna = route === "codex_luna";
+  var useLuna = route === "codex_luna" || route === "codex_luna_6";
   var fields = $("sentinelOriginalFields");
   fields.style.opacity = useLuna ? "0.48" : "1";
   fields.querySelectorAll("input").forEach(function(input) {
@@ -1513,10 +1524,11 @@ async function siwcContinueWithChatGPT() {
   $("geminiKeyInput").value = s.gemini_key || "";
   $("geminiFreeKeyInput").value = s.gemini_free_key || "";
   $("vertexKeyInput").value = s.vertex_key || "";
-  $("sentinelRouteInput").value = s.sentinel_route === "codex_luna" ? "codex_luna" : "original";
+  $("sentinelRouteInput").value = ["codex_luna", "codex_luna_6"].includes(s.sentinel_route) ? s.sentinel_route : "original";
   $("sentinelBaseUrlInput").value = s.sentinel_base_url || "";
   $("sentinelApiKeyInput").value = s.sentinel_api_key || "";
   $("sentinelModelInput").value = s.sentinel_model || "";
+  $("windowTocModelInput").value = s.window_toc_model || "";
   updateSentinelRouteUi();
   $("embeddingBaseUrlInput").value = s.embedding_base_url || "";
   $("embeddingApiKeyInput").value = s.embedding_api_key || "";
@@ -1782,6 +1794,7 @@ async function saveSettings() {
     sentinel_base_url: $("sentinelBaseUrlInput").value.trim(),
     sentinel_api_key: $("sentinelApiKeyInput").value.trim(),
     sentinel_model: $("sentinelModelInput").value.trim(),
+    window_toc_model: $("windowTocModelInput").value.trim(),
     embedding_base_url: $("embeddingBaseUrlInput").value.trim(),
     embedding_api_key: $("embeddingApiKeyInput").value.trim(),
     embedding_model: $("embeddingModelInput").value.trim(),
