@@ -1913,7 +1913,12 @@ async def _build_chatroom_followup_messages(
     room, msgs = await _load_room_and_messages(room_id, limit=recent_limit)
     if not room:
         raise residents.IdentityError()
-    (await _room_roster(room_id)).require(actor)
+    room_roster = await _room_roster(room_id)
+    room_roster.require(actor)
+    # 工具只在原获准范围里开放；房内记录与普通时间线一样只给本人在场期间的。
+    if not resident_runtime.full_access(room_roster, actor):
+        raise residents.IdentityError()
+    msgs = _visible_to(room_roster, actor, msgs)
     is_group = room["type"] == scenes.GROUP
 
     if actor == "connor":
@@ -1969,7 +1974,12 @@ async def _build_chatroom_followup_messages(
         (user_name, ai_name, connor_name),
     )
 
-    if is_group:
+    if is_group and room_roster.speakers != residents.LEGACY_IDS:
+        from chatroom import _group_note, member_labels
+        speakers = room_roster.speakers
+        instructions.append({"role": "system", "content": _group_note(actor, speakers, member_labels(speakers)),
+                             "_ctx": CTX_RULES})
+    elif is_group:
         other_name = connor_name if actor == "aion" else ai_name
         self_name = ai_name if actor == "aion" else connor_name
         instructions.append({"role": "system", "content": (
@@ -2629,7 +2639,7 @@ async def _chatroom_memory_search(
 
     try:
         results = await asyncio.wait_for(
-            search_actor_memories(actor, requests, study_audience=study_audience), timeout=30.0
+            search_actor_memories(actor, requests, study_audience=study_audience, destination=room_id), timeout=30.0
         )
         memory_context = format_memory_search_context(results, original_question)
     except Exception as exc:
@@ -2694,7 +2704,8 @@ async def _chatroom_memory_search(
 
     with room_log_context(room_id):
         try:
-            full_text = await continue_memory_search(actor, messages, generate_search_reply, original_question, study_audience=study_audience)
+            full_text = await continue_memory_search(actor, messages, generate_search_reply, original_question,
+                                                     study_audience=study_audience, destination=room_id)
         except Exception as exc:
             resolution = resolve_stream_failure(full_text, exc, "记忆搜索完成但回复生成失败")
             full_text = resolution.visible_text
@@ -5574,14 +5585,19 @@ async def _generate_scene_replies(room_id, room_roster, msgs, query_text, model_
     except Exception:
         digest = None
     for index, actor in enumerate(order):
+        if actor not in (await _room_roster(room_id)).speakers:
+            continue
         if index:
             _, msgs = await _load_room_and_messages(room_id)
-        digest = await _reply_member(
-            actor, room_id, msgs, context_limit, query_text, _q, model_key=model_key,
-            connor_model_key=connor_model_key, tts_enabled=tts_enabled, tts_aion_voice=tts_aion_voice,
-            tts_connor_voice=tts_connor_voice, digest_result=digest, whisper_mode=whisper_mode,
-            voice_call=voice_call, voice_runtime_text=voice_runtime_text,
-        )
+        try:
+            digest = await _reply_member(
+                actor, room_id, msgs, context_limit, query_text, _q, model_key=model_key,
+                connor_model_key=connor_model_key, tts_enabled=tts_enabled, tts_aion_voice=tts_aion_voice,
+                tts_connor_voice=tts_connor_voice, digest_result=digest, whisper_mode=whisper_mode,
+                voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+            )
+        except residents.IdentityError:
+            await _skip_departed(actor, _q)
 
 
 async def _scene_ai_chat(room_id, msgs, rounds, context_limit, _q, *, model_key, connor_model_key,
@@ -5596,11 +5612,16 @@ async def _scene_ai_chat(room_id, msgs, rounds, context_limit, _q, *, model_key,
         await _q.put({"type": "round_start", "round": round_num + 1, "total": total})
         query_text = msgs[-1]["content"] if msgs else ""
         for actor in group_turns.ai_chat_order(room_id, speakers):
-            digest = await _reply_member(
-                actor, room_id, msgs, context_limit, query_text, _q, model_key=model_key,
-                connor_model_key=connor_model_key, tts_enabled=tts_enabled, tts_aion_voice=tts_aion_voice,
-                tts_connor_voice=tts_connor_voice, digest_result=digest,
-            )
+            if actor not in (await _room_roster(room_id)).speakers:
+                continue
+            try:
+                digest = await _reply_member(
+                    actor, room_id, msgs, context_limit, query_text, _q, model_key=model_key,
+                    connor_model_key=connor_model_key, tts_enabled=tts_enabled, tts_aion_voice=tts_aion_voice,
+                    tts_connor_voice=tts_connor_voice, digest_result=digest,
+                )
+            except residents.IdentityError:
+                await _skip_departed(actor, _q)
             _, msgs = await _load_room_and_messages(room_id)
 
 
@@ -5657,34 +5678,34 @@ async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_k
         resolved_first = random.choice(residents.LEGACY_IDS)
 
     if resolved_first == "aion":
-        digest = await _reply_aion(
+        digest = await _reply_or_skip(residents.PRIMARY, _q, digest, _reply_aion(
             room_id, msgs, context_limit, query_text, model_key, _q,
             tts_enabled=tts_enabled, tts_voice=tts_aion_voice,
             digest_result=digest, whisper_mode=whisper_mode,
             voice_call=voice_call, voice_runtime_text=voice_runtime_text,
-        )
+        ))
         _, updated_msgs = await _load_room_and_messages(room_id)
-        await _reply_connor(
+        await _reply_or_skip(residents.COMPANION, _q, digest, _reply_connor(
             room_id, updated_msgs, context_limit, query_text, _q,
             connor_model_key=connor_model_key, tts_enabled=tts_enabled, tts_voice=tts_connor_voice,
             digest_result=digest, whisper_mode=whisper_mode,
             voice_call=voice_call, voice_runtime_text=voice_runtime_text,
-        )
+        ))
     else:
-        digest = await _reply_connor(
+        digest = await _reply_or_skip(residents.COMPANION, _q, digest, _reply_connor(
             room_id, msgs, context_limit, query_text, _q,
             connor_model_key=connor_model_key, tts_enabled=tts_enabled,
             tts_voice=tts_connor_voice, digest_result=digest,
             whisper_mode=whisper_mode,
             voice_call=voice_call, voice_runtime_text=voice_runtime_text,
-        )
+        ))
         _, updated_msgs = await _load_room_and_messages(room_id)
-        await _reply_aion(
+        await _reply_or_skip(residents.PRIMARY, _q, digest, _reply_aion(
             room_id, updated_msgs, context_limit, query_text, model_key, _q,
             tts_enabled=tts_enabled, tts_voice=tts_aion_voice,
             digest_result=digest, whisper_mode=whisper_mode,
             voice_call=voice_call, voice_runtime_text=voice_runtime_text,
-        )
+        ))
 
 
 @dataclass(frozen=True)
@@ -5742,6 +5763,26 @@ async def _write_scene_notes(actor, room_id, version, msg_id, msgs, notes, query
         print(f"[RESIDENT_MEMORY] 没有记下：{type(exc).__name__}")
 
 
+def _visible_to(room_roster: scenes.Roster, actor: str, msgs: list[dict]) -> list[dict]:
+    """本人在场期间、作者写下时也在场的房内消息；不是从库里读出的临时消息（没有序号）原样保留。"""
+    return [m for m in msgs or [] if "seq" not in m or room_roster.visible(actor, m)]
+
+
+async def _skip_departed(actor: str, _q) -> None:
+    """这一位生成期间成员变了或本人已离开：这次输出作废，收起已开始的气泡，其余在场的人照常接着说。"""
+    prefix = actor if actor in residents.LEGACY_IDS else "resident"
+    await _q.put({"type": f"{prefix}_done", "message": None, "sender": actor})
+
+
+async def _reply_or_skip(actor: str, _q, digest, call):
+    """一位居民这轮作废（成员变了或本人已离开）时收起它的气泡，原摘要交给后面的人照常接着说。"""
+    try:
+        return await call
+    except residents.IdentityError:
+        await _skip_departed(actor, _q)
+        return digest
+
+
 async def _require_roster_version(room_id: str, version: int) -> None:
     if (await _room_roster(room_id)).version != version:
         native_working_memory.clear("room", room_id)
@@ -5761,6 +5802,12 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
     """一位在场居民在群聊里回复一次：上下文、线路、工具指令、落库与后续动作共用一套流程。"""
     room_roster = await _room_roster(room_id)
     room_roster.require(actor)
+    # 本人看不到的房内消息（加入前、缺席期间）不作查询词、触发消息或工具依据；查询词取自房里
+    # 最后一条而它对本人不可见时，改用本人能看到的最后一条，没有就为空。
+    visible = _visible_to(room_roster, actor, msgs)
+    if msgs and visible[-1:] != msgs[-1:] and query_text == msgs[-1].get("content"):
+        query_text = visible[-1]["content"] if visible else ""
+    msgs = visible
     # 原两人在只有原成员的房里沿用原获准范围；扩员房或新居民只开放群聊发言（见 resident_runtime）。
     full = resident_runtime.full_access(room_roster, actor)
     if ambient_context and not full:
@@ -6067,27 +6114,27 @@ async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
                     aion_first = random.choice([True, False])
 
                 if aion_first:
-                    digest = await _reply_aion(
+                    digest = await _reply_or_skip(residents.PRIMARY, _q, digest, _reply_aion(
                         room_id, msgs, context_limit, query_text, model_key, _q,
                         tts_enabled=tts_enabled, tts_voice=tts_aion_voice, digest_result=digest,
-                    )
+                    ))
                     _, msgs = await _load_room_and_messages(room_id)
-                    digest = await _reply_connor(
+                    digest = await _reply_or_skip(residents.COMPANION, _q, digest, _reply_connor(
                         room_id, msgs, context_limit, query_text, _q,
                         connor_model_key=connor_model_key,
                         tts_enabled=tts_enabled, tts_voice=tts_connor_voice, digest_result=digest,
-                    )
+                    ))
                 else:
-                    digest = await _reply_connor(
+                    digest = await _reply_or_skip(residents.COMPANION, _q, digest, _reply_connor(
                         room_id, msgs, context_limit, query_text, _q,
                         connor_model_key=connor_model_key,
                         tts_enabled=tts_enabled, tts_voice=tts_connor_voice, digest_result=digest,
-                    )
+                    ))
                     _, msgs = await _load_room_and_messages(room_id)
-                    digest = await _reply_aion(
+                    digest = await _reply_or_skip(residents.PRIMARY, _q, digest, _reply_aion(
                         room_id, msgs, context_limit, query_text, model_key, _q,
                         tts_enabled=tts_enabled, tts_voice=tts_aion_voice, digest_result=digest,
-                    )
+                    ))
 
                 # 重新加载消息
                 _, msgs = await _load_room_and_messages(room_id)
@@ -6172,6 +6219,9 @@ async def trigger_digest(room_id: str, body: Optional[DigestTrigger] = None):
         for key in newcomers:
             try:
                 outcomes[key] = await resident_memory.digest(key, minimum=1)
+            except resident_memory.DigestError as exc:
+                print(f"[RESIDENT_MEMORY] 整理没有登记：{exc}")
+                outcomes[key] = {"ok": False, "message": f"整理失败：{exc}"}
             except Exception as exc:
                 outcomes[key] = {"ok": False, "message": f"整理失败：{type(exc).__name__}"}
         result = {**result, "residents": outcomes}
@@ -6296,8 +6346,8 @@ async def get_memory_source_legacy(mem_id: str):
     messages = []
     for r in rows:
         messages.append({
-            "role": "assistant" if r["sender"] in ("aion", "connor") else "user",
-            "name": name_map.get(r["sender"], r["sender"]),
+            "role": "user" if r["sender"] == "user" else "assistant",
+            "name": residents.display_name(r["sender"], name_map),
             "content": r["content"],
             "created_at": r["created_at"],
         })
@@ -6334,8 +6384,8 @@ async def get_memory_source(mem_id: str):
                                  start=mem["source_start_ts"], end=mem["source_end_ts"])
     messages = [{
         "id": row["id"],
-        "role": "assistant" if row["role"] in residents.LEGACY_IDS else "user",
-        "name": name_map[row["role"]],
+        "role": "user" if row["role"] == "user" else "assistant",
+        "name": residents.display_name(row["role"], name_map),
         "content": row["content"], "created_at": row["created_at"],
     } for row in rows if row["role"] != "system"]
 

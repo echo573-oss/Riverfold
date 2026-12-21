@@ -18,7 +18,8 @@
     "test_scene_membership.py",
     "test_resident_runtime.py",
     "test_resident_group.py",
-    "test_resident_memory.py"
+    "test_resident_memory.py",
+    "test_resident_audience.py"
   ],
   "mainPytest": [
     "test_asset_manifest.py",

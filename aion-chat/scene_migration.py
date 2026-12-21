@@ -93,6 +93,31 @@ def _slot_value(columns: set[str], member: str, field: str, row: str = "NEW") ->
     return f"COALESCE({row}.{column}, '')" if column in columns else "''"
 
 
+REVOKED_TRIGGER = (
+    "CREATE TRIGGER trg_chatroom_messages_revoked BEFORE INSERT ON chatroom_messages "
+    "WHEN NEW.sender <> 'system' AND EXISTS (SELECT 1 FROM chatroom_members WHERE room_id = NEW.room_id) "
+    "AND NOT EXISTS (SELECT 1 FROM chatroom_members WHERE room_id = NEW.room_id "
+    "AND member_id = NEW.sender AND left_seq IS NULL) "
+    "BEGIN SELECT RAISE(ABORT, 'chatroom_member_revoked'); END"
+)
+
+
+async def _refresh_revoked_trigger(db) -> None:
+    """已迁移的库：早先版本装的撤权断言只拦曾入房者，启动时按本版条件刷新；没装过的不动。"""
+    row = await (await db.execute(
+        "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_chatroom_messages_revoked'")).fetchone()
+    if row is None or row[0] == REVOKED_TRIGGER:
+        return
+    await db.execute("BEGIN IMMEDIATE")
+    try:
+        await db.execute("DROP TRIGGER IF EXISTS trg_chatroom_messages_revoked")
+        await db.execute(REVOKED_TRIGGER)
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        raise
+
+
 async def _install_triggers(db) -> None:
     """按当前列结构生成触发器；最小化的旧表没有成对列时按空覆盖处理。"""
     room_cols = await _columns(db, "chatroom_rooms")
@@ -123,13 +148,10 @@ async def _install_triggers(db) -> None:
             "BEGIN UPDATE chatroom_message_seq SET value = value + 1 WHERE id = 1; "
             "UPDATE chatroom_messages SET seq = (SELECT value FROM chatroom_message_seq WHERE id = 1) "
             "WHERE rowid = NEW.rowid; END",
-            # 运行时断言：已经离开的成员（撤权后重放、旧版本回退后的写入）不能再署名落库。
+            # 运行时断言：有成员名单的房间里，已经离开或从未加入的人（撤权后重放、旧版本回退后的写入、
+            # 绕过业务核对的裸写）都不能署名落库。
             "DROP TRIGGER IF EXISTS trg_chatroom_messages_revoked",
-            "CREATE TRIGGER trg_chatroom_messages_revoked BEFORE INSERT ON chatroom_messages "
-            "WHEN NEW.sender <> 'system' AND EXISTS (SELECT 1 FROM chatroom_members WHERE room_id = NEW.room_id "
-            "AND member_id = NEW.sender) AND NOT EXISTS (SELECT 1 FROM chatroom_members WHERE room_id = NEW.room_id "
-            "AND member_id = NEW.sender AND left_seq IS NULL) "
-            "BEGIN SELECT RAISE(ABORT, 'chatroom_member_revoked'); END",
+            REVOKED_TRIGGER,
         ]
     slot_columns = [f"{member}_{field}" for member in residents.LEGACY_IDS for field in LEGACY_SLOT_FIELDS
                     if f"{member}_{field}" in room_cols]
@@ -247,6 +269,7 @@ async def migrate(db, *, fault=None) -> dict:
     await ensure_schema(db)
     await db.commit()
     if await schema_meta.read(db, BACKFILL_KEY):
+        await _refresh_revoked_trigger(db)
         return {"status": "ready"}
     await db.execute("BEGIN IMMEDIATE")
     try:

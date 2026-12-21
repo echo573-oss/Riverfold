@@ -233,14 +233,32 @@ async def expanded(db, room_id: str) -> bool:
 
     成员表还没建的旧库没有任何成员行，谈不上扩员；它的读写会在成员核对时拒绝。
     """
-    if not await (await db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chatroom_members'")).fetchone():
+    if not await has_members(db):
         return False
     marks = ",".join("?" for _ in SCENE_BASE)
     row = await (await db.execute(
         f"SELECT 1 FROM chatroom_members WHERE room_id=? AND left_seq IS NULL AND member_id NOT IN ({marks}) LIMIT 1",
         (room_id, *SCENE_BASE))).fetchone()
     return row is not None
+
+
+async def has_members(db) -> bool:
+    return await (await db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chatroom_members'")).fetchone() is not None
+
+
+_BASE_SQL = ",".join(f"'{key}'" for key in SCENE_BASE)
+
+
+def present_sql(member: str) -> str:
+    """m 别名的消息写下时该居民在本房在场（SQL 布尔表达式）。"""
+    return _present_sql("pm", repr(_reader(member)))
+
+
+def outsider_present_sql() -> str:
+    """m 别名的消息写下时，本房有主人与原两人之外的成员在场。"""
+    return (f"EXISTS (SELECT 1 FROM chatroom_members po WHERE po.room_id=m.room_id AND po.member_id NOT IN ({_BASE_SQL}) "
+            "AND m.seq>=po.joined_seq AND (po.left_seq IS NULL OR m.seq<po.left_seq))")
 
 
 async def _boundary(db) -> int:

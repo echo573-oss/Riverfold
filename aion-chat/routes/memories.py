@@ -151,7 +151,7 @@ def _chatroom_sender_name(sender: str, user_name: str, ai_name: str) -> str:
         _, _, companion_name = get_chatroom_names()
     except Exception:
         companion_name = "第二AI"
-    return {"user": user_name, "aion": ai_name, "connor": companion_name}.get(sender, sender)
+    return residents.display_name(sender, {"user": user_name, "aion": ai_name, "connor": companion_name})
 
 
 @router.get("/api/memories")
@@ -634,7 +634,7 @@ async def get_memory_source(mem_id: str):
         private = source == "private"
         all_msgs.append({
             "id": row["id"],
-            "role": sender if private else ("assistant" if sender == residents.PRIMARY else "user"),
+            "role": sender if private else ("user" if sender == "user" else "assistant"),
             "name": (user_name if sender == "user" else ai_name) if private else _chatroom_sender_name(sender, user_name, ai_name),
             "content": row["content"], "created_at": row["created_at"], "source": source,
         })

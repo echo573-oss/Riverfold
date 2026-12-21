@@ -1,4 +1,6 @@
-"""按原始消息所属窗口划分近期生活，不从摘要正文或模型输出猜收件人。"""
+"""按原始消息发生时的受众划分近期生活，不从摘要正文或模型输出猜收件人。"""
+import resident_scenes as scenes
+import residents
 
 AION = 'aion'
 CONNOR = 'connor'
@@ -6,8 +8,18 @@ GROUP = 'group'
 AUDIENCES = (AION, CONNOR, GROUP)
 
 
-def room_audience(room_type):
-    return {'connor_1v1': CONNOR, 'group': GROUP}.get(room_type)
+def chat_lane(room_type, aion_in, connor_in, outsider_in):
+    """聊天室消息按写下时在场的成员归入受众：原两人都在且没有别人才是共享群聊；只一位在场就只归
+    这一位；有主人与原两人之外的成员在场的不进画像。Lumi 单聊归 Lumi。"""
+    if outsider_in:
+        return None
+    if room_type == scenes.DIRECT:
+        return CONNOR if connor_in else None
+    if room_type != scenes.GROUP:
+        return None
+    if aion_in and connor_in:
+        return GROUP
+    return AION if aion_in else CONNOR if connor_in else None
 
 
 def record_audience(record, sources):
@@ -31,13 +43,16 @@ def document_source_ids(document):
 
 
 async def source_audiences(db, source_ids, *, user_only=True):
-    """确认消息实际存在；Lumi 私聊和群聊虽然同表，按房间类型区分。"""
+    """确认消息实际存在；聊天室消息按写下时在场的成员归入受众（见 chat_lane）。"""
     ids = {'private': set(), 'chatroom': set()}
     for sid in source_ids:
         scope, _, mid = sid.partition(':')
         if scope in ids and mid:
             ids[scope].add(mid)
     result = {}
+    # 成员表还没建的旧库：每个房间都是默认名单（原两人在场、没有别人）。
+    presence = (f'{scenes.present_sql(residents.PRIMARY)},{scenes.present_sql(residents.COMPANION)},'
+                f'{scenes.outsider_present_sql()}' if await scenes.has_members(db) else '1,1,0')
     for scope, values in ids.items():
         mids = sorted(values)
         for start in range(0, len(mids), 400):
@@ -48,10 +63,11 @@ async def source_audiences(db, source_ids, *, user_only=True):
                 sql = f'SELECT id FROM messages WHERE id IN ({placeholders})' + clause
             else:
                 clause = " AND m.sender='user'" if user_only else " AND m.sender IN ('user','aion','connor')"
-                sql = ('SELECT m.id,r.type FROM chatroom_messages m JOIN chatroom_rooms r ON r.id=m.room_id '
+                sql = (f'SELECT m.id,r.type,{presence} '
+                       'FROM chatroom_messages m JOIN chatroom_rooms r ON r.id=m.room_id '
                        f'WHERE m.id IN ({placeholders})' + clause)
             for row in await (await db.execute(sql, chunk)).fetchall():
-                lane = AION if scope == 'private' else room_audience(row[1])
+                lane = AION if scope == 'private' else chat_lane(*row[1:5])
                 if lane:
                     result[f'{scope}:{row[0]}'] = lane
     return result

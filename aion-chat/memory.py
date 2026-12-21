@@ -455,7 +455,7 @@ async def _fetch_source_rows_by_ids(source_ids: list[str], user_name: str, ai_na
                 if row:
                     rows.append({
                         "id": f"chatroom:{row['id']}",
-                        "name": chat_name_map.get(row["sender"], row["sender"]),
+                        "name": residents.display_name(row["sender"], chat_name_map),
                         "content": row["content"],
                         "created_at": row["created_at"],
                     })

@@ -937,7 +937,7 @@ async def _fetch_chatroom_source_rows(source_ids: list[str], name_map: dict[str,
                 row = await cur.fetchone()
                 if row:
                     rows.append({
-                        "name": name_map.get(row["sender"], row["sender"]),
+                        "name": residents.display_name(row["sender"], name_map),
                         "content": row["content"],
                         "created_at": row["created_at"],
                     })
@@ -1028,7 +1028,7 @@ async def fetch_chatroom_source_details(memories: list[dict], keywords: list[str
                 if key not in seen:
                     seen.add(key)
                     matched_rows.append({
-                        "name": name_map.get(row["sender"], row["sender"]),
+                        "name": residents.display_name(row["sender"], name_map),
                         "content": row["content"],
                         "created_at": row["created_at"],
                     })
@@ -1793,6 +1793,7 @@ async def _group_memory_result(actor: str, room_id: str, query_text: str, actual
             use_main_memories=True,
             digest_result=digest_result,
             always_include_recalled=True,
+            audience=(actor, room_id),
         )
 
     async def _chatroom_recall(query, keywords):
@@ -1817,6 +1818,7 @@ async def _group_memory_result(actor: str, room_id: str, query_text: str, actual
         chatroom_source_fn=_chatroom_source,
         digest_result=digest_result,
         always_include_recalled=True,
+        audience=(actor, room_id),
     )
 
 

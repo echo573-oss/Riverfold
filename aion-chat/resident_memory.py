@@ -13,6 +13,7 @@ import time
 
 import aiosqlite
 
+import memory_audience
 import memory_store
 import resident_runtime
 import resident_scenes as scenes
@@ -51,18 +52,8 @@ async def _vector(content: str) -> tuple[bytes | None, str]:
 
 async def _visible(db, actor: str, message_ids, destination: str | None = None) -> set[str]:
     """这些群聊消息里本人当时可见的；给了目的房时还要求目的房现有成员当时都在场（本房历史除外）。"""
-    ids = [str(i) for i in dict.fromkeys(message_ids) if i]
-    if not ids:
-        return set()
-    where = [f"m.id IN (SELECT value FROM json_each(?))", scenes.history_filter(actor, scenes.GROUP)]
-    params: list = [json.dumps(ids)]
-    if destination:
-        where.append(scenes.destination_filter(actor))
-        params.extend((destination, destination))
-    rows = await (await db.execute(
-        "SELECT m.id FROM chatroom_messages m JOIN chatroom_rooms r ON r.id = m.room_id WHERE "
-        + " AND ".join(where), params)).fetchall()
-    return {str(row[0]) for row in rows}
+    dest = memory_audience.Destination(destination) if destination else memory_audience.PRIVATE
+    return await memory_audience.visible_ids(db, actor, message_ids, dest, group_only=True)
 
 
 def _chatroom_ids(source_ids) -> list[str]:
@@ -86,12 +77,17 @@ async def write_explicit(actor: str, room_id: str, *, version: int, reply_msg_id
             await scenes.check_room(db, room_id, actor, version=version)
             if _chatroom_ids(sources) and await _visible(db, actor, _chatroom_ids(sources)) != set(_chatroom_ids(sources)):
                 raise residents.IdentityError()
+            span = await (await db.execute(
+                "SELECT MIN(created_at), MAX(created_at) FROM chatroom_messages WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(_chatroom_ids(sources)),))).fetchone()
+            start, end = (span[0], span[1]) if span and span[0] is not None else (stamp, stamp)
             await ensure_coverage_schema(db)
             for index, ((kind, content), (blob, model)) in enumerate(zip(items, vectors)):
                 memory_id = _memory_id(actor, "explicit", sources, content, index)
                 await memory_store.insert_room_memory(
                     db, actor, memory_id=memory_id, room_id=room_id, content=content, created_at=stamp,
                     source_msg_id=json.dumps(sources), memory_kind=kind, embedding=blob, embedding_model=model,
+                    source_start_ts=start, source_end_ts=end,
                 )
                 written.append(memory_id)
             await mark_covered(db, memory_store.coverage_key(actor), sources, memory_id=written[0],
@@ -155,12 +151,16 @@ def _items(raw: str, batch: list[dict]) -> list[dict]:
     result = _parse_json_response(raw or "")
     if not isinstance(result, dict) or not isinstance(result.get("memories"), list):
         raise DigestError("整理没有返回可用的结果")
-    items = []
+    items, unsourced = [], 0
     for item in _normalize_digest_memory_items(result, batch):
-        # 缺来源的记忆无法核对能带进哪些房间，不写入。
-        if item["source_message_ids"]:
-            item["memory_kind"] = "long_term" if item["memory_type"] == LONG_TERM_MEMORY_TYPE else "daily"
-            items.append(item)
+        if not item["source_message_ids"]:
+            unsourced += 1
+            continue
+        item["memory_kind"] = "long_term" if item["memory_type"] == LONG_TERM_MEMORY_TYPE else "daily"
+        items.append(item)
+    if unsourced:
+        # 有内容却没有可核对的来源：既判断不了能带进哪些房间，也不能当作已整理。整批不登记，下次重试。
+        raise DigestError(f"整理结果里有 {unsourced} 条记忆没有写明来自哪几条消息，这批没有登记，稍后重试")
     return items
 
 
@@ -185,6 +185,7 @@ async def _commit(actor: str, owner: str, batch: list[dict], items: list[dict], 
                     content=item["content"], created_at=now, source_msg_id=json.dumps(item["source_message_ids"]),
                     keywords=json.dumps(item["keywords"], ensure_ascii=False), importance=item["importance"],
                     memory_kind=item["memory_kind"], embedding=blob, embedding_model=model,
+                    source_start_ts=item.get("source_start_ts"), source_end_ts=item.get("source_end_ts"),
                 )
                 await mark_covered(db, owner, item["source_message_ids"], memory_id=memory_id, origin="digest", now=now)
             # 整批来源（含判断不值得记的）都登记为已整理；下一批从剩余来源开始。

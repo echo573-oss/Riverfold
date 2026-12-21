@@ -333,6 +333,8 @@ class RoomBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def test_mixed_room_cannot_be_overwritten_or_trigger_a_transfer(self):
         cr = self.cr
         async with self.db.get_db() as db:
+            # 非成员署名的旧行：库内成员断言现在会拒绝写入，这里绕过断言构造。
+            await db.execute("DROP TRIGGER IF EXISTS trg_chatroom_messages_revoked")
             await db.executemany("INSERT INTO chatroom_messages(id,room_id,sender,content,created_at) VALUES(?,'d',?,'旧信',?)",
                                  [("ok", r.COMPANION, 4), ("foreign", r.PRIMARY, 5)])
             await db.commit()
@@ -357,6 +359,8 @@ class RoomBoundaryTests(unittest.IsolatedAsyncioTestCase):
             await db.execute("INSERT INTO conversations(id,title,created_at,updated_at) VALUES('p','P',1,1)")
             await db.executemany("INSERT INTO messages(id,conv_id,role,content,created_at) VALUES(?,'p',?,'正文',2)",
                                  [("ok","assistant"), ("wrong","foreign"), (None,"user")])
+            # 非成员署名的旧行：库内成员断言现在会拒绝写入，这里绕过断言构造。
+            await db.execute("DROP TRIGGER IF EXISTS trg_chatroom_messages_revoked")
             await db.executemany("INSERT INTO chatroom_messages(id,room_id,sender,content,created_at) VALUES(?,'g',?,'原文',3)",
                                  [("shared",r.COMPANION), ("visitor","foreign")])
             await db.execute("INSERT INTO memories(id,content,created_at,source_start_ts,source_end_ts) VALUES('a','原文',5,1,4)")

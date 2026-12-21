@@ -528,6 +528,7 @@ async def build_memory_blocks(
     include_source_details: bool = True,
     max_recalled_memories: int = 8,
     recall_trace=None,
+    audience: tuple[str, str] | None = None,
 ) -> dict:
     """
     执行 instant_digest + 记忆召回，返回注入用的文本块和调试信息。
@@ -640,6 +641,16 @@ async def build_memory_blocks(
             main_matched, main_candidates = results[i]
         elif label == "chatroom_recall":
             chatroom_mems = results[i]
+
+    if audience is not None:
+        # 群聊里召回的记忆带给在场的人听：每条都要能带进这个房间（memory_audience）。
+        import memory_audience
+        reader, room_id = audience
+        async with get_db() as db:
+            surfaced = await memory_audience.admit(reader, surfaced, room_id, db=db)
+            main_matched = await memory_audience.admit(reader, main_matched, room_id, db=db)
+            main_candidates = await memory_audience.admit(reader, main_candidates, room_id, db=db)
+            chatroom_mems = await memory_audience.admit(reader, chatroom_mems, room_id, db=db)
 
     # 背景记忆（未决事项置顶，普通记忆按发生时间从早到晚正序排列）
     if surfaced:

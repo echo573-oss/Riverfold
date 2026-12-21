@@ -184,6 +184,47 @@ class DigestTests(MemoryBase):
         self.assertEqual((outcome["processed"], outcome["created"]), (6, 0))
         self.assertEqual(await self.memories(GUEST), [])
 
+    async def test_memories_keep_event_times_and_unsourced_items_leave_the_batch_retryable(self):
+        await resident_memory.digest(GUEST, minimum=1)
+        async with self.database.get_db() as db:
+            spans = await (await db.execute(
+                "SELECT source_start_ts, source_end_ts FROM chatroom_memories WHERE scope=?", (GUEST,))).fetchall()
+        self.assertEqual([tuple(s) for s in spans], [(SAME_SECOND, SAME_SECOND)] * 2, "记的是事情发生的时间")
+        # 模型写出了要记的事却漏了来源：不写、不登记，这批留着下次重来。
+        unsourced = json.dumps({"memories": [{"content": "2026-01-01，读者对花生严重过敏", "type": "important",
+                                               "importance": 0.9, "source_message_ids": []}]}, ensure_ascii=False)
+        before = await self.stores()
+        with patch.object(resident_memory, "_call", AsyncMock(return_value=unsourced)):
+            with self.assertRaisesRegex(resident_memory.DigestError, "没有写明来自哪几条消息"):
+                await resident_memory.digest(TWIN, minimum=1)
+            outcome = (await self.cr.trigger_digest("A"))["residents"][TWIN]
+        self.assertFalse(outcome["ok"])
+        self.assertIn("没有写明来自哪几条消息", outcome["message"])
+        self.assertEqual(await self.stores(), before)
+        self.assertEqual(await self.coverage(TWIN), set())
+        self.assertEqual((await resident_memory.digest(TWIN, minimum=1))["created"], 2, "重试照常整理")
+
+    async def test_missing_vectors_are_backfilled_under_each_rows_own_scope(self):
+        import memory_vectors
+        await resident_memory.digest(GUEST, minimum=1)
+        guest_ids = {row[0] for row in await self.memories(GUEST)}
+        async with self.database.get_db() as db:
+            pending = {row[0] for row in await (await db.execute(
+                "SELECT memory_id FROM memory_pending_vectors WHERE store='chatroom'")).fetchall()}
+            self.assertEqual(pending & guest_ids, guest_ids, "写入时没拿到向量的记下待补")
+            await db.execute("UPDATE memory_pending_vectors SET last_attempt_at = last_attempt_at - 3600")
+            await db.commit()
+        outcome = await memory_vectors.backfill_missing_vectors(
+            self.database.get_db, "chatroom", embed_fn=AsyncMock(return_value=[0.6, 0.8]), max_items=8, time_budget_s=5)
+        self.assertGreaterEqual(outcome["filled"], len(guest_ids))
+        async with self.database.get_db() as db:
+            rows = await (await db.execute(
+                "SELECT id, scope, embedding IS NOT NULL FROM chatroom_memories WHERE scope=?", (GUEST,))).fetchall()
+            left = await (await db.execute("SELECT COUNT(*) FROM memory_pending_vectors WHERE memory_id IN "
+                                           "(SELECT value FROM json_each(?))", (json.dumps(sorted(guest_ids)),))).fetchone()
+        self.assertEqual({(row[0], row[1], row[2]) for row in rows}, {(i, GUEST, 1) for i in guest_ids})
+        self.assertEqual(left[0], 0)
+
     async def test_faults_leave_nothing_half_written_and_retries_match_the_clean_run(self):
         import config
         db_path = config.DB_PATH
@@ -335,7 +376,7 @@ class RecallIsolationTests(MemoryBase):
         self.assertEqual(await self.scene(GUEST, "D"), [], "后来者没见过来源，记忆不能带进有他的房间")
         self.assertEqual(await self.scene(GUEST, "A"), ["小满的私有金丝雀"], "本房历史按读者规则，不受影响")
 
-    async def test_homecoming_refuses_a_snapshot_with_resident_memories(self):
+    async def test_homecoming_refuses_a_snapshot_with_member_changes(self):
         await self.plant()
         from homecoming.snapshot import build_snapshot_sections
         async with self.database.get_db() as db:
@@ -343,6 +384,25 @@ class RecallIsolationTests(MemoryBase):
                 await build_snapshot_sections(db, now=10_000, supervision_snapshot={}, worldbook={}, chatroom_config={},
                                               settings={}, location_config={}, location_status={}, camera_config={},
                                               digest_anchor={})
+
+    async def test_homecoming_refuses_resident_memories_even_without_member_changes(self):
+        """记忆侧防线单独核对：清掉成员偏离的房间后只剩新居民的记忆仍拒绝；去掉这些记忆后照常生成。"""
+        await self.plant()
+        import scene_migration
+        from homecoming.snapshot import build_snapshot_sections
+        args = dict(now=10_000, supervision_snapshot={}, worldbook={}, chatroom_config={}, settings={},
+                    location_config={}, location_status={}, camera_config={}, digest_anchor={})
+        async with self.database.get_db() as db:
+            for room in await scene_migration.deviating_rooms(db):
+                await db.execute("DELETE FROM chatroom_messages WHERE room_id=?", (room,))
+                await db.execute("DELETE FROM chatroom_rooms WHERE id=?", (room,))
+            await db.commit()
+            self.assertEqual(await scene_migration.deviating_rooms(db), [])
+            with self.assertRaises(r.IdentityError):
+                await build_snapshot_sections(db, **args)
+            await db.execute("DELETE FROM chatroom_memories WHERE scope != ?", (r.COMPANION,))
+            await db.commit()
+            await build_snapshot_sections(db, **args)
 
 
 class FourthResidentTests(MemoryBase):

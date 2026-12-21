@@ -792,8 +792,13 @@ async def search_messages_fts(
     mode: str = "relevant",
     limit: int = 20,
     sync_budget_s: float | None = 0.6,
+    dest=None,
 ) -> list[dict] | None:
-    """使用 FTS5 BM25 检索历史聊天（含 NULL ID 行的 rowid 回表）；不适用或超时返回 None。"""
+    """使用 FTS5 BM25 检索历史聊天（含 NULL ID 行的 rowid 回表）；不适用或超时返回 None。
+
+    dest 是结果要带进的窗口（memory_audience.Destination），缺省为读者自己的私聊。"""
+    import memory_audience
+    dest = dest or memory_audience.PRIVATE
     if actor not in ("aion", "connor"):
         raise ValueError("unsupported memory actor")
     deadline = (time.monotonic() + float(sync_budget_s)) if sync_budget_s is not None else None
@@ -804,10 +809,10 @@ async def search_messages_fts(
     if not fq:
         return None
 
-    sources: list[tuple[str, str, str, str, str, str]] = []
-    if actor == "aion":
-        sources.append(("private", "messages", "", "m.role", "m.conv_id", scenes.PRIVATE_HISTORY))
-    room_filter = scenes.history_filter(actor)
+    sources: list[tuple[str, str, str, str, str, str, tuple]] = []
+    if actor == "aion" and dest.shared:
+        sources.append(("private", "messages", "", "m.role", "m.conv_id", scenes.PRIVATE_HISTORY, ()))
+    room_filter, room_params = memory_audience.message_sql(actor, dest)
     sources.append((
         "chatroom",
         "chatroom_messages",
@@ -815,12 +820,13 @@ async def search_messages_fts(
         "m.sender",
         "m.room_id",
         room_filter,
+        room_params,
     ))
 
     results: list[dict] = []
     seen_keys: set[tuple[str, int]] = set()
     async with _temporary_busy_timeout(db, busy_ms):
-        for kind, table_name, extra_join_sql, speaker_expr, window_expr, scope_sql in sources:
+        for kind, table_name, extra_join_sql, speaker_expr, window_expr, scope_sql, scope_params in sources:
             if deadline is not None and time.monotonic() >= deadline:
                 return None
             extra_conds: list[str] = []
@@ -848,7 +854,7 @@ async def search_messages_fts(
             )
             for join_sql, match_cond in join_variants:
                 conds = [match_cond, scope_sql, *extra_conds]
-                params = [fq, kind, *extra_params, max(1, int(limit))]
+                params = [fq, kind, *scope_params, *extra_params, max(1, int(limit))]
                 sql = (
                     f"SELECT m.*, m.rowid AS source_rowid, {speaker_expr} AS speaker, {window_expr} AS window_id, "
                     f"bm25(memory_fts_messages) AS fts_bm25 "

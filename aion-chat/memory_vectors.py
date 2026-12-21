@@ -507,7 +507,8 @@ def _store_table_and_scope(store: Literal["main", "chatroom"]) -> tuple[str, str
     if store == "main":
         return "memories", "1=1"
     if store == "chatroom":
-        return "chatroom_memories", "scope='connor'"
+        # 聊天室记忆库按行归属：原第二槽与各位新居民的作用域都补；group 是不再使用的旧孤儿。
+        return "chatroom_memories", "scope IS NOT NULL AND scope!='group'"
     raise ValueError(f"unsupported memory store: {store}")
 
 
@@ -545,8 +546,9 @@ async def find_missing_vector_rows(
 
     order_expr = "COALESCE(m.created_at, 0) DESC"
     params.append(max(1, int(limit)))
+    scope_col = "m.scope" if "scope" in cols else "NULL"
     sql = (
-        f"SELECT m.id, m.content FROM {table} m "
+        f"SELECT m.id, m.content, {scope_col} FROM {table} m "
         f"WHERE {scope_sql} AND COALESCE(m.archive_state,'active')='active' "
         f"AND {missing_cond} {pending_filter} "
         f"ORDER BY {order_expr} LIMIT ?"
@@ -555,7 +557,7 @@ async def find_missing_vector_rows(
         rows = await (await db.execute(sql, tuple(params))).fetchall()
     except Exception:
         return []
-    return [{"id": row[0], "content": row[1]} for row in rows if row[0] and row[1]]
+    return [{"id": row[0], "content": row[1], "scope": row[2]} for row in rows if row[0] and row[1]]
 
 
 async def backfill_missing_vectors(
@@ -583,7 +585,6 @@ async def backfill_missing_vectors(
     from memory_fts import _temporary_busy_timeout
 
     table, _ = _store_table_and_scope(store)
-    req_scope = "connor" if store == "chatroom" else None
     deadline = time.monotonic() + float(time_budget_s)
     filled = 0
     failed = 0
@@ -620,7 +621,8 @@ async def backfill_missing_vectors(
                                 expected_content=item["content"],
                                 model_key=actual_model,
                                 require_active=True,
-                                required_scope=req_scope,
+                                # 只按这一行自己的作用域写回，不跨归属改写。
+                                required_scope=item.get("scope") if store == "chatroom" else None,
                             )
                             if updated:
                                 await clear_pending_vector(db, store, item["id"])

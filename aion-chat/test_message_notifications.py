@@ -41,6 +41,8 @@ class MessageNotificationTests(unittest.IsolatedAsyncioTestCase):
                         "INSERT INTO chatroom_rooms (id, title, type, created_at, updated_at) VALUES (?, ?, ?, 1, 1)",
                         [("group", "群聊", "group"), ("other", "Lumi私聊", "connor_1v1")],
                     )
+                    # 空署名是旧库可能残留的非法行；库内成员断言现在会拒绝写入，这里绕过断言构造它。
+                    await db.execute("DROP TRIGGER IF EXISTS trg_chatroom_messages_revoked")
                     await db.executemany(
                         "INSERT INTO chatroom_messages (id, room_id, sender, created_at, content) VALUES (?, ?, ?, ?, '私密正文')",
                         [("aion", "group", "aion", 20), ("connor", "group", "connor", 21),
