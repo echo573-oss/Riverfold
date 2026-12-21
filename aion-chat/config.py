@@ -839,7 +839,7 @@ def iter_visible_models():
             yield key, cfg
 
 
-def resolve_model_key(model_key: str | None) -> str:
+def _own_model_key_candidates(model_key: str | None) -> list[str]:
     cleaned = _clean_text(model_key)
     candidates = [cleaned]
     if cleaned in _LEGACY_MODEL_KEY_ALIASES:
@@ -848,13 +848,30 @@ def resolve_model_key(model_key: str | None) -> str:
         stripped = normalize_antigravity_display_name(cleaned)
         if stripped and stripped != cleaned:
             candidates.append(stripped)
-    candidates.append(_clean_text(DEFAULT_MODEL))
-    for key in candidates:
+    return candidates
+
+
+def registered_model_key(model_key: str | None) -> str | None:
+    """这个键自己能解析到的已登记、未停用线路（键本身、旧别名或去掉推理强度后缀）；解析不到返回 None，不回退。
+
+    与 resolve_model_key 同一套解析：调用方核对它的结果、再拿它去执行，执行时不会换成别的线路。
+    """
+    for key in _own_model_key_candidates(model_key):
         if key in MODELS and not is_model_deprecated(key):
             return key
+    return None
+
+
+def resolve_model_key(model_key: str | None) -> str:
+    found = registered_model_key(model_key)
+    if found is not None:
+        return found
+    default = _clean_text(DEFAULT_MODEL)
+    if default in MODELS and not is_model_deprecated(default):
+        return default
     for key, _cfg in iter_visible_models():
         return key
-    return candidates[0] or candidates[-1]
+    return _own_model_key_candidates(model_key)[0] or default
 
 # ── 摄像头默认配置 ───────────────────────────────
 DEFAULT_CAM_CFG = {

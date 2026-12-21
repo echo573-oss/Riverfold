@@ -3096,16 +3096,14 @@ def _room_with_model_defaults(room: dict, cfg: dict | None = None) -> dict:
     return room
 
 
-async def _stream_connor_model(messages: list[dict], model_key: str | None = None, meta: dict | None = None,
-                               *, include_device_context: bool = True):
-    """Connor 默认走 Codex CLI；选择其他模型时复用统一模型线路。扩员房里不附带本机设备状态。"""
+async def _stream_connor_model(messages: list[dict], model_key: str | None = None, meta: dict | None = None):
+    """Connor 默认走 Codex CLI；选择其他模型时复用统一模型线路。"""
     key = _resolve_connor_model(model_key)
-    extra = {} if include_device_context else {"include_device_context": False}
     if key == "Codex":
-        async for chunk in stream_connor_cli(messages=messages, meta=meta, **extra):
+        async for chunk in stream_connor_cli(messages=messages, meta=meta):
             yield chunk
     else:
-        async for chunk in stream_ai(messages, key, meta if meta is not None else {}, **extra):
+        async for chunk in stream_ai(messages, key, meta if meta is not None else {}):
             yield chunk
 
 
@@ -5716,27 +5714,25 @@ class _ReplyRoute:
     stream: object
 
 
-def _legacy_reply_route(actor: str, model_key: str, *, device_context: bool = True) -> _ReplyRoute:
-    """旧两人的线路保持原取法：主槽收到已解析的线路；第二槽保留原 Codex 伪键作具名兼容绑定。
-
-    device_context=False 用于扩员房：线路照旧，只是不再附带本机设备状态。
-    """
-    extra = {} if device_context else {"include_device_context": False}
+def _legacy_reply_route(actor: str, model_key: str) -> _ReplyRoute:
+    """旧两人在只有原成员的房里，线路保持原取法：主槽收到已解析的线路；第二槽保留原 Codex 伪键作具名兼容绑定。"""
     if actor == residents.COMPANION:
         return _ReplyRoute(model_key, _resolve_connor_model(model_key),
-                           lambda materials, meta: _stream_connor_model(materials, model_key, meta, **extra))
-    return _ReplyRoute(model_key, model_key, lambda materials, meta: stream_ai(materials, model_key, meta, **extra))
+                           lambda materials, meta: _stream_connor_model(materials, model_key, meta))
+    return _ReplyRoute(model_key, model_key, lambda materials, meta: stream_ai(materials, model_key, meta))
 
 
 def _reply_route(actor: str, model_key: str, room_roster: scenes.Roster, full: bool) -> _ReplyRoute:
-    """旧两人走具名兼容绑定；新居民按房间覆盖或自己的线路绑定，无效即显式失败。"""
+    """原两人在只有原成员的房里走具名兼容绑定；扩员房里的原两人与新居民只走核对过的接口线路，无效即显式失败。"""
+    if actor in residents.LEGACY_IDS and full:
+        return _legacy_reply_route(actor, model_key)
     if actor in residents.LEGACY_IDS:
-        route = _legacy_reply_route(actor, model_key, device_context=full)
-        if not full:
-            # 扩员房里原两人也只走接口线路：Codex 等命令行线路能读本机工作区，回复会被其他居民看到。
-            resident_runtime.require_scene_route(route.resolved)
-        return route
-    key = resident_runtime.resident_route(room_roster, actor)
+        # 扩员房里原两人和新居民一样只走接口线路：先按原取法选出线路，再用与模型调用同一套解析核对，
+        # 执行的就是核对过的键，不再经过 Codex 命令行分支，也不会回退到默认线路。
+        selected = _resolve_connor_model(model_key) if actor == residents.COMPANION else model_key
+        key = resident_runtime.require_scene_route(selected)
+    else:
+        key = resident_runtime.resident_route(room_roster, actor)
     return _ReplyRoute(key, key, lambda materials, meta: stream_ai(materials, key, meta, include_device_context=False))
 
 

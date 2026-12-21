@@ -25,8 +25,10 @@ PERCEPTION = "全家感知标记"
 PRIVATE_MEMORY = "私聊记忆标记"
 PRIVATE_TEXT = "只在私聊里说过的话"
 CUSTOM = "甲的本机自定义指令"
+# 原两人的群聊线路 red / blue 也登记为接口线路：扩员房里原两人只走登记过的接口线路，未登记的键会被拒绝。
 ROUTES = {"api-red": {"provider": "deepseek", "model": "r"}, "api-blue": {"provider": "minimax", "model": "b"},
-          "cli-x": {"provider": "codex_cli", "model": "c"}}
+          "cli-x": {"provider": "codex_cli", "model": "c"},
+          "red": {"provider": "deepseek", "model": "legacy-r"}, "blue": {"provider": "minimax", "model": "legacy-b"}}
 REGISTERED = [
     {"id": GUEST, "name": "小满", "persona": "小满的人格：爱折纸", "route": "api-red"},
     {"id": TWIN, "name": "小麦", "persona": "小麦的人格：爱看海", "route": "api-red"},

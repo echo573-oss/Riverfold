@@ -24,17 +24,21 @@ class RouteError(RuntimeError):
         super().__init__(message)
 
 
-# 能读本机工作区、自带工具的命令行与本机代理线路。扩员房只开放群聊发言：原两人在那里也不走这类线路。
-WORKSPACE_PROVIDERS = frozenset({"codex_cli", "codex", "antigravity_cli", "antigravity_acp", "kiro_acp"})
-CLI_ALIAS = "Codex"
+def _api_route(key: str, message: str | None = None) -> str:
+    """一条线路实际执行时用哪个键：与模型调用同一套解析（config.registered_model_key：键本身、旧别名、
+    去掉推理强度后缀），但不回退到默认线路。只放行未停用的接口线路（API_PROVIDERS）；未知、停用、
+    命令行与本机代理线路一律显式失败，不改用别的线路。调用方拿返回的键去执行。
+    """
+    from config import MODELS, registered_model_key
+    resolved = registered_model_key(key)
+    if resolved is None or (MODELS.get(resolved) or {}).get("provider") not in API_PROVIDERS:
+        raise RouteError(*((message,) if message else ()))
+    return resolved
 
 
 def require_scene_route(key: str) -> str:
-    """原两人在扩员房里的线路：命令行与本机代理线路显式失败，请主人给这个房间换一条接口线路。"""
-    from config import MODELS
-    if key == CLI_ALIAS or (MODELS.get(key) or {}).get("provider") in WORKSPACE_PROVIDERS:
-        raise RouteError("有其他居民的房间里不走能读本机文件的线路，请给这个房间换一条接口线路")
-    return key
+    """原两人在扩员房里的线路：和新居民一样只走接口线路，返回实际执行的键。"""
+    return _api_route(key, "有其他居民的房间里只走接口线路：这条线路不可用或会读本机文件，请给这个房间换一条接口线路")
 
 
 def legacy_scene(roster) -> bool:
@@ -53,21 +57,12 @@ def _record(actor: str):
     return residents.DIRECTORY.history(residents.DIRECTORY.require(actor))
 
 
-def _checked(key: str) -> str:
-    from config import MODELS, is_model_deprecated
-    key = (key or "").strip()
-    cfg = MODELS.get(key)
-    if not key or cfg is None or is_model_deprecated(key) or cfg.get("provider") not in API_PROVIDERS:
-        raise RouteError()
-    return key
-
-
 def resident_route(roster, actor: str) -> str:
     """房间覆盖优先于居民自己的线路绑定；任一处无效都显式失败。"""
     record = _record(actor)
-    return _checked(roster.stint(actor).model or record.route)
+    return _api_route(roster.stint(actor).model or record.route)
 
 
 def binding_route(actor: str) -> str:
     """不在某个房间里的调用（如整理记忆）用居民自己的线路绑定；无效即显式失败。"""
-    return _checked(_record(actor).route)
+    return _api_route(_record(actor).route)
