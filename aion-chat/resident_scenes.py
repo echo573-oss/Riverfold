@@ -261,6 +261,42 @@ def outsider_present_sql() -> str:
             "AND m.seq>=po.joined_seq AND (po.left_seq IS NULL OR m.seq<po.left_seq))")
 
 
+def life_room_sql(actor: str) -> str:
+    """r 别名的房间能接原两人的生活功能：本人现在在场，且没有主人与原两人之外的当前成员。"""
+    if actor not in residents.LEGACY_IDS:
+        raise IdentityError()
+    return (f"(EXISTS (SELECT 1 FROM chatroom_members lm WHERE lm.room_id=r.id AND lm.member_id={actor!r} "
+            "AND lm.left_seq IS NULL) AND NOT EXISTS (SELECT 1 FROM chatroom_members lx WHERE lx.room_id=r.id "
+            f"AND lx.left_seq IS NULL AND lx.member_id NOT IN ({_BASE_SQL})))")
+
+
+async def life_room_filter(db, actor: str) -> str:
+    """同 life_room_sql；成员表还没建的旧库谈不上扩员，不加限制。"""
+    sql = life_room_sql(actor)
+    return sql if await has_members(db) else "1=1"
+
+
+async def life_room(db, room_id: str, actor: str) -> bool:
+    if actor in residents.LEGACY_IDS and not await has_members(db):
+        return True
+    try:
+        await require_life_room(db, room_id, actor)
+    except IdentityError:
+        return False
+    return True
+
+
+async def require_life_room(db, room_id: str, actor: str) -> str:
+    """主动联系、日程、相机、购物回执这类带感知与私人内容的消息，只落到原两人本人在场、
+    且没有其他居民的房间；扩员房只接群聊发言。"""
+    if actor not in residents.LEGACY_IDS:
+        raise IdentityError()
+    kind = await check_room(db, room_id, actor)
+    if await expanded(db, room_id):
+        raise IdentityError()
+    return kind
+
+
 async def _boundary(db) -> int:
     """下一条消息将取得的序号：加入从它起可见，离开从它起不可见。"""
     row = await (await db.execute("SELECT value FROM chatroom_message_seq WHERE id = 1")).fetchone()

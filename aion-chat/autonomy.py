@@ -399,8 +399,10 @@ async def _latest_group_room_id() -> str | None:
 async def _latest_connor_room_id() -> str | None:
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
+        life = await scenes.life_room_filter(db, residents.COMPANION)
         cur = await db.execute(
-            "SELECT id FROM chatroom_rooms WHERE type IN ('connor_1v1','group') ORDER BY updated_at DESC LIMIT 1"
+            "SELECT r.id FROM chatroom_rooms r WHERE r.type IN ('connor_1v1','group') "
+            f"AND {life} ORDER BY r.updated_at DESC LIMIT 1"
         )
         row = await cur.fetchone()
     return row["id"] if row else None
@@ -1136,7 +1138,8 @@ async def _save_autonomy_chatroom_message(room_id, sender, content, **kwargs):
     """Parse chat cards in autonomous messages that bypass the normal reply pipeline."""
     residents.require_actor(sender)
     async with get_db() as db:
-        await scenes.check_room(db, room_id, sender)
+        # 主动醒来的消息带着本机感知与私人近况，只落到原两人本人在场、没有其他居民的房间。
+        await scenes.require_life_room(db, room_id, sender)
     from capabilities import PAT_COMMAND_PATTERN, process_pat_commands
     from compositions import COMPOSE_CMD_PATTERN, process_compositions
     from routes.chatroom import _save_msg

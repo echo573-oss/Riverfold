@@ -19,7 +19,8 @@
     "test_resident_runtime.py",
     "test_resident_group.py",
     "test_resident_memory.py",
-    "test_resident_audience.py"
+    "test_resident_audience.py",
+    "test_resident_life_rooms.py"
   ],
   "mainPytest": [
     "test_asset_manifest.py",

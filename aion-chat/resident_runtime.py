@@ -24,6 +24,19 @@ class RouteError(RuntimeError):
         super().__init__(message)
 
 
+# 能读本机工作区、自带工具的命令行与本机代理线路。扩员房只开放群聊发言：原两人在那里也不走这类线路。
+WORKSPACE_PROVIDERS = frozenset({"codex_cli", "codex", "antigravity_cli", "antigravity_acp", "kiro_acp"})
+CLI_ALIAS = "Codex"
+
+
+def require_scene_route(key: str) -> str:
+    """原两人在扩员房里的线路：命令行与本机代理线路显式失败，请主人给这个房间换一条接口线路。"""
+    from config import MODELS
+    if key == CLI_ALIAS or (MODELS.get(key) or {}).get("provider") in WORKSPACE_PROVIDERS:
+        raise RouteError("有其他居民的房间里不走能读本机文件的线路，请给这个房间换一条接口线路")
+    return key
+
+
 def legacy_scene(roster) -> bool:
     """当前成员（含停用但未离开的）只有主人与原两人；与 resident_scenes.expanded 互为反面。"""
     return all(member in scenes.SCENE_BASE for member in roster.ids)

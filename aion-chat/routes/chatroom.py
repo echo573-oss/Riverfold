@@ -5731,7 +5731,11 @@ def _legacy_reply_route(actor: str, model_key: str, *, device_context: bool = Tr
 def _reply_route(actor: str, model_key: str, room_roster: scenes.Roster, full: bool) -> _ReplyRoute:
     """旧两人走具名兼容绑定；新居民按房间覆盖或自己的线路绑定，无效即显式失败。"""
     if actor in residents.LEGACY_IDS:
-        return _legacy_reply_route(actor, model_key, device_context=full)
+        route = _legacy_reply_route(actor, model_key, device_context=full)
+        if not full:
+            # 扩员房里原两人也只走接口线路：Codex 等命令行线路能读本机工作区，回复会被其他居民看到。
+            resident_runtime.require_scene_route(route.resolved)
+        return route
     key = resident_runtime.resident_route(room_roster, actor)
     return _ReplyRoute(key, key, lambda materials, meta: stream_ai(materials, key, meta, include_device_context=False))
 

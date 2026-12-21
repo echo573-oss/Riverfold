@@ -389,6 +389,17 @@ class ScheduleManager:
         if target["type"] == "chatroom":
             async with get_db() as db:
                 await scenes.check_room(db, target["room_id"], sender)
+                if not await scenes.life_room(db, target["room_id"], sender):
+                    # 扩员房不接日程提醒（带私人安排与本机状态）：岚回私聊，Lumi 回最近的单聊。
+                    if sender == residents.PRIMARY:
+                        return {"type": "private"}, sender
+                    row = await (await db.execute(
+                        "SELECT id FROM chatroom_rooms WHERE type=? ORDER BY updated_at DESC LIMIT 1",
+                        (scenes.DIRECT,))).fetchone()
+                    if not row:
+                        raise residents.IdentityError()
+                    target = {"type": "chatroom", "room_id": row[0]}
+                    await scenes.require_life_room(db, target["room_id"], sender)
         elif sender != residents.PRIMARY:
             raise residents.IdentityError()
         return target, sender

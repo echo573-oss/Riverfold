@@ -1568,7 +1568,8 @@ class CameraMonitor:
                         (room_id,),
                     )
                     room = await cur.fetchone()
-                    if room:
+                    # 扩员房不接带监控画面、位置与心率的主动联系，回到私聊。
+                    if room and await scenes.life_room(db, room["id"], actor):
                         return {
                             "type": "chatroom",
                             "room_id": room["id"],
@@ -1591,7 +1592,7 @@ class CameraMonitor:
                     (active_room_id,),
                 )
                 room = await cur.fetchone()
-                if room:
+                if room and await scenes.life_room(db, room["id"], actor):
                     return {
                         "type": "chatroom",
                         "room_id": room["id"],
@@ -1622,6 +1623,7 @@ class CameraMonitor:
         if target.get("type") == "chatroom":
             async with get_db() as db:
                 await scenes.check_room(db, target.get("room_id"), actor, expected=target.get("room_type"))
+                await scenes.require_life_room(db, target.get("room_id"), actor)
         elif target.get("type") != "private" or actor not in scenes.PRIVATE_MEMBERS:
             raise residents.IdentityError()
         if actor == "connor":

@@ -3,6 +3,7 @@ import json
 import re
 import time
 
+import resident_scenes as scenes
 from database import get_db
 from chatroom import get_chatroom_names
 from sync_events import append_sync_event, broadcast_synced
@@ -29,11 +30,15 @@ async def notify_shopping_trip(actor, trip_id, items):
         target = manager.get_aion_last_active() if actor == "aion" else manager.get_connor_last_active()
         room_id = target.removeprefix("chatroom:") if target and (actor == "connor" or target.startswith("chatroom:")) else None
         room = None
+        life = await scenes.life_room_filter(db, actor)
         if room_id:
             types = ("group", "group") if actor == "aion" else ("group", "connor_1v1")
-            room = await (await db.execute("SELECT id FROM chatroom_rooms WHERE id=? AND type IN (?,?)", (room_id, *types))).fetchone()
+            # 购物回执是私人内容：只落到本人在场、没有其他居民的房间。
+            room = await (await db.execute("SELECT r.id FROM chatroom_rooms r WHERE r.id=? AND r.type IN (?,?) "
+                                           f"AND {life}", (room_id, *types))).fetchone()
         if not room and actor == "connor":
-            room = await (await db.execute("SELECT id FROM chatroom_rooms WHERE type IN ('group','connor_1v1') ORDER BY updated_at DESC LIMIT 1")).fetchone()
+            room = await (await db.execute("SELECT r.id FROM chatroom_rooms r WHERE r.type IN ('group','connor_1v1') "
+                                           f"AND {life} ORDER BY r.updated_at DESC LIMIT 1")).fetchone()
         if room:
             table, scope, role, target_id, event_type = "chatroom_messages", "room_id", "sender", room[0], "chatroom_msg_created"
             parent_table = "chatroom_rooms"

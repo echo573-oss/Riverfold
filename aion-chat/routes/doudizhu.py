@@ -15,6 +15,8 @@ from itertools import combinations
 from typing import Optional
 
 import aiosqlite
+import resident_scenes as scenes
+import residents
 from fastapi import APIRouter
 from pydantic import BaseModel
 
@@ -681,10 +683,16 @@ def apply_play(state: dict, player: str, action: str, cards: list[str], speech: 
         state["current_player"] = _next_player(state, player)
 
 
+async def _game_room_filter(db) -> str:
+    """牌局只接原两人都在、没有其他居民的群聊：上下文与结算都不进扩员房。"""
+    return " AND ".join([await scenes.life_room_filter(db, actor) for actor in residents.LEGACY_IDS])
+
+
 async def _latest_group_context() -> tuple[str, dict, list[dict]]:
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT * FROM chatroom_rooms WHERE type='group' ORDER BY updated_at DESC LIMIT 1")
+        cur = await db.execute(f"SELECT * FROM chatroom_rooms r WHERE r.type='group' AND {await _game_room_filter(db)} "
+                               "ORDER BY r.updated_at DESC LIMIT 1")
         room_row = await cur.fetchone()
         if not room_row:
             return "", {"context_minutes": 30}, []
@@ -844,7 +852,8 @@ async def _apply_wallet_settlement(state: dict):
 async def _latest_group_room_id() -> str:
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT id FROM chatroom_rooms WHERE type='group' ORDER BY updated_at DESC LIMIT 1")
+        cur = await db.execute(f"SELECT r.id FROM chatroom_rooms r WHERE r.type='group' AND {await _game_room_filter(db)} "
+                               "ORDER BY r.updated_at DESC LIMIT 1")
         row = await cur.fetchone()
     return row["id"] if row else ""
 
