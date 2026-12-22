@@ -1,0 +1,6785 @@
+{
+ "edit-all": {
+  "sse": [
+   {
+    "id": "msg#1",
+    "type": "start"
+   },
+   {
+    "content": "好的。[DOC_READ:doc_1|info]",
+    "type": "chunk"
+   },
+   {
+    "data": {
+     "author": "aion",
+     "comments": [],
+     "content": "折了纸船",
+     "expect_reply": 1,
+     "id": "mt#1",
+     "reactions": []
+    },
+    "type": "moment_new"
+   },
+   {
+    "content": "蓝色风车",
+    "mem_id": "mem_uuid#1",
+    "msg_id": "msg#1",
+    "type": "memory_record"
+   },
+   {
+    "commands": [
+     "3"
+    ],
+    "epoch": 3,
+    "msg_id": "msg#1",
+    "type": "toy_command"
+   },
+   {
+    "content": "监控查看",
+    "conv_id": "p",
+    "model_key": "red",
+    "msg_id": "msg#1",
+    "type": "cam_check"
+   },
+   {
+    "categories": [
+     "咖啡"
+    ],
+    "conv_id": "p",
+    "msg_id": "msg#1",
+    "type": "poi_search"
+   },
+   {
+    "conv_id": "p",
+    "extracts": [
+     "https://example.invalid/a"
+    ],
+    "msg_id": "msg#1",
+    "searches": [
+     "潮汐"
+    ],
+    "type": "web_search"
+   },
+   {
+    "cities": [
+     "北京"
+    ],
+    "conv_id": "p",
+    "msg_id": "msg#1",
+    "type": "weather_search"
+   },
+   {
+    "conv_id": "p",
+    "msg_id": "msg#1",
+    "n": 4,
+    "type": "activity_check"
+   },
+   {
+    "conv_id": "p",
+    "msg_id": "msg#1",
+    "type": "video_call_incoming"
+   },
+   {
+    "cards": [
+     {
+      "artist": "合成歌手",
+      "audio_url": "/static/b1/1.mp3",
+      "candidates": [],
+      "id": 1,
+      "name": "晴天"
+     }
+    ],
+    "msg_id": "msg#1",
+    "type": "music"
+   },
+   {
+    "conv_id": "p",
+    "is_selfie": true,
+    "msg_id": "msg#1",
+    "type": "image_gen_start"
+   },
+   {
+    "has_error": false,
+    "tools": [
+     "activity_check:pending",
+     "cam_check:pending",
+     "memory_write:success",
+     "moment:success",
+     "music:success",
+     "pet:success",
+     "poi_search:pending",
+     "selfie:pending",
+     "song_gen:pending",
+     "toy:success",
+     "transfer:success",
+     "video_call:success",
+     "weather:pending",
+     "web_extract:pending",
+     "web_search:pending"
+    ],
+    "type": "debug"
+   }
+  ],
+  "timeline": [
+   [
+    "call",
+    "set_last_sender",
+    {
+     "client_id": "dev-1"
+    }
+   ],
+   [
+    "call",
+    "record_active",
+    {}
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "ai_feedback_rating": "",
+      "ai_feedback_reason": "",
+      "attachments": [],
+      "content": "帮我安排一下吧",
+      "conv_id": "p",
+      "id": "msg#2",
+      "reasoning_content": "",
+      "role": "user",
+      "starred": 0
+     },
+     "type": "msg_updated"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "id": "msg#3"
+     },
+     "type": "msg_deleted"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "id": "msg#4_toy"
+     },
+     "type": "msg_deleted"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "id": "msg#5_web"
+     },
+     "type": "msg_deleted"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "id": "msg#6_weather"
+     },
+     "type": "msg_deleted"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "id": "msg#7_vc_in"
+     },
+     "type": "msg_deleted"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "id": "msg#8_music"
+     },
+     "type": "msg_deleted"
+    }
+   ],
+   [
+    "call",
+    "build_context",
+    {
+     "query_text": "帮我安排一下吧",
+     "theater_rule": false,
+     "voice_runtime_text": "",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "instant_digest",
+    {
+     "recent": 1
+    }
+   ],
+   [
+    "call",
+    "build_recall_query",
+    {
+     "query_text": "帮我安排一下吧"
+    }
+   ],
+   [
+    "call",
+    "working_memory.begin",
+    {
+     "reset": true,
+     "timeline": true,
+     "whisper": false
+    }
+   ],
+   [
+    "call",
+    "set_tts_fallback",
+    {
+     "enabled": false,
+     "voice": ""
+    }
+   ],
+   [
+    "call",
+    "cacl.turn",
+    {
+     "msg_id": "msg#2",
+     "query": "帮我安排一下吧",
+     "skip": false
+    }
+   ],
+   [
+    "call",
+    "add_shared_post",
+    {
+     "text": "帮我安排一下吧"
+    }
+   ],
+   [
+    "call",
+    "inject_private_mcp_context",
+    {
+     "conv_id": "p",
+     "text": "帮我安排一下吧"
+    }
+   ],
+   [
+    "call",
+    "kitchen_stream",
+    {
+     "query": "帮我安排一下吧",
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "study_reference",
+    {
+     "actors": [
+      "aion"
+     ],
+     "text": "帮我安排一下吧"
+    }
+   ],
+   [
+    "call",
+    "stream_ai",
+    {
+     "cancel_event": true,
+     "max_tokens": null,
+     "mcp_context": true,
+     "model": "red",
+     "temperature": null,
+     "theater_block": false,
+     "voice_runtime": false
+    }
+   ],
+   [
+    "call",
+    "memory_search_check",
+    {
+     "original_question": "帮我安排一下吧",
+     "profile_query": "帮我安排一下吧",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "process_pat_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_rps_commands",
+    {
+     "round": "",
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_game_invites",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_compositions",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_delegation_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_band_vibration",
+    {
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_hug_pillow_commands",
+    {
+     "save_system_message_callable": true,
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "svakom.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "ankni.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "process_schedule_commands",
+    {
+     "after_msg_id": "msg#1",
+     "args": [
+      "p"
+     ]
+    }
+   ],
+   [
+    "call",
+    "_process_home_commands",
+    {}
+   ],
+   [
+    "call",
+    "handle_luckin_commands",
+    {}
+   ],
+   [
+    "call",
+    "_process_private_wechat_commands",
+    {
+     "args": [
+      "p",
+      "msg#1"
+     ]
+    }
+   ],
+   [
+    "call",
+    "handle_lounge_visit_commands",
+    {
+     "actor_id": "aion",
+     "start_visit_callable": true,
+     "user_text": "帮我安排一下吧"
+    }
+   ],
+   [
+    "call",
+    "process_chat_room_note_commands",
+    {
+     "actor": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "private_chat"
+    }
+   ],
+   [
+    "call",
+    "process_formal_chat_letter_requests",
+    {
+     "actor": "aion",
+     "auto_run": true,
+     "notify_channel": "private",
+     "source_window_id": "p"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "author": "aion",
+      "comments": [],
+      "content": "折了纸船",
+      "expect_reply": 1,
+      "id": "mt#1",
+      "reactions": []
+     },
+     "type": "moment_new"
+    }
+   ],
+   [
+    "call",
+    "moments._trigger_ai_replies",
+    {
+     "args": [
+      "mt#1"
+     ],
+     "exclude_author": "aion"
+    }
+   ],
+   [
+    "call",
+    "prepare_memory_records",
+    {
+     "user_text": "帮我安排一下吧"
+    }
+   ],
+   [
+    "call",
+    "_process_wish_commands",
+    {
+     "author": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "chat_command"
+    }
+   ],
+   [
+    "call",
+    "queue_app_supervision_reply_command",
+    {
+     "role_id": "aion",
+     "source_kind": "private",
+     "source_message_id": "msg#1",
+     "source_ref": "p"
+    }
+   ],
+   [
+    "call",
+    "finish_kitchen_reply",
+    {
+     "actor": "aion",
+     "state": {
+      "cards": [],
+      "epoch": null,
+      "parent_id": "p",
+      "payloads": [],
+      "proposal_id": "",
+      "protocol_error": false,
+      "queried": false,
+      "reading": false,
+      "requested": false,
+      "scope": "private",
+      "target_meal": "",
+      "visible_text": "好的。[MUSIC:晴天][TOY:3][PET:wave][CAM_CHECK][查看动态:4][WEB_SEARCH:潮汐][WEB_EXTRACT:https://example.invalid/a][DOC_READ:doc_1|info][WEATHER:北京][POI_SEARCH:咖啡][视频电话][SELFIE:海边][SONG]海风[/SONG][MOMENT:折了纸船|true][MEMORY:蓝色风车][转账:5元][剧场属性：力量 +2][剧场道具：火把]"
+     }
+    }
+   ],
+   [
+    "call",
+    "process_widget_control_commands",
+    {
+     "args": [
+      "aion"
+     ]
+    }
+   ],
+   [
+    "ws",
+    {
+     "type": "wallet_update"
+    }
+   ],
+   [
+    "call",
+    "with_band_vibration_attachment",
+    {
+     "msg_id": "msg#1"
+    }
+   ],
+   [
+    "call",
+    "working_memory.commit",
+    {
+     "reply": "好的。[转账:5元][剧场属性：力量 +2][剧场道具：火把]"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [
+       {
+        "artist": "合成歌手",
+        "id": 1,
+        "name": "晴天",
+        "type": "music"
+       }
+      ],
+      "content": "好的。[转账:5元][剧场属性：力量 +2][剧场道具：火把]",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "remember_song_turn",
+    {
+     "ai_msg_id": "msg#1",
+     "user_msg_id": "msg#2",
+     "user_text": "帮我安排一下吧"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "content": "蓝色风车",
+      "id": "mem_uuid#1",
+      "importance": 0.5,
+      "keywords": "",
+      "memory_kind": "daily",
+      "memory_kind_label": "日常",
+      "source_end_ts": "<ts>",
+      "source_msg_id": "[\"private:msg#2\", \"private:msg#1\"]",
+      "source_start_ts": "<ts>",
+      "type": "daily"
+     },
+     "type": "memory_added"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "content": "蓝色风车",
+      "mem_id": "mem_uuid#1",
+      "msg_id": "msg#1",
+      "type": "memory_record"
+     },
+     "type": "memory_record"
+    }
+   ],
+   [
+    "call",
+    "broadcast_app_supervision_command",
+    {
+     "command": {
+      "action": "come_home",
+      "commandId": "cmd-b1"
+     }
+    }
+   ],
+   [
+    "call",
+    "export",
+    {
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "toc.schedule_check",
+    {
+     "context_limit": 30,
+     "scope": "private"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "commands": [
+       "3"
+      ],
+      "epoch": 3,
+      "msg_id": "msg#1",
+      "type": "toy_command"
+     },
+     "type": "toy_command"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "❤️ 甲 · 心动3 · 暗流涌动",
+      "conv_id": "p",
+      "id": "msg#9_toy",
+      "role": "system"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "action": "wave"
+     },
+     "type": "pet_command"
+    }
+   ],
+   [
+    "call",
+    "finalize_turn_tools",
+    {
+     "has_error": false,
+     "supervision_command": null
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "content": "监控查看",
+      "conv_id": "p",
+      "model_key": "red",
+      "msg_id": "msg#1",
+      "type": "cam_check"
+     },
+     "type": "cam_check"
+    }
+   ],
+   [
+    "call",
+    "_delayed_cam_check",
+    {
+     "args": [
+      "p",
+      "red"
+     ],
+     "call_id": true,
+     "source_log_id": null,
+     "turn_id": "turn_msg#1"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "categories": [
+       "咖啡"
+      ],
+      "conv_id": "p",
+      "msg_id": "msg#1",
+      "type": "poi_search"
+     },
+     "type": "poi_search"
+    }
+   ],
+   [
+    "call",
+    "perform_poi_check",
+    {
+     "args": [
+      "p",
+      "red",
+      [
+       "咖啡"
+      ]
+     ],
+     "call_id": true,
+     "profile_query": "帮我安排一下吧",
+     "source_log_id": null,
+     "turn_id": "turn_msg#1",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "extracts": [
+       "https://example.invalid/a"
+      ],
+      "msg_id": "msg#1",
+      "searches": [
+       "潮汐"
+      ],
+      "type": "web_search"
+     },
+     "type": "web_search"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [
+       {
+        "after_msg_id": "msg#1",
+        "type": "system_notice_order"
+       }
+      ],
+      "content": "甲发起了联网搜索：搜索「潮汐」、读取网页「https://example.invalid/a」",
+      "conv_id": "p",
+      "id": "msg#10_web",
+      "role": "system"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "perform_web_search_check",
+    {
+     "args": [
+      "p",
+      "red",
+      [
+       "潮汐"
+      ],
+      [
+       "https://example.invalid/a"
+      ]
+     ],
+     "call_id": true,
+     "profile_query": "帮我安排一下吧",
+     "source_log_id": null,
+     "turn_id": "turn_msg#1",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "perform_document_read_check",
+    {
+     "args": [
+      "p",
+      "red",
+      [
+       {
+        "action": "info",
+        "doc_id": "doc_1",
+        "raw": "doc_1|info",
+        "value": ""
+       }
+      ]
+     ],
+     "profile_query": "帮我安排一下吧",
+     "source_log_id": null,
+     "turn_id": "turn_msg#1",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "cities": [
+       "北京"
+      ],
+      "conv_id": "p",
+      "msg_id": "msg#1",
+      "type": "weather_search"
+     },
+     "type": "weather_search"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [
+       {
+        "after_msg_id": "msg#1",
+        "type": "system_notice_order"
+       }
+      ],
+      "content": "甲查询了「北京」的实时天气",
+      "conv_id": "p",
+      "id": "msg#11_weather",
+      "role": "system"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "perform_weather_check",
+    {
+     "args": [
+      "p",
+      "red",
+      [
+       "北京"
+      ]
+     ],
+     "call_id": true,
+     "profile_query": "帮我安排一下吧",
+     "source_log_id": null,
+     "turn_id": "turn_msg#1",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "msg_id": "msg#1",
+      "n": 4,
+      "type": "activity_check"
+     },
+     "type": "activity_check"
+    }
+   ],
+   [
+    "call",
+    "perform_activity_check",
+    {
+     "args": [
+      "p",
+      "red",
+      4
+     ],
+     "call_id": true,
+     "profile_query": "帮我安排一下吧",
+     "source_log_id": null,
+     "turn_id": "turn_msg#1",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "📹 甲打来了视频电话",
+      "conv_id": "p",
+      "id": "msg#12_vc_in",
+      "role": "system"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "_delayed_video_call",
+    {
+     "args": [
+      {
+       "conv_id": "p",
+       "msg_id": "msg#1",
+       "type": "video_call_incoming"
+      }
+     ]
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "cards": [
+       {
+        "artist": "合成歌手",
+        "audio_url": "/static/b1/1.mp3",
+        "candidates": [],
+        "id": 1,
+        "name": "晴天"
+       }
+      ],
+      "msg_id": "msg#1",
+      "type": "music"
+     },
+     "type": "music"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "🎵 甲点了一首《晴天》- 合成歌手",
+      "conv_id": "p",
+      "id": "msg#13_music",
+      "role": "system"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "is_selfie": true,
+      "msg_id": "msg#1",
+      "type": "image_gen_start"
+     },
+     "type": "image_gen_start"
+    }
+   ],
+   [
+    "call",
+    "_do_image_gen",
+    {
+     "args": [
+      "p",
+      "msg#1",
+      "海边",
+      true
+     ],
+     "call_id": true,
+     "source_log_id": null,
+     "turn_id": "turn_msg#1"
+    }
+   ],
+   [
+    "ws",
+    {
+     "has_error": false,
+     "tools": [
+      "activity_check:pending",
+      "cam_check:pending",
+      "memory_write:success",
+      "moment:success",
+      "music:success",
+      "pet:success",
+      "poi_search:pending",
+      "selfie:pending",
+      "song_gen:pending",
+      "toy:success",
+      "transfer:success",
+      "video_call:success",
+      "weather:pending",
+      "web_extract:pending",
+      "web_search:pending"
+     ],
+     "type": "debug"
+    }
+   ]
+  ],
+  "unused_script": 0
+ },
+ "edit-params": {
+  "sse": [
+   {
+    "id": "msg#1",
+    "type": "start"
+   },
+   {
+    "content": "好。",
+    "type": "chunk"
+   },
+   {
+    "has_error": false,
+    "tools": [],
+    "type": "debug"
+   }
+  ],
+  "timeline": [
+   [
+    "call",
+    "set_last_sender",
+    {
+     "client_id": "dev-2"
+    }
+   ],
+   [
+    "call",
+    "record_active",
+    {}
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "ai_feedback_rating": "",
+      "ai_feedback_reason": "",
+      "attachments": [],
+      "content": "再说说话",
+      "conv_id": "p",
+      "id": "msg#2",
+      "reasoning_content": "",
+      "role": "user",
+      "starred": 0
+     },
+     "type": "msg_updated"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "id": "msg#3"
+     },
+     "type": "msg_deleted"
+    }
+   ],
+   [
+    "call",
+    "build_context",
+    {
+     "query_text": "再说说话",
+     "theater_rule": false,
+     "voice_runtime_text": "",
+     "whisper_mode": true
+    }
+   ],
+   [
+    "call",
+    "instant_digest",
+    {
+     "recent": 3
+    }
+   ],
+   [
+    "call",
+    "build_recall_query",
+    {
+     "query_text": "再说说话"
+    }
+   ],
+   [
+    "call",
+    "working_memory.begin",
+    {
+     "reset": true,
+     "timeline": true,
+     "whisper": true
+    }
+   ],
+   [
+    "call",
+    "TTSStreamer",
+    {
+     "low_latency_first_chunk": false,
+     "msg_id": "msg#1",
+     "paced_by_playback": false,
+     "voice": "voice-x"
+    }
+   ],
+   [
+    "call",
+    "set_tts_fallback",
+    {
+     "enabled": true,
+     "voice": "voice-x"
+    }
+   ],
+   [
+    "call",
+    "cacl.turn",
+    {
+     "msg_id": "msg#2",
+     "query": "再说说话",
+     "skip": true
+    }
+   ],
+   [
+    "call",
+    "add_shared_post",
+    {
+     "text": "再说说话"
+    }
+   ],
+   [
+    "call",
+    "inject_private_mcp_context",
+    {
+     "conv_id": "p",
+     "text": "再说说话"
+    }
+   ],
+   [
+    "call",
+    "kitchen_stream",
+    {
+     "query": "再说说话",
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "study_reference",
+    {
+     "actors": [
+      "aion"
+     ],
+     "text": "再说说话"
+    }
+   ],
+   [
+    "call",
+    "stream_ai",
+    {
+     "cancel_event": true,
+     "max_tokens": 77,
+     "mcp_context": true,
+     "model": "red",
+     "temperature": 0.3,
+     "theater_block": false,
+     "voice_runtime": false
+    }
+   ],
+   [
+    "call",
+    "memory_search_check",
+    {
+     "original_question": "再说说话",
+     "profile_query": "再说说话",
+     "whisper_mode": true
+    }
+   ],
+   [
+    "call",
+    "process_pat_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_rps_commands",
+    {
+     "round": "",
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_game_invites",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_compositions",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_delegation_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_band_vibration",
+    {
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_hug_pillow_commands",
+    {
+     "save_system_message_callable": true,
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "svakom.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "ankni.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "process_schedule_commands",
+    {
+     "after_msg_id": "msg#1",
+     "args": [
+      "p"
+     ]
+    }
+   ],
+   [
+    "call",
+    "_process_home_commands",
+    {}
+   ],
+   [
+    "call",
+    "handle_luckin_commands",
+    {}
+   ],
+   [
+    "call",
+    "_process_private_wechat_commands",
+    {
+     "args": [
+      "p",
+      "msg#1"
+     ]
+    }
+   ],
+   [
+    "call",
+    "handle_lounge_visit_commands",
+    {
+     "actor_id": "aion",
+     "start_visit_callable": true,
+     "user_text": "再说说话"
+    }
+   ],
+   [
+    "call",
+    "process_chat_room_note_commands",
+    {
+     "actor": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "private_chat"
+    }
+   ],
+   [
+    "call",
+    "process_formal_chat_letter_requests",
+    {
+     "actor": "aion",
+     "auto_run": true,
+     "notify_channel": "private",
+     "source_window_id": "p"
+    }
+   ],
+   [
+    "call",
+    "prepare_memory_records",
+    {
+     "user_text": "再说说话"
+    }
+   ],
+   [
+    "call",
+    "_process_wish_commands",
+    {
+     "author": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "chat_command"
+    }
+   ],
+   [
+    "call",
+    "queue_app_supervision_reply_command",
+    {
+     "role_id": "aion",
+     "source_kind": "private",
+     "source_message_id": "msg#1",
+     "source_ref": "p"
+    }
+   ],
+   [
+    "call",
+    "finish_kitchen_reply",
+    {
+     "actor": "aion",
+     "state": {
+      "cards": [],
+      "epoch": null,
+      "parent_id": "p",
+      "payloads": [],
+      "proposal_id": "",
+      "protocol_error": false,
+      "queried": false,
+      "reading": false,
+      "requested": false,
+      "scope": "private",
+      "target_meal": "",
+      "visible_text": "好。"
+     }
+    }
+   ],
+   [
+    "call",
+    "process_widget_control_commands",
+    {
+     "args": [
+      "aion"
+     ]
+    }
+   ],
+   [
+    "call",
+    "with_band_vibration_attachment",
+    {
+     "msg_id": "msg#1"
+    }
+   ],
+   [
+    "call",
+    "working_memory.commit",
+    {
+     "reply": "好。"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "好。",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "remember_song_turn",
+    {
+     "ai_msg_id": "msg#1",
+     "user_msg_id": "msg#2",
+     "user_text": "再说说话"
+    }
+   ],
+   [
+    "call",
+    "broadcast_app_supervision_command",
+    {
+     "command": {
+      "action": "come_home",
+      "commandId": "cmd-b1"
+     }
+    }
+   ],
+   [
+    "call",
+    "export",
+    {
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "toc.schedule_check",
+    {
+     "context_limit": 12,
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "finalize_turn_tools",
+    {
+     "has_error": false,
+     "supervision_command": null
+    }
+   ],
+   [
+    "ws",
+    {
+     "has_error": false,
+     "tools": [],
+     "type": "debug"
+    }
+   ],
+   [
+    "call",
+    "tts.flush",
+    {}
+   ]
+  ],
+  "unused_script": 0
+ },
+ "regen-all": {
+  "sse": [
+   {
+    "id": "msg#1",
+    "type": "start"
+   },
+   {
+    "content": "好的。[DOC_READ:doc_1|info]",
+    "type": "chunk"
+   },
+   {
+    "data": {
+     "author": "aion",
+     "comments": [],
+     "content": "折了纸船",
+     "expect_reply": 1,
+     "id": "mt#1",
+     "reactions": []
+    },
+    "type": "moment_new"
+   },
+   {
+    "content": "蓝色风车",
+    "mem_id": "mem_uuid#1",
+    "msg_id": "msg#1",
+    "type": "memory_record"
+   },
+   {
+    "commands": [
+     "3"
+    ],
+    "epoch": 3,
+    "msg_id": "msg#1",
+    "type": "toy_command"
+   },
+   {
+    "content": "监控查看",
+    "conv_id": "p",
+    "model_key": "red",
+    "msg_id": "msg#1",
+    "type": "cam_check"
+   },
+   {
+    "categories": [
+     "咖啡"
+    ],
+    "conv_id": "p",
+    "msg_id": "msg#1",
+    "type": "poi_search"
+   },
+   {
+    "conv_id": "p",
+    "extracts": [
+     "https://example.invalid/a"
+    ],
+    "msg_id": "msg#1",
+    "searches": [
+     "潮汐"
+    ],
+    "type": "web_search"
+   },
+   {
+    "cities": [
+     "北京"
+    ],
+    "conv_id": "p",
+    "msg_id": "msg#1",
+    "type": "weather_search"
+   },
+   {
+    "conv_id": "p",
+    "msg_id": "msg#1",
+    "n": 4,
+    "type": "activity_check"
+   },
+   {
+    "conv_id": "p",
+    "msg_id": "msg#1",
+    "type": "video_call_incoming"
+   },
+   {
+    "cards": [
+     {
+      "artist": "合成歌手",
+      "audio_url": "/static/b1/1.mp3",
+      "candidates": [],
+      "id": 1,
+      "name": "晴天"
+     }
+    ],
+    "msg_id": "msg#1",
+    "type": "music"
+   },
+   {
+    "conv_id": "p",
+    "is_selfie": true,
+    "msg_id": "msg#1",
+    "type": "image_gen_start"
+   },
+   {
+    "has_error": false,
+    "tools": [
+     "activity_check:pending",
+     "cam_check:pending",
+     "memory_write:success",
+     "moment:success",
+     "music:success",
+     "pet:success",
+     "poi_search:pending",
+     "selfie:pending",
+     "song_gen:pending",
+     "toy:success",
+     "transfer:success",
+     "video_call:success",
+     "weather:pending",
+     "web_extract:pending",
+     "web_search:pending"
+    ],
+    "type": "debug"
+   }
+  ],
+  "timeline": [
+   [
+    "call",
+    "build_context",
+    {
+     "query_text": "帮我安排一下吧",
+     "theater_rule": false,
+     "voice_runtime_text": "",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "instant_digest",
+    {
+     "recent": 2
+    }
+   ],
+   [
+    "call",
+    "build_recall_query",
+    {
+     "query_text": "帮我安排一下吧"
+    }
+   ],
+   [
+    "call",
+    "working_memory.begin",
+    {
+     "reset": true,
+     "timeline": true,
+     "whisper": false
+    }
+   ],
+   [
+    "call",
+    "set_tts_fallback",
+    {
+     "enabled": false,
+     "voice": ""
+    }
+   ],
+   [
+    "call",
+    "cacl.turn",
+    {
+     "msg_id": "msg#2",
+     "query": "帮我安排一下吧",
+     "skip": false
+    }
+   ],
+   [
+    "call",
+    "add_shared_post",
+    {
+     "text": "帮我安排一下吧"
+    }
+   ],
+   [
+    "call",
+    "kitchen_stream",
+    {
+     "query": "帮我安排一下吧",
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "study_reference",
+    {
+     "actors": [
+      "aion"
+     ],
+     "text": "帮我安排一下吧"
+    }
+   ],
+   [
+    "call",
+    "stream_ai",
+    {
+     "cancel_event": true,
+     "max_tokens": null,
+     "mcp_context": false,
+     "model": "red",
+     "temperature": null,
+     "theater_block": false,
+     "voice_runtime": false
+    }
+   ],
+   [
+    "call",
+    "memory_search_check",
+    {
+     "original_question": "帮我安排一下吧",
+     "profile_query": "帮我安排一下吧",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "process_pat_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_rps_commands",
+    {
+     "round": "",
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_game_invites",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_compositions",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_delegation_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_band_vibration",
+    {
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_hug_pillow_commands",
+    {
+     "save_system_message_callable": true,
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "svakom.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "ankni.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "process_schedule_commands",
+    {
+     "after_msg_id": "msg#1",
+     "args": [
+      "p"
+     ]
+    }
+   ],
+   [
+    "call",
+    "_process_home_commands",
+    {}
+   ],
+   [
+    "call",
+    "handle_luckin_commands",
+    {}
+   ],
+   [
+    "call",
+    "_process_private_wechat_commands",
+    {
+     "args": [
+      "p",
+      "msg#1"
+     ]
+    }
+   ],
+   [
+    "call",
+    "handle_lounge_visit_commands",
+    {
+     "actor_id": "aion",
+     "start_visit_callable": true,
+     "user_text": "帮我安排一下吧"
+    }
+   ],
+   [
+    "call",
+    "process_chat_room_note_commands",
+    {
+     "actor": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "private_chat"
+    }
+   ],
+   [
+    "call",
+    "process_formal_chat_letter_requests",
+    {
+     "actor": "aion",
+     "auto_run": true,
+     "notify_channel": "private",
+     "source_window_id": "p"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "author": "aion",
+      "comments": [],
+      "content": "折了纸船",
+      "expect_reply": 1,
+      "id": "mt#1",
+      "reactions": []
+     },
+     "type": "moment_new"
+    }
+   ],
+   [
+    "call",
+    "moments._trigger_ai_replies",
+    {
+     "args": [
+      "mt#1"
+     ],
+     "exclude_author": "aion"
+    }
+   ],
+   [
+    "call",
+    "prepare_memory_records",
+    {
+     "user_text": "帮我安排一下吧"
+    }
+   ],
+   [
+    "call",
+    "_process_wish_commands",
+    {
+     "author": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "chat_command"
+    }
+   ],
+   [
+    "ws",
+    {
+     "type": "wallet_update"
+    }
+   ],
+   [
+    "call",
+    "finish_kitchen_reply",
+    {
+     "actor": "aion",
+     "state": {
+      "cards": [],
+      "epoch": null,
+      "parent_id": "p",
+      "payloads": [],
+      "proposal_id": "",
+      "protocol_error": false,
+      "queried": false,
+      "reading": false,
+      "requested": false,
+      "scope": "private",
+      "target_meal": "",
+      "visible_text": "好的。[MUSIC:晴天][TOY:3][PET:wave][CAM_CHECK][查看动态:4][WEB_SEARCH:潮汐][WEB_EXTRACT:https://example.invalid/a][DOC_READ:doc_1|info][WEATHER:北京][POI_SEARCH:咖啡][视频电话][SELFIE:海边][SONG]海风[/SONG][MOMENT:折了纸船|true][MEMORY:蓝色风车][转账:5元][剧场属性：力量 +2][剧场道具：火把]"
+     }
+    }
+   ],
+   [
+    "call",
+    "process_widget_control_commands",
+    {
+     "args": [
+      "aion"
+     ]
+    }
+   ],
+   [
+    "call",
+    "with_band_vibration_attachment",
+    {
+     "msg_id": "msg#1"
+    }
+   ],
+   [
+    "call",
+    "working_memory.commit",
+    {
+     "reply": "好的。[转账:5元][剧场属性：力量 +2][剧场道具：火把]"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [
+       {
+        "artist": "合成歌手",
+        "id": 1,
+        "name": "晴天",
+        "type": "music"
+       }
+      ],
+      "content": "好的。[转账:5元][剧场属性：力量 +2][剧场道具：火把]",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "remember_song_turn",
+    {
+     "ai_msg_id": "msg#1",
+     "user_msg_id": "msg#2",
+     "user_text": "帮我安排一下吧"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "content": "蓝色风车",
+      "id": "mem_uuid#1",
+      "importance": 0.5,
+      "keywords": "",
+      "memory_kind": "daily",
+      "memory_kind_label": "日常",
+      "source_end_ts": "<ts>",
+      "source_msg_id": "[\"private:msg#2\", \"private:msg#1\"]",
+      "source_start_ts": "<ts>",
+      "type": "daily"
+     },
+     "type": "memory_added"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "content": "蓝色风车",
+      "mem_id": "mem_uuid#1",
+      "msg_id": "msg#1",
+      "type": "memory_record"
+     },
+     "type": "memory_record"
+    }
+   ],
+   [
+    "call",
+    "export",
+    {
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "toc.schedule_check",
+    {
+     "context_limit": 30,
+     "scope": "private"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "commands": [
+       "3"
+      ],
+      "epoch": 3,
+      "msg_id": "msg#1",
+      "type": "toy_command"
+     },
+     "type": "toy_command"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "❤️ 甲 · 心动3 · 暗流涌动",
+      "conv_id": "p",
+      "id": "msg#3_toy",
+      "role": "system"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "action": "wave"
+     },
+     "type": "pet_command"
+    }
+   ],
+   [
+    "call",
+    "finalize_turn_tools",
+    {
+     "has_error": false,
+     "supervision_command": null
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "content": "监控查看",
+      "conv_id": "p",
+      "model_key": "red",
+      "msg_id": "msg#1",
+      "type": "cam_check"
+     },
+     "type": "cam_check"
+    }
+   ],
+   [
+    "call",
+    "_delayed_cam_check",
+    {
+     "args": [
+      "p",
+      "red"
+     ],
+     "call_id": true,
+     "source_log_id": null,
+     "turn_id": "turn_msg#1"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "categories": [
+       "咖啡"
+      ],
+      "conv_id": "p",
+      "msg_id": "msg#1",
+      "type": "poi_search"
+     },
+     "type": "poi_search"
+    }
+   ],
+   [
+    "call",
+    "perform_poi_check",
+    {
+     "args": [
+      "p",
+      "red",
+      [
+       "咖啡"
+      ]
+     ],
+     "call_id": true,
+     "profile_query": "帮我安排一下吧",
+     "source_log_id": null,
+     "turn_id": "turn_msg#1",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "extracts": [
+       "https://example.invalid/a"
+      ],
+      "msg_id": "msg#1",
+      "searches": [
+       "潮汐"
+      ],
+      "type": "web_search"
+     },
+     "type": "web_search"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [
+       {
+        "after_msg_id": "msg#1",
+        "type": "system_notice_order"
+       }
+      ],
+      "content": "甲发起了联网搜索：搜索「潮汐」、读取网页「https://example.invalid/a」",
+      "conv_id": "p",
+      "id": "msg#4_web",
+      "role": "system"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "perform_web_search_check",
+    {
+     "args": [
+      "p",
+      "red",
+      [
+       "潮汐"
+      ],
+      [
+       "https://example.invalid/a"
+      ]
+     ],
+     "call_id": true,
+     "profile_query": "帮我安排一下吧",
+     "source_log_id": null,
+     "turn_id": "turn_msg#1",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "perform_document_read_check",
+    {
+     "args": [
+      "p",
+      "red",
+      [
+       {
+        "action": "info",
+        "doc_id": "doc_1",
+        "raw": "doc_1|info",
+        "value": ""
+       }
+      ]
+     ],
+     "profile_query": "帮我安排一下吧",
+     "source_log_id": null,
+     "turn_id": "turn_msg#1",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "cities": [
+       "北京"
+      ],
+      "conv_id": "p",
+      "msg_id": "msg#1",
+      "type": "weather_search"
+     },
+     "type": "weather_search"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [
+       {
+        "after_msg_id": "msg#1",
+        "type": "system_notice_order"
+       }
+      ],
+      "content": "甲查询了「北京」的实时天气",
+      "conv_id": "p",
+      "id": "msg#5_weather",
+      "role": "system"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "perform_weather_check",
+    {
+     "args": [
+      "p",
+      "red",
+      [
+       "北京"
+      ]
+     ],
+     "call_id": true,
+     "profile_query": "帮我安排一下吧",
+     "source_log_id": null,
+     "turn_id": "turn_msg#1",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "msg_id": "msg#1",
+      "n": 4,
+      "type": "activity_check"
+     },
+     "type": "activity_check"
+    }
+   ],
+   [
+    "call",
+    "perform_activity_check",
+    {
+     "args": [
+      "p",
+      "red",
+      4
+     ],
+     "call_id": true,
+     "profile_query": "帮我安排一下吧",
+     "source_log_id": null,
+     "turn_id": "turn_msg#1",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "📹 甲打来了视频电话",
+      "conv_id": "p",
+      "id": "msg#6_vc_in",
+      "role": "system"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "_delayed_video_call",
+    {
+     "args": [
+      {
+       "conv_id": "p",
+       "msg_id": "msg#1",
+       "type": "video_call_incoming"
+      }
+     ]
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "cards": [
+       {
+        "artist": "合成歌手",
+        "audio_url": "/static/b1/1.mp3",
+        "candidates": [],
+        "id": 1,
+        "name": "晴天"
+       }
+      ],
+      "msg_id": "msg#1",
+      "type": "music"
+     },
+     "type": "music"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "🎵 甲点了一首《晴天》- 合成歌手",
+      "conv_id": "p",
+      "id": "msg#7_music",
+      "role": "system"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "is_selfie": true,
+      "msg_id": "msg#1",
+      "type": "image_gen_start"
+     },
+     "type": "image_gen_start"
+    }
+   ],
+   [
+    "call",
+    "_do_image_gen",
+    {
+     "args": [
+      "p",
+      "msg#1",
+      "海边",
+      true
+     ],
+     "call_id": true,
+     "source_log_id": null,
+     "turn_id": "turn_msg#1"
+    }
+   ],
+   [
+    "ws",
+    {
+     "has_error": false,
+     "tools": [
+      "activity_check:pending",
+      "cam_check:pending",
+      "memory_write:success",
+      "moment:success",
+      "music:success",
+      "pet:success",
+      "poi_search:pending",
+      "selfie:pending",
+      "song_gen:pending",
+      "toy:success",
+      "transfer:success",
+      "video_call:success",
+      "weather:pending",
+      "web_extract:pending",
+      "web_search:pending"
+     ],
+     "type": "debug"
+    }
+   ]
+  ],
+  "unused_script": 0
+ },
+ "regen-fast": {
+  "sse": [
+   {
+    "id": "msg#1",
+    "type": "start"
+   },
+   {
+    "content": "好。",
+    "type": "chunk"
+   },
+   {
+    "has_error": false,
+    "tools": [],
+    "type": "debug"
+   }
+  ],
+  "timeline": [
+   [
+    "call",
+    "build_context",
+    {
+     "query_text": "快点说",
+     "theater_rule": false,
+     "voice_runtime_text": "",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "working_memory.begin",
+    {
+     "reset": true,
+     "timeline": false,
+     "whisper": false
+    }
+   ],
+   [
+    "call",
+    "set_tts_fallback",
+    {
+     "enabled": false,
+     "voice": ""
+    }
+   ],
+   [
+    "call",
+    "cacl.turn",
+    {
+     "msg_id": "msg#2",
+     "query": "快点说",
+     "skip": true
+    }
+   ],
+   [
+    "call",
+    "add_shared_post",
+    {
+     "text": "快点说"
+    }
+   ],
+   [
+    "call",
+    "kitchen_stream",
+    {
+     "query": "快点说",
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "study_reference",
+    {
+     "actors": [
+      "aion"
+     ],
+     "text": "快点说"
+    }
+   ],
+   [
+    "call",
+    "stream_ai",
+    {
+     "cancel_event": true,
+     "max_tokens": null,
+     "mcp_context": false,
+     "model": "red",
+     "temperature": null,
+     "theater_block": false,
+     "voice_runtime": false
+    }
+   ],
+   [
+    "call",
+    "memory_search_check",
+    {
+     "original_question": "快点说",
+     "profile_query": "快点说",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "process_pat_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_rps_commands",
+    {
+     "round": "",
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_game_invites",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_compositions",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_delegation_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_band_vibration",
+    {
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_hug_pillow_commands",
+    {
+     "save_system_message_callable": true,
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "svakom.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "ankni.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "process_schedule_commands",
+    {
+     "after_msg_id": "msg#1",
+     "args": [
+      "p"
+     ]
+    }
+   ],
+   [
+    "call",
+    "_process_home_commands",
+    {}
+   ],
+   [
+    "call",
+    "handle_luckin_commands",
+    {}
+   ],
+   [
+    "call",
+    "_process_private_wechat_commands",
+    {
+     "args": [
+      "p",
+      "msg#1"
+     ]
+    }
+   ],
+   [
+    "call",
+    "handle_lounge_visit_commands",
+    {
+     "actor_id": "aion",
+     "start_visit_callable": true,
+     "user_text": "快点说"
+    }
+   ],
+   [
+    "call",
+    "process_chat_room_note_commands",
+    {
+     "actor": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "private_chat"
+    }
+   ],
+   [
+    "call",
+    "process_formal_chat_letter_requests",
+    {
+     "actor": "aion",
+     "auto_run": true,
+     "notify_channel": "private",
+     "source_window_id": "p"
+    }
+   ],
+   [
+    "call",
+    "prepare_memory_records",
+    {
+     "user_text": "快点说"
+    }
+   ],
+   [
+    "call",
+    "_process_wish_commands",
+    {
+     "author": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "chat_command"
+    }
+   ],
+   [
+    "call",
+    "finish_kitchen_reply",
+    {
+     "actor": "aion",
+     "state": {
+      "cards": [],
+      "epoch": null,
+      "parent_id": "p",
+      "payloads": [],
+      "proposal_id": "",
+      "protocol_error": false,
+      "queried": false,
+      "reading": false,
+      "requested": false,
+      "scope": "private",
+      "target_meal": "",
+      "visible_text": "好。"
+     }
+    }
+   ],
+   [
+    "call",
+    "process_widget_control_commands",
+    {
+     "args": [
+      "aion"
+     ]
+    }
+   ],
+   [
+    "call",
+    "with_band_vibration_attachment",
+    {
+     "msg_id": "msg#1"
+    }
+   ],
+   [
+    "call",
+    "working_memory.commit",
+    {
+     "reply": "好。"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "好。",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "remember_song_turn",
+    {
+     "ai_msg_id": "msg#1",
+     "user_msg_id": "msg#2",
+     "user_text": "快点说"
+    }
+   ],
+   [
+    "call",
+    "export",
+    {
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "toc.schedule_check",
+    {
+     "context_limit": 30,
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "finalize_turn_tools",
+    {
+     "has_error": false,
+     "supervision_command": null
+    }
+   ],
+   [
+    "ws",
+    {
+     "has_error": false,
+     "tools": [],
+     "type": "debug"
+    }
+   ]
+  ],
+  "unused_script": 0
+ },
+ "regen-group-trigger": {
+  "sse": [
+   {
+    "id": "msg#1",
+    "type": "start"
+   },
+   {
+    "content": "好。",
+    "type": "chunk"
+   },
+   {
+    "has_error": false,
+    "tools": [],
+    "type": "debug"
+   }
+  ],
+  "timeline": [
+   [
+    "call",
+    "build_context",
+    {
+     "query_text": "群里说一句",
+     "theater_rule": false,
+     "voice_runtime_text": "",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "instant_digest",
+    {
+     "recent": 3
+    }
+   ],
+   [
+    "call",
+    "build_recall_query",
+    {
+     "query_text": "群里说一句"
+    }
+   ],
+   [
+    "call",
+    "working_memory.begin",
+    {
+     "reset": true,
+     "timeline": true,
+     "whisper": false
+    }
+   ],
+   [
+    "call",
+    "set_tts_fallback",
+    {
+     "enabled": false,
+     "voice": ""
+    }
+   ],
+   [
+    "call",
+    "kitchen_stream",
+    {
+     "query": "群里说一句",
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "study_reference",
+    {
+     "actors": [
+      "aion"
+     ],
+     "text": ""
+    }
+   ],
+   [
+    "call",
+    "stream_ai",
+    {
+     "cancel_event": true,
+     "max_tokens": null,
+     "mcp_context": false,
+     "model": "red",
+     "temperature": null,
+     "theater_block": false,
+     "voice_runtime": false
+    }
+   ],
+   [
+    "call",
+    "memory_search_check",
+    {
+     "original_question": "群里说一句",
+     "profile_query": "群里说一句",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "process_pat_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_rps_commands",
+    {
+     "round": "",
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_game_invites",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_compositions",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_delegation_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_band_vibration",
+    {
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_hug_pillow_commands",
+    {
+     "save_system_message_callable": true,
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "svakom.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "ankni.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "process_schedule_commands",
+    {
+     "after_msg_id": "msg#1",
+     "args": [
+      "p"
+     ]
+    }
+   ],
+   [
+    "call",
+    "_process_home_commands",
+    {}
+   ],
+   [
+    "call",
+    "handle_luckin_commands",
+    {}
+   ],
+   [
+    "call",
+    "_process_private_wechat_commands",
+    {
+     "args": [
+      "p",
+      "msg#1"
+     ]
+    }
+   ],
+   [
+    "call",
+    "handle_lounge_visit_commands",
+    {
+     "actor_id": "aion",
+     "start_visit_callable": true,
+     "user_text": "群里说一句"
+    }
+   ],
+   [
+    "call",
+    "process_chat_room_note_commands",
+    {
+     "actor": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "private_chat"
+    }
+   ],
+   [
+    "call",
+    "process_formal_chat_letter_requests",
+    {
+     "actor": "aion",
+     "auto_run": true,
+     "notify_channel": "private",
+     "source_window_id": "p"
+    }
+   ],
+   [
+    "call",
+    "prepare_memory_records",
+    {
+     "user_text": "群里说一句"
+    }
+   ],
+   [
+    "call",
+    "_process_wish_commands",
+    {
+     "author": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "chat_command"
+    }
+   ],
+   [
+    "call",
+    "finish_kitchen_reply",
+    {
+     "actor": "aion",
+     "state": {
+      "cards": [],
+      "epoch": null,
+      "parent_id": "p",
+      "payloads": [],
+      "proposal_id": "",
+      "protocol_error": false,
+      "queried": false,
+      "reading": false,
+      "requested": false,
+      "scope": "private",
+      "target_meal": "",
+      "visible_text": "好。"
+     }
+    }
+   ],
+   [
+    "call",
+    "process_widget_control_commands",
+    {
+     "args": [
+      "aion"
+     ]
+    }
+   ],
+   [
+    "call",
+    "with_band_vibration_attachment",
+    {
+     "msg_id": "msg#1"
+    }
+   ],
+   [
+    "call",
+    "working_memory.commit",
+    {
+     "reply": "好。"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "好。",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "remember_song_turn",
+    {
+     "ai_msg_id": "msg#1",
+     "user_msg_id": null,
+     "user_text": "群里说一句"
+    }
+   ],
+   [
+    "call",
+    "export",
+    {
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "toc.schedule_check",
+    {
+     "context_limit": 30,
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "finalize_turn_tools",
+    {
+     "has_error": false,
+     "supervision_command": null
+    }
+   ],
+   [
+    "ws",
+    {
+     "has_error": false,
+     "tools": [],
+     "type": "debug"
+    }
+   ]
+  ],
+  "unused_script": 0
+ },
+ "regen-params": {
+  "sse": [
+   {
+    "id": "msg#1",
+    "type": "start"
+   },
+   {
+    "content": "好。",
+    "type": "chunk"
+   },
+   {
+    "has_error": false,
+    "tools": [],
+    "type": "debug"
+   }
+  ],
+  "timeline": [
+   [
+    "call",
+    "build_context",
+    {
+     "query_text": "再说说话",
+     "theater_rule": false,
+     "voice_runtime_text": "",
+     "whisper_mode": true
+    }
+   ],
+   [
+    "call",
+    "instant_digest",
+    {
+     "recent": 3
+    }
+   ],
+   [
+    "call",
+    "build_recall_query",
+    {
+     "query_text": "再说说话"
+    }
+   ],
+   [
+    "call",
+    "working_memory.begin",
+    {
+     "reset": true,
+     "timeline": true,
+     "whisper": true
+    }
+   ],
+   [
+    "call",
+    "TTSStreamer",
+    {
+     "low_latency_first_chunk": false,
+     "msg_id": "msg#1",
+     "paced_by_playback": false,
+     "voice": "voice-x"
+    }
+   ],
+   [
+    "call",
+    "set_tts_fallback",
+    {
+     "enabled": true,
+     "voice": "voice-x"
+    }
+   ],
+   [
+    "call",
+    "cacl.turn",
+    {
+     "msg_id": "msg#2",
+     "query": "再说说话",
+     "skip": true
+    }
+   ],
+   [
+    "call",
+    "add_shared_post",
+    {
+     "text": "再说说话"
+    }
+   ],
+   [
+    "call",
+    "kitchen_stream",
+    {
+     "query": "再说说话",
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "study_reference",
+    {
+     "actors": [
+      "aion"
+     ],
+     "text": "再说说话"
+    }
+   ],
+   [
+    "call",
+    "stream_ai",
+    {
+     "cancel_event": true,
+     "max_tokens": 77,
+     "mcp_context": false,
+     "model": "red",
+     "temperature": 0.3,
+     "theater_block": false,
+     "voice_runtime": false
+    }
+   ],
+   [
+    "call",
+    "memory_search_check",
+    {
+     "original_question": "再说说话",
+     "profile_query": "再说说话",
+     "whisper_mode": true
+    }
+   ],
+   [
+    "call",
+    "process_pat_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_rps_commands",
+    {
+     "round": "",
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_game_invites",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_compositions",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_delegation_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_band_vibration",
+    {
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_hug_pillow_commands",
+    {
+     "save_system_message_callable": true,
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "svakom.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "ankni.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "process_schedule_commands",
+    {
+     "after_msg_id": "msg#1",
+     "args": [
+      "p"
+     ]
+    }
+   ],
+   [
+    "call",
+    "_process_home_commands",
+    {}
+   ],
+   [
+    "call",
+    "handle_luckin_commands",
+    {}
+   ],
+   [
+    "call",
+    "_process_private_wechat_commands",
+    {
+     "args": [
+      "p",
+      "msg#1"
+     ]
+    }
+   ],
+   [
+    "call",
+    "handle_lounge_visit_commands",
+    {
+     "actor_id": "aion",
+     "start_visit_callable": true,
+     "user_text": "再说说话"
+    }
+   ],
+   [
+    "call",
+    "process_chat_room_note_commands",
+    {
+     "actor": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "private_chat"
+    }
+   ],
+   [
+    "call",
+    "process_formal_chat_letter_requests",
+    {
+     "actor": "aion",
+     "auto_run": true,
+     "notify_channel": "private",
+     "source_window_id": "p"
+    }
+   ],
+   [
+    "call",
+    "prepare_memory_records",
+    {
+     "user_text": "再说说话"
+    }
+   ],
+   [
+    "call",
+    "_process_wish_commands",
+    {
+     "author": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "chat_command"
+    }
+   ],
+   [
+    "call",
+    "finish_kitchen_reply",
+    {
+     "actor": "aion",
+     "state": {
+      "cards": [],
+      "epoch": null,
+      "parent_id": "p",
+      "payloads": [],
+      "proposal_id": "",
+      "protocol_error": false,
+      "queried": false,
+      "reading": false,
+      "requested": false,
+      "scope": "private",
+      "target_meal": "",
+      "visible_text": "好。"
+     }
+    }
+   ],
+   [
+    "call",
+    "process_widget_control_commands",
+    {
+     "args": [
+      "aion"
+     ]
+    }
+   ],
+   [
+    "call",
+    "with_band_vibration_attachment",
+    {
+     "msg_id": "msg#1"
+    }
+   ],
+   [
+    "call",
+    "working_memory.commit",
+    {
+     "reply": "好。"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "好。",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "remember_song_turn",
+    {
+     "ai_msg_id": "msg#1",
+     "user_msg_id": "msg#2",
+     "user_text": "再说说话"
+    }
+   ],
+   [
+    "call",
+    "export",
+    {
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "toc.schedule_check",
+    {
+     "context_limit": 12,
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "finalize_turn_tools",
+    {
+     "has_error": false,
+     "supervision_command": null
+    }
+   ],
+   [
+    "ws",
+    {
+     "has_error": false,
+     "tools": [],
+     "type": "debug"
+    }
+   ],
+   [
+    "call",
+    "tts.flush",
+    {}
+   ]
+  ],
+  "unused_script": 0
+ },
+ "send-all": {
+  "sse": [
+   {
+    "id": "msg#1",
+    "type": "start"
+   },
+   {
+    "content": "好的。[DOC_READ:doc_1|info]",
+    "type": "chunk"
+   },
+   {
+    "data": {
+     "author": "aion",
+     "comments": [],
+     "content": "折了纸船",
+     "expect_reply": 1,
+     "id": "mt#1",
+     "reactions": []
+    },
+    "type": "moment_new"
+   },
+   {
+    "content": "蓝色风车",
+    "mem_id": "mem_uuid#1",
+    "msg_id": "msg#1",
+    "type": "memory_record"
+   },
+   {
+    "commands": [
+     "3"
+    ],
+    "epoch": 3,
+    "msg_id": "msg#1",
+    "type": "toy_command"
+   },
+   {
+    "content": "监控查看",
+    "conv_id": "p",
+    "model_key": "red",
+    "msg_id": "msg#1",
+    "type": "cam_check"
+   },
+   {
+    "categories": [
+     "咖啡"
+    ],
+    "conv_id": "p",
+    "msg_id": "msg#1",
+    "type": "poi_search"
+   },
+   {
+    "conv_id": "p",
+    "extracts": [
+     "https://example.invalid/a"
+    ],
+    "msg_id": "msg#1",
+    "searches": [
+     "潮汐"
+    ],
+    "type": "web_search"
+   },
+   {
+    "cities": [
+     "北京"
+    ],
+    "conv_id": "p",
+    "msg_id": "msg#1",
+    "type": "weather_search"
+   },
+   {
+    "conv_id": "p",
+    "msg_id": "msg#1",
+    "n": 4,
+    "type": "activity_check"
+   },
+   {
+    "conv_id": "p",
+    "msg_id": "msg#1",
+    "type": "video_call_incoming"
+   },
+   {
+    "cards": [
+     {
+      "artist": "合成歌手",
+      "audio_url": "/static/b1/1.mp3",
+      "candidates": [],
+      "id": 1,
+      "name": "晴天"
+     }
+    ],
+    "msg_id": "msg#1",
+    "type": "music"
+   },
+   {
+    "conv_id": "p",
+    "is_selfie": true,
+    "msg_id": "msg#1",
+    "type": "image_gen_start"
+   },
+   {
+    "has_error": false,
+    "tools": [
+     "activity_check:pending",
+     "cam_check:pending",
+     "memory_write:success",
+     "moment:success",
+     "music:success",
+     "pet:success",
+     "poi_search:pending",
+     "selfie:pending",
+     "song_gen:pending",
+     "toy:success",
+     "transfer:success",
+     "video_call:success",
+     "weather:pending",
+     "web_extract:pending",
+     "web_search:pending"
+    ],
+    "type": "debug"
+   }
+  ],
+  "timeline": [
+   [
+    "call",
+    "set_last_sender",
+    {
+     "client_id": "dev-1"
+    }
+   ],
+   [
+    "call",
+    "record_active",
+    {}
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "帮我安排一下",
+      "conv_id": "p",
+      "id": "msg#2",
+      "role": "user"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "reset_patrol_timer",
+    {}
+   ],
+   [
+    "call",
+    "consume_voice_call_runtime_block",
+    {
+     "prosody": null,
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "build_context",
+    {
+     "query_text": "帮我安排一下",
+     "theater_rule": false,
+     "voice_runtime_text": "",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "instant_digest",
+    {
+     "recent": 1
+    }
+   ],
+   [
+    "call",
+    "build_recall_query",
+    {
+     "query_text": "帮我安排一下"
+    }
+   ],
+   [
+    "call",
+    "working_memory.begin",
+    {
+     "reset": false,
+     "timeline": true,
+     "whisper": false
+    }
+   ],
+   [
+    "call",
+    "set_tts_fallback",
+    {
+     "enabled": false,
+     "voice": ""
+    }
+   ],
+   [
+    "call",
+    "cacl.turn",
+    {
+     "msg_id": "msg#2",
+     "query": "帮我安排一下",
+     "skip": false
+    }
+   ],
+   [
+    "call",
+    "add_shared_post",
+    {
+     "text": "帮我安排一下"
+    }
+   ],
+   [
+    "call",
+    "inject_private_mcp_context",
+    {
+     "conv_id": "p",
+     "text": "帮我安排一下"
+    }
+   ],
+   [
+    "call",
+    "kitchen_stream",
+    {
+     "query": "帮我安排一下",
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "study_reference",
+    {
+     "actors": [
+      "aion"
+     ],
+     "text": "帮我安排一下"
+    }
+   ],
+   [
+    "call",
+    "stream_ai",
+    {
+     "cancel_event": true,
+     "max_tokens": null,
+     "mcp_context": true,
+     "model": "red",
+     "temperature": null,
+     "theater_block": false,
+     "voice_runtime": false
+    }
+   ],
+   [
+    "call",
+    "memory_search_check",
+    {
+     "original_question": "帮我安排一下",
+     "profile_query": "帮我安排一下",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "process_pat_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_rps_commands",
+    {
+     "round": "",
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_game_invites",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_compositions",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_delegation_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_band_vibration",
+    {
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_hug_pillow_commands",
+    {
+     "save_system_message_callable": true,
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "svakom.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "ankni.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "process_schedule_commands",
+    {
+     "after_msg_id": "msg#1",
+     "args": [
+      "p"
+     ]
+    }
+   ],
+   [
+    "call",
+    "_process_home_commands",
+    {}
+   ],
+   [
+    "call",
+    "handle_luckin_commands",
+    {}
+   ],
+   [
+    "call",
+    "_process_private_wechat_commands",
+    {
+     "args": [
+      "p",
+      "msg#1"
+     ]
+    }
+   ],
+   [
+    "call",
+    "handle_lounge_visit_commands",
+    {
+     "actor_id": "aion",
+     "start_visit_callable": true,
+     "user_text": "帮我安排一下"
+    }
+   ],
+   [
+    "call",
+    "process_chat_room_note_commands",
+    {
+     "actor": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "private_chat"
+    }
+   ],
+   [
+    "call",
+    "process_formal_chat_letter_requests",
+    {
+     "actor": "aion",
+     "auto_run": true,
+     "notify_channel": "private",
+     "source_window_id": "p"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "author": "aion",
+      "comments": [],
+      "content": "折了纸船",
+      "expect_reply": 1,
+      "id": "mt#1",
+      "reactions": []
+     },
+     "type": "moment_new"
+    }
+   ],
+   [
+    "call",
+    "moments._trigger_ai_replies",
+    {
+     "args": [
+      "mt#1"
+     ],
+     "exclude_author": "aion"
+    }
+   ],
+   [
+    "call",
+    "prepare_memory_records",
+    {
+     "user_text": "帮我安排一下"
+    }
+   ],
+   [
+    "call",
+    "_process_wish_commands",
+    {
+     "author": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "chat_command"
+    }
+   ],
+   [
+    "call",
+    "queue_app_supervision_reply_command",
+    {
+     "role_id": "aion",
+     "source_kind": "private",
+     "source_message_id": "msg#1",
+     "source_ref": "p"
+    }
+   ],
+   [
+    "ws",
+    {
+     "type": "wallet_update"
+    }
+   ],
+   [
+    "call",
+    "finish_kitchen_reply",
+    {
+     "actor": "aion",
+     "state": {
+      "cards": [],
+      "epoch": null,
+      "parent_id": "p",
+      "payloads": [],
+      "proposal_id": "",
+      "protocol_error": false,
+      "queried": false,
+      "reading": false,
+      "requested": false,
+      "scope": "private",
+      "target_meal": "",
+      "visible_text": "好的。[MUSIC:晴天][TOY:3][PET:wave][CAM_CHECK][查看动态:4][WEB_SEARCH:潮汐][WEB_EXTRACT:https://example.invalid/a][DOC_READ:doc_1|info][WEATHER:北京][POI_SEARCH:咖啡][视频电话][SELFIE:海边][SONG]海风[/SONG][MOMENT:折了纸船|true][MEMORY:蓝色风车][转账:5元][剧场属性：力量 +2][剧场道具：火把]"
+     }
+    }
+   ],
+   [
+    "call",
+    "process_widget_control_commands",
+    {
+     "args": [
+      "aion"
+     ]
+    }
+   ],
+   [
+    "call",
+    "with_band_vibration_attachment",
+    {
+     "msg_id": "msg#1"
+    }
+   ],
+   [
+    "call",
+    "working_memory.commit",
+    {
+     "reply": "好的。[转账:5元][剧场属性：力量 +2][剧场道具：火把]"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [
+       {
+        "artist": "合成歌手",
+        "id": 1,
+        "name": "晴天",
+        "type": "music"
+       }
+      ],
+      "content": "好的。[转账:5元][剧场属性：力量 +2][剧场道具：火把]",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "remember_song_turn",
+    {
+     "ai_msg_id": "msg#1",
+     "user_msg_id": "msg#2",
+     "user_text": "帮我安排一下"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "content": "蓝色风车",
+      "id": "mem_uuid#1",
+      "importance": 0.5,
+      "keywords": "",
+      "memory_kind": "daily",
+      "memory_kind_label": "日常",
+      "source_end_ts": "<ts>",
+      "source_msg_id": "[\"private:msg#2\", \"private:msg#1\"]",
+      "source_start_ts": "<ts>",
+      "type": "daily"
+     },
+     "type": "memory_added"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "content": "蓝色风车",
+      "mem_id": "mem_uuid#1",
+      "msg_id": "msg#1",
+      "type": "memory_record"
+     },
+     "type": "memory_record"
+    }
+   ],
+   [
+    "call",
+    "broadcast_app_supervision_command",
+    {
+     "command": {
+      "action": "come_home",
+      "commandId": "cmd-b1"
+     }
+    }
+   ],
+   [
+    "call",
+    "export",
+    {
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "toc.schedule_check",
+    {
+     "context_limit": 30,
+     "scope": "private"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "commands": [
+       "3"
+      ],
+      "epoch": 3,
+      "msg_id": "msg#1",
+      "type": "toy_command"
+     },
+     "type": "toy_command"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "❤️ 甲 · 心动3 · 暗流涌动",
+      "conv_id": "p",
+      "id": "msg#3_toy",
+      "role": "system"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "action": "wave"
+     },
+     "type": "pet_command"
+    }
+   ],
+   [
+    "call",
+    "finalize_turn_tools",
+    {
+     "has_error": false,
+     "supervision_command": {
+      "action": "come_home",
+      "commandId": "cmd-b1"
+     }
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "content": "监控查看",
+      "conv_id": "p",
+      "model_key": "red",
+      "msg_id": "msg#1",
+      "type": "cam_check"
+     },
+     "type": "cam_check"
+    }
+   ],
+   [
+    "call",
+    "_delayed_cam_check",
+    {
+     "args": [
+      "p",
+      "red"
+     ],
+     "call_id": true,
+     "source_log_id": null,
+     "turn_id": "turn_msg#1"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "categories": [
+       "咖啡"
+      ],
+      "conv_id": "p",
+      "msg_id": "msg#1",
+      "type": "poi_search"
+     },
+     "type": "poi_search"
+    }
+   ],
+   [
+    "call",
+    "perform_poi_check",
+    {
+     "args": [
+      "p",
+      "red",
+      [
+       "咖啡"
+      ]
+     ],
+     "call_id": true,
+     "profile_query": "帮我安排一下",
+     "source_log_id": null,
+     "turn_id": "turn_msg#1",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "extracts": [
+       "https://example.invalid/a"
+      ],
+      "msg_id": "msg#1",
+      "searches": [
+       "潮汐"
+      ],
+      "type": "web_search"
+     },
+     "type": "web_search"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [
+       {
+        "after_msg_id": "msg#1",
+        "type": "system_notice_order"
+       }
+      ],
+      "content": "甲发起了联网搜索：搜索「潮汐」、读取网页「https://example.invalid/a」",
+      "conv_id": "p",
+      "id": "msg#4_web",
+      "role": "system"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "perform_web_search_check",
+    {
+     "args": [
+      "p",
+      "red",
+      [
+       "潮汐"
+      ],
+      [
+       "https://example.invalid/a"
+      ]
+     ],
+     "call_id": true,
+     "profile_query": "帮我安排一下",
+     "source_log_id": null,
+     "turn_id": "turn_msg#1",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "perform_document_read_check",
+    {
+     "args": [
+      "p",
+      "red",
+      [
+       {
+        "action": "info",
+        "doc_id": "doc_1",
+        "raw": "doc_1|info",
+        "value": ""
+       }
+      ]
+     ],
+     "profile_query": "帮我安排一下",
+     "source_log_id": null,
+     "turn_id": "turn_msg#1",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "cities": [
+       "北京"
+      ],
+      "conv_id": "p",
+      "msg_id": "msg#1",
+      "type": "weather_search"
+     },
+     "type": "weather_search"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [
+       {
+        "after_msg_id": "msg#1",
+        "type": "system_notice_order"
+       }
+      ],
+      "content": "甲查询了「北京」的实时天气",
+      "conv_id": "p",
+      "id": "msg#5_weather",
+      "role": "system"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "perform_weather_check",
+    {
+     "args": [
+      "p",
+      "red",
+      [
+       "北京"
+      ]
+     ],
+     "call_id": true,
+     "profile_query": "帮我安排一下",
+     "source_log_id": null,
+     "turn_id": "turn_msg#1",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "msg_id": "msg#1",
+      "n": 4,
+      "type": "activity_check"
+     },
+     "type": "activity_check"
+    }
+   ],
+   [
+    "call",
+    "perform_activity_check",
+    {
+     "args": [
+      "p",
+      "red",
+      4
+     ],
+     "call_id": true,
+     "profile_query": "帮我安排一下",
+     "source_log_id": null,
+     "turn_id": "turn_msg#1",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "📹 甲打来了视频电话",
+      "conv_id": "p",
+      "id": "msg#6_vc_in",
+      "role": "system"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "_delayed_video_call",
+    {
+     "args": [
+      {
+       "conv_id": "p",
+       "msg_id": "msg#1",
+       "type": "video_call_incoming"
+      }
+     ]
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "cards": [
+       {
+        "artist": "合成歌手",
+        "audio_url": "/static/b1/1.mp3",
+        "candidates": [],
+        "id": 1,
+        "name": "晴天"
+       }
+      ],
+      "msg_id": "msg#1",
+      "type": "music"
+     },
+     "type": "music"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "🎵 甲点了一首《晴天》- 合成歌手",
+      "conv_id": "p",
+      "id": "msg#7_music",
+      "role": "system"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "is_selfie": true,
+      "msg_id": "msg#1",
+      "type": "image_gen_start"
+     },
+     "type": "image_gen_start"
+    }
+   ],
+   [
+    "call",
+    "_do_image_gen",
+    {
+     "args": [
+      "p",
+      "msg#1",
+      "海边",
+      true
+     ],
+     "call_id": true,
+     "source_log_id": null,
+     "turn_id": "turn_msg#1"
+    }
+   ],
+   [
+    "ws",
+    {
+     "has_error": false,
+     "tools": [
+      "activity_check:pending",
+      "cam_check:pending",
+      "memory_write:success",
+      "moment:success",
+      "music:success",
+      "pet:success",
+      "poi_search:pending",
+      "selfie:pending",
+      "song_gen:pending",
+      "toy:success",
+      "transfer:success",
+      "video_call:success",
+      "weather:pending",
+      "web_extract:pending",
+      "web_search:pending"
+     ],
+     "type": "debug"
+    }
+   ]
+  ],
+  "unused_script": 0
+ },
+ "send-fast": {
+  "sse": [
+   {
+    "id": "msg#1",
+    "type": "start"
+   },
+   {
+    "content": "好。",
+    "type": "chunk"
+   },
+   {
+    "has_error": false,
+    "tools": [],
+    "type": "debug"
+   }
+  ],
+  "timeline": [
+   [
+    "call",
+    "record_active",
+    {}
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "快点说",
+      "conv_id": "p",
+      "id": "msg#2",
+      "role": "user"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "reset_patrol_timer",
+    {}
+   ],
+   [
+    "call",
+    "consume_voice_call_runtime_block",
+    {
+     "prosody": null,
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "build_context",
+    {
+     "query_text": "快点说",
+     "theater_rule": false,
+     "voice_runtime_text": "",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "working_memory.begin",
+    {
+     "reset": false,
+     "timeline": false,
+     "whisper": false
+    }
+   ],
+   [
+    "call",
+    "set_tts_fallback",
+    {
+     "enabled": false,
+     "voice": ""
+    }
+   ],
+   [
+    "call",
+    "cacl.turn",
+    {
+     "msg_id": "msg#2",
+     "query": "快点说",
+     "skip": true
+    }
+   ],
+   [
+    "call",
+    "add_shared_post",
+    {
+     "text": "快点说"
+    }
+   ],
+   [
+    "call",
+    "inject_private_mcp_context",
+    {
+     "conv_id": "p",
+     "text": "快点说"
+    }
+   ],
+   [
+    "call",
+    "kitchen_stream",
+    {
+     "query": "快点说",
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "study_reference",
+    {
+     "actors": [
+      "aion"
+     ],
+     "text": "快点说"
+    }
+   ],
+   [
+    "call",
+    "stream_ai",
+    {
+     "cancel_event": true,
+     "max_tokens": null,
+     "mcp_context": true,
+     "model": "red",
+     "temperature": null,
+     "theater_block": false,
+     "voice_runtime": false
+    }
+   ],
+   [
+    "call",
+    "memory_search_check",
+    {
+     "original_question": "快点说",
+     "profile_query": "快点说",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "process_pat_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_rps_commands",
+    {
+     "round": "",
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_game_invites",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_compositions",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_delegation_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_band_vibration",
+    {
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_hug_pillow_commands",
+    {
+     "save_system_message_callable": true,
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "svakom.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "ankni.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "process_schedule_commands",
+    {
+     "after_msg_id": "msg#1",
+     "args": [
+      "p"
+     ]
+    }
+   ],
+   [
+    "call",
+    "_process_home_commands",
+    {}
+   ],
+   [
+    "call",
+    "handle_luckin_commands",
+    {}
+   ],
+   [
+    "call",
+    "_process_private_wechat_commands",
+    {
+     "args": [
+      "p",
+      "msg#1"
+     ]
+    }
+   ],
+   [
+    "call",
+    "handle_lounge_visit_commands",
+    {
+     "actor_id": "aion",
+     "start_visit_callable": true,
+     "user_text": "快点说"
+    }
+   ],
+   [
+    "call",
+    "process_chat_room_note_commands",
+    {
+     "actor": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "private_chat"
+    }
+   ],
+   [
+    "call",
+    "process_formal_chat_letter_requests",
+    {
+     "actor": "aion",
+     "auto_run": true,
+     "notify_channel": "private",
+     "source_window_id": "p"
+    }
+   ],
+   [
+    "call",
+    "prepare_memory_records",
+    {
+     "user_text": "快点说"
+    }
+   ],
+   [
+    "call",
+    "_process_wish_commands",
+    {
+     "author": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "chat_command"
+    }
+   ],
+   [
+    "call",
+    "queue_app_supervision_reply_command",
+    {
+     "role_id": "aion",
+     "source_kind": "private",
+     "source_message_id": "msg#1",
+     "source_ref": "p"
+    }
+   ],
+   [
+    "call",
+    "finish_kitchen_reply",
+    {
+     "actor": "aion",
+     "state": {
+      "cards": [],
+      "epoch": null,
+      "parent_id": "p",
+      "payloads": [],
+      "proposal_id": "",
+      "protocol_error": false,
+      "queried": false,
+      "reading": false,
+      "requested": false,
+      "scope": "private",
+      "target_meal": "",
+      "visible_text": "好。"
+     }
+    }
+   ],
+   [
+    "call",
+    "process_widget_control_commands",
+    {
+     "args": [
+      "aion"
+     ]
+    }
+   ],
+   [
+    "call",
+    "with_band_vibration_attachment",
+    {
+     "msg_id": "msg#1"
+    }
+   ],
+   [
+    "call",
+    "working_memory.commit",
+    {
+     "reply": "好。"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "好。",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "remember_song_turn",
+    {
+     "ai_msg_id": "msg#1",
+     "user_msg_id": "msg#2",
+     "user_text": "快点说"
+    }
+   ],
+   [
+    "call",
+    "broadcast_app_supervision_command",
+    {
+     "command": {
+      "action": "come_home",
+      "commandId": "cmd-b1"
+     }
+    }
+   ],
+   [
+    "call",
+    "export",
+    {
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "toc.schedule_check",
+    {
+     "context_limit": 30,
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "finalize_turn_tools",
+    {
+     "has_error": false,
+     "supervision_command": {
+      "action": "come_home",
+      "commandId": "cmd-b1"
+     }
+    }
+   ],
+   [
+    "ws",
+    {
+     "has_error": false,
+     "tools": [],
+     "type": "debug"
+    }
+   ]
+  ],
+  "unused_script": 0
+ },
+ "send-params": {
+  "sse": [
+   {
+    "id": "msg#1",
+    "type": "start"
+   },
+   {
+    "content": "好。",
+    "type": "chunk"
+   },
+   {
+    "has_error": false,
+    "tools": [],
+    "type": "debug"
+   }
+  ],
+  "timeline": [
+   [
+    "call",
+    "set_last_sender",
+    {
+     "client_id": "dev-2"
+    }
+   ],
+   [
+    "call",
+    "record_active",
+    {}
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "说说话",
+      "conv_id": "p",
+      "id": "msg#2",
+      "role": "user"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "reset_patrol_timer",
+    {}
+   ],
+   [
+    "call",
+    "consume_voice_call_runtime_block",
+    {
+     "prosody": null,
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "build_context",
+    {
+     "query_text": "说说话",
+     "theater_rule": false,
+     "voice_runtime_text": "",
+     "whisper_mode": true
+    }
+   ],
+   [
+    "call",
+    "instant_digest",
+    {
+     "recent": 3
+    }
+   ],
+   [
+    "call",
+    "build_recall_query",
+    {
+     "query_text": "说说话"
+    }
+   ],
+   [
+    "call",
+    "working_memory.begin",
+    {
+     "reset": false,
+     "timeline": true,
+     "whisper": true
+    }
+   ],
+   [
+    "call",
+    "TTSStreamer",
+    {
+     "low_latency_first_chunk": false,
+     "msg_id": "msg#1",
+     "paced_by_playback": false,
+     "voice": "voice-x"
+    }
+   ],
+   [
+    "call",
+    "set_tts_fallback",
+    {
+     "enabled": true,
+     "voice": "voice-x"
+    }
+   ],
+   [
+    "call",
+    "cacl.turn",
+    {
+     "msg_id": "msg#2",
+     "query": "说说话",
+     "skip": true
+    }
+   ],
+   [
+    "call",
+    "add_shared_post",
+    {
+     "text": "说说话"
+    }
+   ],
+   [
+    "call",
+    "inject_private_mcp_context",
+    {
+     "conv_id": "p",
+     "text": "说说话"
+    }
+   ],
+   [
+    "call",
+    "kitchen_stream",
+    {
+     "query": "说说话",
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "study_reference",
+    {
+     "actors": [
+      "aion"
+     ],
+     "text": "说说话"
+    }
+   ],
+   [
+    "call",
+    "stream_ai",
+    {
+     "cancel_event": true,
+     "max_tokens": 77,
+     "mcp_context": true,
+     "model": "red",
+     "temperature": 0.3,
+     "theater_block": false,
+     "voice_runtime": false
+    }
+   ],
+   [
+    "call",
+    "memory_search_check",
+    {
+     "original_question": "说说话",
+     "profile_query": "说说话",
+     "whisper_mode": true
+    }
+   ],
+   [
+    "call",
+    "process_pat_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_rps_commands",
+    {
+     "round": "",
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_game_invites",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_compositions",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_delegation_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_band_vibration",
+    {
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_hug_pillow_commands",
+    {
+     "save_system_message_callable": true,
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "svakom.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "ankni.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "process_schedule_commands",
+    {
+     "after_msg_id": "msg#1",
+     "args": [
+      "p"
+     ]
+    }
+   ],
+   [
+    "call",
+    "_process_home_commands",
+    {}
+   ],
+   [
+    "call",
+    "handle_luckin_commands",
+    {}
+   ],
+   [
+    "call",
+    "_process_private_wechat_commands",
+    {
+     "args": [
+      "p",
+      "msg#1"
+     ]
+    }
+   ],
+   [
+    "call",
+    "handle_lounge_visit_commands",
+    {
+     "actor_id": "aion",
+     "start_visit_callable": true,
+     "user_text": "说说话"
+    }
+   ],
+   [
+    "call",
+    "process_chat_room_note_commands",
+    {
+     "actor": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "private_chat"
+    }
+   ],
+   [
+    "call",
+    "process_formal_chat_letter_requests",
+    {
+     "actor": "aion",
+     "auto_run": true,
+     "notify_channel": "private",
+     "source_window_id": "p"
+    }
+   ],
+   [
+    "call",
+    "prepare_memory_records",
+    {
+     "user_text": "说说话"
+    }
+   ],
+   [
+    "call",
+    "_process_wish_commands",
+    {
+     "author": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "chat_command"
+    }
+   ],
+   [
+    "call",
+    "queue_app_supervision_reply_command",
+    {
+     "role_id": "aion",
+     "source_kind": "private",
+     "source_message_id": "msg#1",
+     "source_ref": "p"
+    }
+   ],
+   [
+    "call",
+    "finish_kitchen_reply",
+    {
+     "actor": "aion",
+     "state": {
+      "cards": [],
+      "epoch": null,
+      "parent_id": "p",
+      "payloads": [],
+      "proposal_id": "",
+      "protocol_error": false,
+      "queried": false,
+      "reading": false,
+      "requested": false,
+      "scope": "private",
+      "target_meal": "",
+      "visible_text": "好。"
+     }
+    }
+   ],
+   [
+    "call",
+    "process_widget_control_commands",
+    {
+     "args": [
+      "aion"
+     ]
+    }
+   ],
+   [
+    "call",
+    "with_band_vibration_attachment",
+    {
+     "msg_id": "msg#1"
+    }
+   ],
+   [
+    "call",
+    "working_memory.commit",
+    {
+     "reply": "好。"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "好。",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "remember_song_turn",
+    {
+     "ai_msg_id": "msg#1",
+     "user_msg_id": "msg#2",
+     "user_text": "说说话"
+    }
+   ],
+   [
+    "call",
+    "broadcast_app_supervision_command",
+    {
+     "command": {
+      "action": "come_home",
+      "commandId": "cmd-b1"
+     }
+    }
+   ],
+   [
+    "call",
+    "export",
+    {
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "toc.schedule_check",
+    {
+     "context_limit": 12,
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "finalize_turn_tools",
+    {
+     "has_error": false,
+     "supervision_command": {
+      "action": "come_home",
+      "commandId": "cmd-b1"
+     }
+    }
+   ],
+   [
+    "ws",
+    {
+     "has_error": false,
+     "tools": [],
+     "type": "debug"
+    }
+   ],
+   [
+    "call",
+    "tts.flush",
+    {}
+   ]
+  ],
+  "unused_script": 0
+ },
+ "send-rps": {
+  "sse": [
+   {
+    "id": "msg#1",
+    "type": "start"
+   },
+   {
+    "content": "好。",
+    "type": "chunk"
+   },
+   {
+    "has_error": false,
+    "tools": [],
+    "type": "debug"
+   }
+  ],
+  "timeline": [
+   [
+    "call",
+    "record_active",
+    {}
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "来猜拳",
+      "conv_id": "p",
+      "id": "msg#2",
+      "role": "user"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "reset_patrol_timer",
+    {}
+   ],
+   [
+    "call",
+    "consume_voice_call_runtime_block",
+    {
+     "prosody": null,
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "build_context",
+    {
+     "query_text": "来猜拳",
+     "theater_rule": false,
+     "voice_runtime_text": "",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "instant_digest",
+    {
+     "recent": 3
+    }
+   ],
+   [
+    "call",
+    "build_recall_query",
+    {
+     "query_text": "来猜拳"
+    }
+   ],
+   [
+    "call",
+    "working_memory.begin",
+    {
+     "reset": false,
+     "timeline": true,
+     "whisper": false
+    }
+   ],
+   [
+    "call",
+    "set_tts_fallback",
+    {
+     "enabled": false,
+     "voice": ""
+    }
+   ],
+   [
+    "call",
+    "cacl.turn",
+    {
+     "msg_id": "msg#2",
+     "query": "来猜拳",
+     "skip": false
+    }
+   ],
+   [
+    "call",
+    "add_shared_post",
+    {
+     "text": "来猜拳"
+    }
+   ],
+   [
+    "call",
+    "inject_private_mcp_context",
+    {
+     "conv_id": "p",
+     "text": "来猜拳"
+    }
+   ],
+   [
+    "call",
+    "kitchen_stream",
+    {
+     "query": "来猜拳",
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "study_reference",
+    {
+     "actors": [
+      "aion"
+     ],
+     "text": "来猜拳"
+    }
+   ],
+   [
+    "call",
+    "stream_ai",
+    {
+     "cancel_event": true,
+     "max_tokens": null,
+     "mcp_context": true,
+     "model": "red",
+     "temperature": null,
+     "theater_block": false,
+     "voice_runtime": false
+    }
+   ],
+   [
+    "call",
+    "memory_search_check",
+    {
+     "original_question": "来猜拳",
+     "profile_query": "来猜拳",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "process_pat_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_rps_commands",
+    {
+     "round": "round-1",
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_game_invites",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_compositions",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_delegation_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_band_vibration",
+    {
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_hug_pillow_commands",
+    {
+     "save_system_message_callable": true,
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "svakom.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "ankni.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "process_schedule_commands",
+    {
+     "after_msg_id": "msg#1",
+     "args": [
+      "p"
+     ]
+    }
+   ],
+   [
+    "call",
+    "_process_home_commands",
+    {}
+   ],
+   [
+    "call",
+    "handle_luckin_commands",
+    {}
+   ],
+   [
+    "call",
+    "_process_private_wechat_commands",
+    {
+     "args": [
+      "p",
+      "msg#1"
+     ]
+    }
+   ],
+   [
+    "call",
+    "handle_lounge_visit_commands",
+    {
+     "actor_id": "aion",
+     "start_visit_callable": true,
+     "user_text": "来猜拳"
+    }
+   ],
+   [
+    "call",
+    "process_chat_room_note_commands",
+    {
+     "actor": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "private_chat"
+    }
+   ],
+   [
+    "call",
+    "process_formal_chat_letter_requests",
+    {
+     "actor": "aion",
+     "auto_run": true,
+     "notify_channel": "private",
+     "source_window_id": "p"
+    }
+   ],
+   [
+    "call",
+    "prepare_memory_records",
+    {
+     "user_text": "来猜拳"
+    }
+   ],
+   [
+    "call",
+    "_process_wish_commands",
+    {
+     "author": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "chat_command"
+    }
+   ],
+   [
+    "call",
+    "queue_app_supervision_reply_command",
+    {
+     "role_id": "aion",
+     "source_kind": "private",
+     "source_message_id": "msg#1",
+     "source_ref": "p"
+    }
+   ],
+   [
+    "call",
+    "finish_kitchen_reply",
+    {
+     "actor": "aion",
+     "state": {
+      "cards": [],
+      "epoch": null,
+      "parent_id": "p",
+      "payloads": [],
+      "proposal_id": "",
+      "protocol_error": false,
+      "queried": false,
+      "reading": false,
+      "requested": false,
+      "scope": "private",
+      "target_meal": "",
+      "visible_text": "好。"
+     }
+    }
+   ],
+   [
+    "call",
+    "process_widget_control_commands",
+    {
+     "args": [
+      "aion"
+     ]
+    }
+   ],
+   [
+    "call",
+    "with_band_vibration_attachment",
+    {
+     "msg_id": "msg#1"
+    }
+   ],
+   [
+    "call",
+    "working_memory.commit",
+    {
+     "reply": "好。"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "好。",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "remember_song_turn",
+    {
+     "ai_msg_id": "msg#1",
+     "user_msg_id": "msg#2",
+     "user_text": "来猜拳"
+    }
+   ],
+   [
+    "call",
+    "broadcast_app_supervision_command",
+    {
+     "command": {
+      "action": "come_home",
+      "commandId": "cmd-b1"
+     }
+    }
+   ],
+   [
+    "call",
+    "export",
+    {
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "toc.schedule_check",
+    {
+     "context_limit": 30,
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "finalize_turn_tools",
+    {
+     "has_error": false,
+     "supervision_command": {
+      "action": "come_home",
+      "commandId": "cmd-b1"
+     }
+    }
+   ],
+   [
+    "ws",
+    {
+     "has_error": false,
+     "tools": [],
+     "type": "debug"
+    }
+   ]
+  ],
+  "unused_script": 0
+ },
+ "send-theater": {
+  "sse": [
+   {
+    "id": "msg#1",
+    "type": "start"
+   },
+   {
+    "content": "好，帮你一把。",
+    "type": "chunk"
+   },
+   {
+    "msg_id": "msg#1",
+    "session_id": "b1-theater",
+    "type": "theater_update",
+    "updates": [
+     {
+      "name": "力量",
+      "type": "stat",
+      "value": 2
+     },
+     {
+      "name": "HP",
+      "type": "stat",
+      "value": -5
+     },
+     {
+      "name": "火把",
+      "type": "item"
+     }
+    ]
+   },
+   {
+    "has_error": false,
+    "tools": [],
+    "type": "debug"
+   }
+  ],
+  "theater_session": {
+   "hp": 75,
+   "inventory": [
+    {
+     "count": 2,
+     "description": "原有",
+     "name": "火把"
+    }
+   ],
+   "stats": {
+    "cha": 3,
+    "dex": 3,
+    "int": 3,
+    "lck": 3,
+    "str": 5
+   }
+  },
+  "timeline": [
+   [
+    "call",
+    "record_active",
+    {}
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [
+       {
+        "type": "kitchen_excluded"
+       }
+      ],
+      "content": "帮我过这关",
+      "conv_id": "p",
+      "id": "msg#2",
+      "role": "user"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "reset_patrol_timer",
+    {}
+   ],
+   [
+    "call",
+    "consume_voice_call_runtime_block",
+    {
+     "prosody": null,
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "build_context",
+    {
+     "query_text": "帮我过这关",
+     "theater_rule": true,
+     "voice_runtime_text": "",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "instant_digest",
+    {
+     "recent": 3
+    }
+   ],
+   [
+    "call",
+    "build_recall_query",
+    {
+     "query_text": "帮我过这关"
+    }
+   ],
+   [
+    "call",
+    "working_memory.begin",
+    {
+     "reset": false,
+     "timeline": true,
+     "whisper": false
+    }
+   ],
+   [
+    "call",
+    "set_tts_fallback",
+    {
+     "enabled": false,
+     "voice": ""
+    }
+   ],
+   [
+    "call",
+    "cacl.turn",
+    {
+     "msg_id": "msg#2",
+     "query": "帮我过这关",
+     "skip": false
+    }
+   ],
+   [
+    "call",
+    "add_shared_post",
+    {
+     "text": "帮我过这关"
+    }
+   ],
+   [
+    "call",
+    "inject_private_mcp_context",
+    {
+     "conv_id": "p",
+     "text": "帮我过这关"
+    }
+   ],
+   [
+    "call",
+    "kitchen_stream",
+    {
+     "query": "帮我过这关",
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "study_reference",
+    {
+     "actors": [
+      "aion"
+     ],
+     "text": "帮我过这关"
+    }
+   ],
+   [
+    "call",
+    "stream_ai",
+    {
+     "cancel_event": true,
+     "max_tokens": null,
+     "mcp_context": true,
+     "model": "red",
+     "temperature": null,
+     "theater_block": true,
+     "voice_runtime": false
+    }
+   ],
+   [
+    "call",
+    "memory_search_check",
+    {
+     "original_question": "帮我过这关",
+     "profile_query": "帮我过这关",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "process_pat_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_rps_commands",
+    {
+     "round": "",
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_game_invites",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_compositions",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_delegation_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_band_vibration",
+    {
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_hug_pillow_commands",
+    {
+     "save_system_message_callable": true,
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "svakom.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "ankni.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "process_schedule_commands",
+    {
+     "after_msg_id": "msg#1",
+     "args": [
+      "p"
+     ]
+    }
+   ],
+   [
+    "call",
+    "_process_home_commands",
+    {}
+   ],
+   [
+    "call",
+    "handle_luckin_commands",
+    {}
+   ],
+   [
+    "call",
+    "_process_private_wechat_commands",
+    {
+     "args": [
+      "p",
+      "msg#1"
+     ]
+    }
+   ],
+   [
+    "call",
+    "handle_lounge_visit_commands",
+    {
+     "actor_id": "aion",
+     "start_visit_callable": true,
+     "user_text": "帮我过这关"
+    }
+   ],
+   [
+    "call",
+    "process_chat_room_note_commands",
+    {
+     "actor": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "private_chat"
+    }
+   ],
+   [
+    "call",
+    "process_formal_chat_letter_requests",
+    {
+     "actor": "aion",
+     "auto_run": true,
+     "notify_channel": "private",
+     "source_window_id": "p"
+    }
+   ],
+   [
+    "call",
+    "prepare_memory_records",
+    {
+     "user_text": "帮我过这关"
+    }
+   ],
+   [
+    "call",
+    "_process_wish_commands",
+    {
+     "author": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "chat_command"
+    }
+   ],
+   [
+    "call",
+    "queue_app_supervision_reply_command",
+    {
+     "role_id": "aion",
+     "source_kind": "private",
+     "source_message_id": "msg#1",
+     "source_ref": "p"
+    }
+   ],
+   [
+    "call",
+    "finish_kitchen_reply",
+    {
+     "actor": "aion",
+     "state": {
+      "cards": [],
+      "epoch": null,
+      "parent_id": "p",
+      "payloads": [],
+      "proposal_id": "",
+      "protocol_error": false,
+      "queried": false,
+      "reading": false,
+      "requested": false,
+      "scope": "private",
+      "target_meal": "",
+      "visible_text": "好，帮你一把。[剧场属性：力量 +2][剧场属性：hp -5][剧场道具：火把]"
+     }
+    }
+   ],
+   [
+    "call",
+    "process_widget_control_commands",
+    {
+     "args": [
+      "aion"
+     ]
+    }
+   ],
+   [
+    "call",
+    "with_band_vibration_attachment",
+    {
+     "msg_id": "msg#1"
+    }
+   ],
+   [
+    "call",
+    "working_memory.commit",
+    {
+     "reply": "好，帮你一把。[剧场属性：力量 +2][剧场属性：hp -5][剧场道具：火把]"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "好，帮你一把。[剧场属性：力量 +2][剧场属性：hp -5][剧场道具：火把]",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "remember_song_turn",
+    {
+     "ai_msg_id": "msg#1",
+     "user_msg_id": "msg#2",
+     "user_text": "帮我过这关"
+    }
+   ],
+   [
+    "call",
+    "broadcast_app_supervision_command",
+    {
+     "command": {
+      "action": "come_home",
+      "commandId": "cmd-b1"
+     }
+    }
+   ],
+   [
+    "call",
+    "export",
+    {
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "toc.schedule_check",
+    {
+     "context_limit": 30,
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "finalize_turn_tools",
+    {
+     "has_error": false,
+     "supervision_command": {
+      "action": "come_home",
+      "commandId": "cmd-b1"
+     }
+    }
+   ],
+   [
+    "ws",
+    {
+     "has_error": false,
+     "tools": [],
+     "type": "debug"
+    }
+   ]
+  ],
+  "unused_script": 0
+ },
+ "send-voice-call": {
+  "sse": [
+   {
+    "id": "msg#1",
+    "type": "start"
+   },
+   {
+    "content": "好。",
+    "type": "chunk"
+   },
+   {
+    "has_error": false,
+    "tools": [],
+    "type": "debug"
+   }
+  ],
+  "timeline": [
+   [
+    "call",
+    "record_active",
+    {}
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "通话里说",
+      "conv_id": "p",
+      "id": "msg#2",
+      "role": "user"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "reset_patrol_timer",
+    {}
+   ],
+   [
+    "call",
+    "consume_voice_call_runtime_block",
+    {
+     "prosody": {
+      "rate": 1.1
+     },
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "build_context",
+    {
+     "query_text": "通话里说",
+     "theater_rule": false,
+     "voice_runtime_text": "[通话运行时标记]",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "instant_digest",
+    {
+     "recent": 3
+    }
+   ],
+   [
+    "call",
+    "build_recall_query",
+    {
+     "query_text": "通话里说"
+    }
+   ],
+   [
+    "call",
+    "working_memory.begin",
+    {
+     "reset": false,
+     "timeline": true,
+     "whisper": false
+    }
+   ],
+   [
+    "call",
+    "TTSStreamer",
+    {
+     "low_latency_first_chunk": false,
+     "msg_id": "msg#1",
+     "paced_by_playback": true,
+     "voice": "voice-v"
+    }
+   ],
+   [
+    "call",
+    "set_tts_fallback",
+    {
+     "enabled": true,
+     "voice": "voice-v"
+    }
+   ],
+   [
+    "call",
+    "cacl.turn",
+    {
+     "msg_id": "msg#2",
+     "query": "通话里说",
+     "skip": false
+    }
+   ],
+   [
+    "call",
+    "add_shared_post",
+    {
+     "text": "通话里说"
+    }
+   ],
+   [
+    "call",
+    "inject_private_mcp_context",
+    {
+     "conv_id": "p",
+     "text": "通话里说"
+    }
+   ],
+   [
+    "call",
+    "kitchen_stream",
+    {
+     "query": "通话里说",
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "study_reference",
+    {
+     "actors": [
+      "aion"
+     ],
+     "text": "通话里说"
+    }
+   ],
+   [
+    "call",
+    "stream_ai",
+    {
+     "cancel_event": true,
+     "max_tokens": null,
+     "mcp_context": true,
+     "model": "red",
+     "temperature": null,
+     "theater_block": false,
+     "voice_runtime": true
+    }
+   ],
+   [
+    "call",
+    "memory_search_check",
+    {
+     "original_question": "通话里说",
+     "profile_query": "通话里说",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "process_pat_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_rps_commands",
+    {
+     "round": "",
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_game_invites",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_compositions",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_delegation_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_band_vibration",
+    {
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "process_hug_pillow_commands",
+    {
+     "save_system_message_callable": true,
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "svakom.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "ankni.process_commands",
+    {
+     "args": [
+      "msg#1"
+     ],
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "process_schedule_commands",
+    {
+     "after_msg_id": "msg#1",
+     "args": [
+      "p"
+     ]
+    }
+   ],
+   [
+    "call",
+    "_process_home_commands",
+    {}
+   ],
+   [
+    "call",
+    "handle_luckin_commands",
+    {}
+   ],
+   [
+    "call",
+    "_process_private_wechat_commands",
+    {
+     "args": [
+      "p",
+      "msg#1"
+     ]
+    }
+   ],
+   [
+    "call",
+    "handle_lounge_visit_commands",
+    {
+     "actor_id": "aion",
+     "start_visit_callable": true,
+     "user_text": "通话里说"
+    }
+   ],
+   [
+    "call",
+    "process_chat_room_note_commands",
+    {
+     "actor": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "private_chat"
+    }
+   ],
+   [
+    "call",
+    "process_formal_chat_letter_requests",
+    {
+     "actor": "aion",
+     "auto_run": true,
+     "notify_channel": "private",
+     "source_window_id": "p"
+    }
+   ],
+   [
+    "call",
+    "prepare_memory_records",
+    {
+     "user_text": "通话里说"
+    }
+   ],
+   [
+    "call",
+    "_process_wish_commands",
+    {
+     "author": "aion",
+     "source_ref": "p:msg#1",
+     "source_type": "chat_command"
+    }
+   ],
+   [
+    "call",
+    "queue_app_supervision_reply_command",
+    {
+     "role_id": "aion",
+     "source_kind": "private",
+     "source_message_id": "msg#1",
+     "source_ref": "p"
+    }
+   ],
+   [
+    "call",
+    "finish_kitchen_reply",
+    {
+     "actor": "aion",
+     "state": {
+      "cards": [],
+      "epoch": null,
+      "parent_id": "p",
+      "payloads": [],
+      "proposal_id": "",
+      "protocol_error": false,
+      "queried": false,
+      "reading": false,
+      "requested": false,
+      "scope": "private",
+      "target_meal": "",
+      "visible_text": "好。"
+     }
+    }
+   ],
+   [
+    "call",
+    "process_widget_control_commands",
+    {
+     "args": [
+      "aion"
+     ]
+    }
+   ],
+   [
+    "call",
+    "with_band_vibration_attachment",
+    {
+     "msg_id": "msg#1"
+    }
+   ],
+   [
+    "call",
+    "working_memory.commit",
+    {
+     "reply": "好。"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "好。",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "remember_song_turn",
+    {
+     "ai_msg_id": "msg#1",
+     "user_msg_id": "msg#2",
+     "user_text": "通话里说"
+    }
+   ],
+   [
+    "call",
+    "broadcast_app_supervision_command",
+    {
+     "command": {
+      "action": "come_home",
+      "commandId": "cmd-b1"
+     }
+    }
+   ],
+   [
+    "call",
+    "export",
+    {
+     "conv_id": "p"
+    }
+   ],
+   [
+    "call",
+    "toc.schedule_check",
+    {
+     "context_limit": 30,
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "finalize_turn_tools",
+    {
+     "has_error": false,
+     "supervision_command": {
+      "action": "come_home",
+      "commandId": "cmd-b1"
+     }
+    }
+   ],
+   [
+    "ws",
+    {
+     "has_error": false,
+     "tools": [],
+     "type": "debug"
+    }
+   ],
+   [
+    "call",
+    "tts.flush",
+    {}
+   ]
+  ],
+  "unused_script": 0
+ }
+}

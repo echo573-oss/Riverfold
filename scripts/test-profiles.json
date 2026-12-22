@@ -15,6 +15,7 @@
     "test_residents.py",
     "test_resident_context.py",
     "test_chat_behavior_golden.py",
+    "test_private_reply_entries.py",
     "test_scene_migration.py",
     "test_scene_membership.py",
     "test_resident_runtime.py",
