@@ -298,7 +298,7 @@ def remove_worktree(main_repo: Path, raw_target: str, *, force: bool = False) ->
     temp_root = _default_temp_root().resolve()
     try:
         target.relative_to(temp_root)
-        under_temp = True
+        under_temp = not _same_path(target, temp_root)
     except ValueError:
         under_temp = False
 

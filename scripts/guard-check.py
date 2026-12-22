@@ -50,7 +50,7 @@ IPV4_RE = re.compile(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)")
 API_KEY_PATTERNS = (
     ("openai-like-key", re.compile(r"\bsk-[A-Za-z0-9]{20,}\b")),
     ("openai-scoped-key", re.compile(r"\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}")),
-    ("github-pat", re.compile(r"\b(?:github_pat_|gh[ousr]_)[A-Za-z0-9_]{30,}")),
+    ("github-pat", re.compile(r"\b(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]{30,}")),
     ("google-api-key", re.compile(r"\bAIzaSy[A-Za-z0-9_-]{30,}\b")),
     ("aws-access-key", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
     ("private-key-header", re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")),

@@ -322,7 +322,7 @@ def _kill_process_tree(pid: int) -> None:
 def cleanup_worktree(repo_root: Path, raw_worktree: str) -> int:
     repo_resolved = repo_root.resolve()
     target = Path(raw_worktree).resolve()
-    if target == repo_resolved:
+    if os.path.normcase(str(target)) == os.path.normcase(str(repo_resolved)):
         print("错误：严禁清理主仓库目录本身。", file=sys.stderr)
         return 1
     registered = _is_registered_worktree(repo_resolved, target)
@@ -330,7 +330,7 @@ def cleanup_worktree(repo_root: Path, raw_worktree: str) -> int:
     under_temp = False
     try:
         target.relative_to(temp_root)
-        under_temp = True
+        under_temp = os.path.normcase(str(target)) != os.path.normcase(str(temp_root))
     except ValueError:
         under_temp = False
     if not registered and not under_temp:

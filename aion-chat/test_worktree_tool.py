@@ -121,6 +121,15 @@ class WorktreeSafetyTests(unittest.TestCase):
         with patch.object(worktree, "_default_temp_root", return_value=self.root / "other-temp"):
             with self.assertRaises(ValueError):
                 worktree.remove_worktree(repo, str(outside), force=True)
+        temp_root = self.root / "fake-temp"
+        temp_root.mkdir()
+        (temp_root / "keep.txt").write_text("keep", encoding="utf-8")
+        with patch.object(worktree, "_default_temp_root", return_value=temp_root):
+            with self.assertRaises(ValueError):
+                worktree.remove_worktree(repo, str(temp_root), force=True)
+        with patch.object(cli_delegate, "_default_temp_root", return_value=temp_root):
+            self.assertEqual(cli_delegate.cleanup_worktree(repo, str(temp_root)), 1)
+        self.assertTrue((temp_root / "keep.txt").is_file())
 
     def test_cli_delegate_cleanup_preserves_junction_target(self) -> None:
         repo = self._init_repo()

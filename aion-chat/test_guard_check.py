@@ -350,16 +350,17 @@ async def bad(db, message):
             root = Path(tmp)
             fake_proj = "sk-proj-" + ("a1B2c3D4" * 3)
             fake_gh = "github_pat_" + ("Z9y8X7w6" * 4)
+            fake_ghp = "ghp_" + ("A1b2C3d4E5" * 3)
             fake_aws = "AKIA" + "1234567890ABCDEF"
             # 分段拼接避免触发仓库自身扫描
             fake_pem = "-----BEGIN " + "RSA PRIVATE KEY-----"
             self._write(
                 root,
                 "aion-chat/leak_extra.py",
-                f'A="{fake_proj}"\nB="{fake_gh}"\nC="{fake_aws}"\nD="{fake_pem}"\n',
+                f'A="{fake_proj}"\nB="{fake_gh}"\nB2="{fake_ghp}"\nC="{fake_aws}"\nD="{fake_pem}"\n',
             )
             hits = self.guard.check_private_info(root, ["aion-chat/leak_extra.py"])
-            self.assertEqual(len(hits), 4)
+            self.assertEqual(len(hits), 5)
 
     def test_read_text_decodes_utf16_and_checks_secrets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
