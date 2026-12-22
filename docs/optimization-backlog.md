@@ -74,6 +74,24 @@
   - **前端两槽转账校验（第三批替换）**：[chatroom.js](../aion-chat/static/chatroom.js) 的 `crTransferProblem` 暂复刻了两槽收款人规则（后端已独立核验），第三批改造通用居民界面时替换。
   - **测试超时孙进程硬隔离（R3 后续按需）**：`test-runner-python.py` 单用例超时当前用 `psutil` 尽力终止派生子进程，`release-check.py` 外层超时仅终止直接子进程；如后续仍遇到 Node / Playwright / Gradle 孙进程残留，再评估引入 Windows Job Object 硬隔离。
 
+### 11. 聊天回复核心与房间同步收敛（B1 / B3 遗留与后续待办）
+- **已完成交付**：B3（房间消息写入与补读事件同事务，修复 K1～K3）与 B1（岚私聊三入口收敛为单一回复核心，修复 K5/K7/K8/K11 并落地 P1 空回复按失败处理）已独立复审并合流进 `main`，为 B2（Lumi 单聊并入共用回复核）提供稳定基线。
+- **产品规则与策略待办（已确认不扩大本轮范围）**：
+  - **P4（岚私聊重新生成不下发应用监督指令）**：当前保持现状（[routes/chat.py](../aion-chat/routes/chat.py) `issue_app_supervision=False`，指令文字照常清洗、日志记跳过），后续如需支持安全重试需先定义幂等规则。
+  - **重发 / 重新生成时的有副作用动作重复执行策略（O1 延伸）**：当前除私聊重新生成的应用监督外，编辑重发与重新生成仍会重新执行新回复里的设备控制与外部写入动作（玩具、手环、抱枕、HOME、瑞幸下单、微信消息、转账等）；是否统一收敛为“重新生成不重复执行有副作用动作”作为独立产品与工程待办。
+- **独立小修（非阻断）**：
+  - **K16（系统日志应用监督识别缺口）**：共享模块 `text_command_logging` 目前只识别 `APP_LOCK` / `UNSUPERVISE` / `REMIND_APP`，现行的 `COME_HOME`、`LOOK_AT_ME`、`DEVICE_*`、`APP_UNLOCK`、`APP_TEMP_UNLOCK` 照常下发却不记入系统日志（私聊与房间共用，修时同步重录三面金样对应场景）。
+  - **B0 已登记独立小修**：K9（房间桌宠未开仍广播 `pet_command`）、K10（原两人房间记忆缺来源起止时间）、K13（房间提示词视频电话开关未关）、K14（群聊岚召回未传 `worldbook_persona`）、K15（房间构造上下文未传线路键导致文档按 64k 估算）。
+  - **B3 房间写口存量欠账与次要差异**（受 [test_room_sync.py](../aion-chat/test_room_sync.py) 只减不增基线约束）：
+    - [repair_routes.py](../aion-chat/repair_routes.py) 维修成果回传仍走 `broadcast_after_commit`（提交后另开事务补登记补读事件），后续改为同步连接在附加主库的同一事务内登记。
+    - [rps.py](../aion-chat/rps.py)（`attach_to_message`）与 `wish_pool.py` 在房间改消息附件时不发 `chatroom_msg_updated`（私聊会发，房间其他设备需刷新可见），后续单独对齐私聊。
+    - `chatroom_image_retry.init_storage` 启动恢复重试按钮不登记事件（影响极小）；`proactive_companionship.py` 与 `expressive_voice.py` 广播时二次写库待存量写口全部迁完后清理。
+    - 房间小动画卡片更新帧仅带 `id`/`room_id`/`attachments`（私聊回读整行）；房间编辑重发更新帧里的消息自身 `seq` 仍为改发前旧值（前端不读）；房间回复失败提示直接展示底层异常原文。
+- **门禁与基线测试漂移清理（非 B1/B3 引入）**：
+  - [test_active_memory_recall.py](../aion-chat/test_active_memory_recall.py) 的 `test_aion_group_context_recalls_only_main_memory` 单跑通过，在 `-Profile fast` 同进程连跑时因前置测试已初始化 `chatroom_members` 表而缺 `room1` 报 `IdentityError`（Phase 2 `f172318` 遗留，阻塞 `release-check.py` 返回码 0）。
+  - 新开独立工作树运行 `release-check.py` 存在两处环境约束：全局 `core.autocrlf=true` 使静态资源按 CRLF 检出触发 `?v=` 哈希误报；`AionApp/app/libs/sherpa-onnx-1.13.8.aar` 未入库导致临时工作树 Android JVM 缺本地依赖（主工作区均正常）。
+  - 既有定向基线漂移：`test_chatroom_reply_failure_ui.js`（消息菜单切片缺 `currentRoom`）、`test_codex_verbosity_settings`、`test_memory_search_evidence`、`test_prompt_optimizations`、`test_relay_provider_errors`、`test_svakom_ai`。
+
 ---
 
 ## 最近已完成的一批性能与稳定性基线（2026-11 归档记录）
