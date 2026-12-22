@@ -1,0 +1,102 @@
+# B1 定向测试汇总（只含结果行；回溯与路径不入库）
+
+## 直接 import routes.chat 的 64 个测试文件（重构提交 330896b 上）
+unittest 收不到用例（Ran 0）的 test_lounge_visit_status、test_svakom_ai 是 pytest 用例，另按 pytest 跑：
+- test_lounge_visit_status：8 passed
+- test_svakom_ai：8 passed，1 failed（test_real_private_and_group_prompt_assembly，基线同样失败）
+
+test_active_memory_recall | Ran 15 tests | RESULT: PASS (17.75s) |
+test_active_memory_search_chatroom | Ran 12 tests | RESULT: PASS (7.75s) |
+test_active_memory_search_private | Ran 7 tests | RESULT: PASS (6.84s) |
+test_active_window_persistence | Ran 8 tests | RESULT: PASS (10.16s) |
+test_ai_message_edit | Ran 2 tests | RESULT: PASS (8.38s) |
+test_antigravity_acp | Ran 16 tests | RESULT: PASS (9.72s) |
+test_antigravity_cli | Ran 59 tests | RESULT: PASS (13.23s) |
+test_autonomy_wake_delivery | Ran 10 tests | RESULT: PASS (51.97s) |
+test_camera_snapshot_attachment | Ran 7 tests | RESULT: PASS (7.08s) |
+test_chat_behavior_golden | Ran 34 tests | RESULT: PASS (59.56s) |
+test_chat_branching | Ran 4 tests | RESULT: PASS (16.58s) |
+test_chat_quota | Ran 10 tests | RESULT: PASS (2.37s) |
+test_chat_regenerate | Ran 2 tests | RESULT: PASS (4.90s) |
+test_chat_stream_safety | Ran 5 tests | RESULT: PASS (5.75s) |
+test_chat_svg_attachments | Ran 12 tests | RESULT: PASS (6.67s) |
+test_chatroom_image_retry | Ran 2 tests | RESULT: PASS (5.76s) |
+test_chatroom_mentions | Ran 10 tests | RESULT: PASS (10.08s) |
+test_chatroom_reply_scope_type | Ran 3 tests | RESULT: PASS (4.94s) |
+test_chatroom_stream_safety | Ran 19 tests | RESULT: PASS (7.16s) |
+test_chatroom_voice_connor_model | Ran 6 tests | RESULT: PASS (10.13s) |
+test_chatroom_wechat_system_display | Ran 8 tests | RESULT: PASS (5.65s) |
+test_codex_usage_logging | Ran 1 test | RESULT: PASS (4.35s) |
+test_codex_verbosity_settings | Ran 6 tests | RESULT: FAIL (9.01s) | ERROR: test_stream_ai_forwards_codex_verbosity_setting (test_codex_verbosity_settings.CodexVerbosityCommandAndLoggingTests.test_stream_ai_forwards_codex_verbosity_setting)
+test_context_blocks | Ran 42 tests | RESULT: PASS (7.24s) |
+test_delete_conversation_memory_cleanup | Ran 2 tests | RESULT: PASS (10.84s) |
+test_document_attachments | Ran 6 tests | RESULT: PASS (16.02s) |
+test_generation_control | Ran 11 tests | RESULT: PASS (6.67s) |
+test_home_authorization | 10 passed, 1 warning in 5.60s | RESULT: PASS (8.20s) |
+test_hug_pillow_commands | Ran 11 tests | RESULT: PASS (6.32s) |
+test_image_anchors | Ran 13 tests | RESULT: PASS (7.73s) |
+test_image_gen | Ran 4 tests | RESULT: PASS (5.06s) |
+test_intimacy_skill | Ran 7 tests | RESULT: PASS (4.81s) |
+test_lan_device_access | 7 passed, 1 warning in 2.68s | RESULT: PASS (5.06s) |
+test_lounge_visit_status | Ran 0 tests | RESULT: FAIL (1.24s) |
+test_memory_coverage | Ran 17 tests | RESULT: PASS (7.38s) |
+test_memory_library | Ran 17 tests | RESULT: PASS (21.76s) |
+test_memory_search_evidence | Ran 7 tests | RESULT: FAIL (9.57s) | ERROR: test_reply_routes_can_continue_search_and_save_only_final_answer (test_memory_search_evidence.MemoryEvidenceTests.test_reply_routes_can_continue_search_and_save_only_final_answer)
+test_memory_write_policy | Ran 19 tests | RESULT: PASS (6.86s) |
+test_miband_ai_commands | Ran 6 tests | RESULT: PASS (4.54s) |
+test_miband_background_commands | Ran 4 tests | RESULT: PASS (4.87s) |
+test_model_audio_input | Ran 23 tests | RESULT: PASS (5.38s) |
+test_music_presence | Ran 10 tests | RESULT: PASS (21.13s) |
+test_outdoor_loading_sync_behavior | Ran 4 tests | RESULT: PASS (5.87s) |
+test_pat | Ran 14 tests | RESULT: PASS (8.91s) |
+test_private_reply_entries | Ran 9 tests | RESULT: PASS (11.41s) |
+test_private_sync | Ran 15 tests | RESULT: PASS (12.08s) |
+test_private_sync_regressions | Ran 14 tests | RESULT: PASS (50.88s) |
+test_prompt_optimizations | Ran 8 tests | RESULT: FAIL (19.48s) | FAIL: test_private_memory_search_uses_transcript_note_and_labeled_timeline (test_prompt_optimizations.PromptOptimizationTests.test_private_memory_search_uses_transcript_note_and_labeled_timeline)
+test_relay_provider_errors | Ran 20 tests | RESULT: FAIL (7.76s) | FAIL: test_custom_openai_sends_standard_chat_completions_payload (test_relay_provider_errors.RelayProviderErrorPassthroughTests.test_custom_openai_sends_standard_chat_completions_payload)
+test_reply_postprocess_safety | Ran 6 tests | RESULT: PASS (6.03s) |
+test_resident_compat_drill | Ran 4 tests | RESULT: PASS (91.19s) |
+test_resident_context | Ran 1 test | RESULT: PASS (10.13s) |
+test_resident_group | Ran 15 tests | RESULT: PASS (42.12s) |
+test_residents | Ran 15 tests | RESULT: PASS (66.19s) |
+test_rps | Ran 10 tests | RESULT: PASS (20.55s) |
+test_scene_membership | Ran 6 tests | RESULT: PASS (41.39s) |
+test_scene_migration | Ran 14 tests | RESULT: PASS (116.46s) |
+test_schedule_stream_safety | Ran 3 tests | RESULT: PASS (8.94s) |
+test_svakom_ai | Ran 0 tests | RESULT: FAIL (7.36s) |
+test_system_logs | Ran 29 tests | RESULT: PASS (32.19s) |
+test_voice_call_enhancements | Ran 16 tests | RESULT: PASS (11.01s) |
+test_web_search_reply_prompts | Ran 5 tests | RESULT: PASS (17.44s) |
+test_window_cross_messages_toggle | Ran 18 tests | RESULT: PASS (91.72s) |
+test_window_toc | Ran 29 tests | RESULT: PASS (90.82s) |
+
+## 同一批失败在未改动的基线 1aac3eb 上复现（既有失败）
+test_memory_search_evidence | Ran 7 tests | RESULT: FAIL (17.21s) | ERROR: test_reply_routes_can_continue_search_and_save_only_final_answer (test_memory_search_evidence.MemoryEvidenceTests.test_reply_routes_can_continue_search_and_save_only_final_answer)
+test_codex_verbosity_settings | Ran 6 tests | RESULT: FAIL (18.02s) | ERROR: test_stream_ai_forwards_codex_verbosity_setting (test_codex_verbosity_settings.CodexVerbosityCommandAndLoggingTests.test_stream_ai_forwards_codex_verbosity_setting)
+test_lounge_visit_status | Ran 0 tests | RESULT: FAIL (3.01s) |
+test_prompt_optimizations | Ran 8 tests | RESULT: FAIL (56.26s) | FAIL: test_private_memory_search_uses_transcript_note_and_labeled_timeline (test_prompt_optimizations.PromptOptimizationTests.test_private_memory_search_uses_transcript_note_and_labeled_timeline)
+test_relay_provider_errors | Ran 20 tests | RESULT: FAIL (18.18s) | FAIL: test_custom_openai_sends_standard_chat_completions_payload (test_relay_provider_errors.RelayProviderErrorPassthroughTests.test_custom_openai_sends_standard_chat_completions_payload)
+- test_svakom_ai（pytest）：同一用例 test_real_private_and_group_prompt_assembly 失败
+
+## K5、P1 之后重跑的 8 个驱动私聊入口的文件（提交 8cc37c3 的工作区）
+test_chat_behavior_golden | Ran 35 tests | RESULT: PASS (80.47s) |
+test_private_reply_entries | Ran 9 tests | RESULT: PASS (21.53s) |
+test_active_memory_recall | Ran 15 tests | RESULT: PASS (32.87s) |
+test_chat_regenerate | Ran 2 tests | RESULT: PASS (11.18s) |
+test_private_sync | Ran 15 tests | RESULT: PASS (20.60s) |
+test_private_sync_regressions | Ran 14 tests | RESULT: PASS (84.21s) |
+test_resident_context | Ran 1 test | RESULT: PASS (12.58s) |
+test_window_cross_messages_toggle | Ran 18 tests | RESULT: PASS (74.28s) |
+
+## 与 origin/main（de2a974）试合并后的工作树
+test_chat_behavior_golden | Ran 35 tests | RESULT: PASS (67.84s) |
+test_private_reply_entries | Ran 9 tests | RESULT: PASS (13.01s) |
+test_resident_context | Ran 1 test | RESULT: PASS (11.99s) |
+test_dtmaas_models | Ran 3 tests | RESULT: PASS (23.72s) |
+test_private_sync | Ran 15 tests | RESULT: PASS (15.86s) |
+test_chat_regenerate | Ran 2 tests | RESULT: PASS (6.72s) |
+
+## release-check 快测的主站 unittest 清单（同一进程跑完整清单）
+- 本分支（含 test_private_reply_entries）：267 个用例，255 通过，11 期望失败，1 失败：test_active_memory_recall.ActiveMemoryRecallTests.test_aion_group_context_recalls_only_main_memory（residents.IdentityError）
+- 基线 1aac3eb，同一清单、同一运行器、同一进程：Ran 256 tests，FAILED (errors=1, expected failures=14)，同一用例同一错误
+- 该文件单独跑：15 个用例全部通过（见上）
