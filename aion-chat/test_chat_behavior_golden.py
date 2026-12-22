@@ -873,10 +873,6 @@ KNOWN_DEFECTS = {
                title="Lumi 单聊的 connor_start/_chunk/_done 不带发言者 sender（群聊带；流事件应带稳定的发言者与消息 ID）"),
     "K5": dict(batch="B1", drop=True, scenarios={"private": ["fault-commit"]},
                title="岚私聊回复提交失败时，客户端只看到流式片段停住，收不到失败提示"),
-    "K6": dict(batch="B1", mask=_chain(_drop_frames("app_supervision_command"), _drop_tables("app_supervision_commands"),
-                                       _drop_tools("app_supervision")),
-               scenarios={"private": ["regen-tags"]},
-               title="岚私聊重新生成时，回复里的应用监督指令被静默丢弃（发送与编辑重发都会执行）"),
     "K9": dict(batch="独立小修", mask=_drop_frames("pet_command"),
                scenarios={"lumi": ["pet-unavailable"], "group": ["pet-unavailable"]},
                title="房间里桌宠未开启时仍广播 pet_command（私聊会先检查桌宠是否可用）"),
@@ -896,6 +892,10 @@ PENDING = {
                title="“记住了”的反馈：私聊只有记忆条，记忆随回复一起写入；房间先写记忆、先发系统消息“💾 …记住了”，再落回复"),
     "P3": dict(scenarios={"group": ["doudizhu-followup"]},
                title="斗地主结算后让两人接话：调用参数错位、异常被吞，接话从未发生；修好会恢复一项产生模型调用的行为"),
+    # 原登记为 K6（按缺陷翻成“与发送一样下发”）。应用监督是直接作用在手机上的设备控制（锁应用、锁设备、回家提醒），
+    # 没有确认环节；旧回复的指令已经下发，重新生成照发就是重复执行。安全的重试语义没定之前保持不下发（B1 决定）。
+    "P4": dict(scenarios={"private": ["regen-tags", "regen-supervision"]},
+               title="岚私聊重新生成时，回复里的应用监督指令不下发、日志记为跳过（发送与编辑重发会下发）；是否以及怎样安全重试待定"),
 }
 
 SCENARIO_DIFFERENCES = {
@@ -1086,10 +1086,6 @@ class KnownDefectTests(unittest.TestCase):
         sc = trace("private")["fault-commit"]
         self.assertIn("stream_error", [e["type"] for e in _sse(sc)])
 
-    @unittest.expectedFailure
-    def test_K6_private_regenerate_runs_supervision_like_send(self):
-        self.assertTrue(_frames(trace("private")["regen-tags"], "app_supervision_command"))
-
     def test_K7_private_edit_logs_the_supervision_it_ran(self):
         """B1 已修：编辑重发下发的监督指令如实记进系统日志。
 
@@ -1161,6 +1157,16 @@ class PendingDecisionPins(unittest.TestCase):
     def test_P3_doudizhu_followup_currently_never_starts(self):
         result = trace("group")["doudizhu-followup"]["requests"][0]["json"]
         self.assertEqual(result["group_replies_started"], 0)
+
+    def test_P4_private_regenerate_does_not_reissue_app_supervision(self):
+        for name in ("regen-tags", "regen-supervision"):
+            sc = trace("private")[name]
+            self.assertFalse(_frames(sc, "app_supervision_command"), name)
+            self.assertNotIn("app_supervision_commands", sc["db"], name)
+        sc = trace("private")["regen-supervision"]
+        self.assertIn("app_supervision:skipped", _tools(sc))
+        # 指令文字照样从可见回复里去掉。
+        self.assertEqual([m["content"] for m in _added(sc, "conv:p") if m["role"] == "assistant"], ["好，先休息。"])
 
 
 class DifferencePins(unittest.TestCase):
