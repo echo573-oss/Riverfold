@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -294,6 +295,30 @@ def _is_registered_worktree(repo_root: Path, target: Path) -> bool:
     return False
 
 
+def _load_worktree_helper():
+    wt_script = SCRIPTS_DIR / "worktree.py"
+    spec = importlib.util.spec_from_file_location("_aionshome_worktree_helper", wt_script)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"无法加载 worktree 工具：{wt_script}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault(spec.name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _kill_process_tree(pid: int) -> None:
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+        except Exception:
+            pass
+
+
 def cleanup_worktree(repo_root: Path, raw_worktree: str) -> int:
     repo_resolved = repo_root.resolve()
     target = Path(raw_worktree).resolve()
@@ -312,14 +337,20 @@ def cleanup_worktree(repo_root: Path, raw_worktree: str) -> int:
         print(f"错误：目标路径既不是已登记的 git worktree，也不在临时目录 {temp_root} 下：{target}", file=sys.stderr)
         return 1
 
+    wt_helper = _load_worktree_helper()
+    if target.exists():
+        # 先只摘除 Junction / symlink 本体，严禁递归删除目标目录（如主仓库 .venv）。
+        for link in wt_helper.detach_reparse_points(target):
+            print(f"[cli-coder] detached link: {link}")
+
     if registered:
         proc = _run_git(repo_resolved, ["worktree", "remove", "--force", str(target)], timeout=120)
         if proc.returncode != 0:
             detail = proc.stderr.strip() or proc.stdout.strip()
             print(f"git worktree remove 失败：{detail}", file=sys.stderr)
             return 1
-    if target.exists():
-        shutil.rmtree(target, ignore_errors=False)
+    if os.path.lexists(target):
+        wt_helper.remove_tree_safely(target)
     _run_git(repo_resolved, ["worktree", "prune"])
     print(f"[cli-coder] cleaned worktree: {target}")
     return 0
@@ -588,40 +619,56 @@ def main(argv: list[str] | None = None) -> int:
 
     main_before = capture_workspace_snapshot(cfg.repo_root)
     isolated_data = cfg.out_dir / "isolated_data"
+    isolated_diary = cfg.out_dir / "isolated_diary"
     isolated_data.mkdir(parents=True, exist_ok=True)
+    isolated_diary.mkdir(parents=True, exist_ok=True)
 
     run_env = os.environ.copy()
+    for key in [k for k in list(run_env) if re.match(r"^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+)$", k)]:
+        run_env.pop(key, None)
     temp_str = str(_default_temp_root())
     run_env["TEMP"] = temp_str
     run_env["TMP"] = temp_str
     run_env["PYTHONIOENCODING"] = "utf-8"
+    run_env["PYTHONUTF8"] = "1"
     run_env["AIONSHOME_DATA_DIR"] = str(isolated_data)
+    run_env["AIONSHOME_LIFE_DIARY_ROOT"] = str(isolated_diary)
+    # 保留 CODEX_HOME 供外部 codex CLI 读取登录态；run-tests.ps1 会自行隔离测试子进程的 CODEX_HOME。
 
     timed_out = False
     cli_rc = 0
     stdout_text = ""
     stderr_text = ""
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=str(cfg.worktree_dir),
+        env=run_env,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
     try:
-        proc = subprocess.run(
-            cmd,
-            input=prompt_text,
-            cwd=str(cfg.worktree_dir),
-            env=run_env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=cfg.timeout,
-            check=False,
-        )
+        stdout_text, stderr_text = proc.communicate(input=prompt_text, timeout=cfg.timeout)
         cli_rc = proc.returncode
-        stdout_text = proc.stdout or ""
-        stderr_text = proc.stderr or ""
-    except subprocess.TimeoutExpired as exc:
+        stdout_text = stdout_text or ""
+        stderr_text = stderr_text or ""
+    except subprocess.TimeoutExpired:
         timed_out = True
         cli_rc = 124
-        stdout_text = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
-        stderr_text = (exc.stderr or "") if isinstance(exc.stderr, str) else ""
+        _kill_process_tree(proc.pid)
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            out_tail, err_tail = proc.communicate(timeout=5)
+        except Exception:
+            out_tail, err_tail = "", ""
+        stdout_text = out_tail or ""
+        stderr_text = err_tail or ""
 
     stderr_file.write_text(stderr_text, encoding="utf-8")
     if cfg.engine == "codex" and output_file.is_file():
