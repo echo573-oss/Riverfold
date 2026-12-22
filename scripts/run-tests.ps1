@@ -108,11 +108,12 @@ if ($Profile) {
         $loungePy = @(Get-TestNames $loungeTestDir 'test_*.py')
         Add-TestSuite '主站扩展 / unittest' 'unittest' $serverDir @($allPy | Where-Object { $_ -notin $groups.mainUnittest })
         Add-TestSuite '主站扩展 / pytest' 'pytest' $serverDir @($allPy | Where-Object { $_ -notin $groups.mainPytest })
-        Add-TestSuite '主站扩展 / node:test' 'node' $serverDir @($allJs | Where-Object { $_ -notin $groups.mainJs -and -not (Test-IsBrowserFile $_) }) -RequireEachTarget
+        # 存量 slow/browser 含 33 个顶层裸 assert JS 脚本（不发 node:test 文件级 summary），迁完前暂不强制逐文件 summary；fast 与定向 -Suite js 保持零容忍。
+        Add-TestSuite '主站扩展 / node:test' 'node' $serverDir @($allJs | Where-Object { $_ -notin $groups.mainJs -and -not (Test-IsBrowserFile $_) })
         Add-TestSuite '会客室扩展 / pytest' 'lounge' $loungeTestDir @($loungePy | Where-Object { $_ -notin $groups.loungePytest }) -RequireEachTarget
     } else {
         $browserTests = @(Get-TestNames $serverDir 'test_*.js' | Where-Object { Test-IsBrowserFile $_ })
-        Add-TestSuite '主站 / Playwright' 'node' $serverDir $browserTests -Browser -RequireEachTarget
+        Add-TestSuite '主站 / Playwright' 'node' $serverDir $browserTests -Browser
     }
 } else {
     $py = @(Get-TestNames $serverDir "$Filter.py")

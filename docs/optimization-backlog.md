@@ -94,10 +94,11 @@
     - 新增 [worktree.py](../scripts/worktree.py) 统一管理独立工作树创建、环境初始化（`.venv` / 会客室 `.venv` Junction、`local.properties`、`sherpa-onnx-1.13.8.aar` 硬链接或复制）、状态查看与先摘联接的安全清理；修复 `cli_delegate.py` 清理含 NTFS Junction 工作树时的误删风险；`run-tests.ps1` Android 预检新增 AAR 缺失检测。
     - 零用例拦截、UTF-16/UTF-8 BOM 解码、报告 Git 元信息与心跳清理、`guard-check.py` / `release-check.py` 失败拒假绿及统一凭据扫描已加固。
     - 已修复 3 处纯夹具漂移：`test_chatroom_reply_failure_ui.js`（补 `currentRoom`）、`test_codex_verbosity_settings.py`（替身补 `include_audio`）、`test_memory_search_evidence.py`（测试库补 `ensure_sync_events`）。
-  - **剩余已知基线失败（未改断言，待对应业务域核实）**：
+  - **剩余已知基线失败与存量 JS 测试格式待迁（未改断言，待对应业务域核实）**：
     - `test_prompt_optimizations.py::test_private_memory_search_uses_transcript_note_and_labeled_timeline`（断言 `transcript_notes` 数为 1，实测 0，疑为私聊记忆检索上下文构造变更）。
     - `test_relay_provider_errors.py::test_custom_openai_sends_standard_chat_completions_payload`（实际载荷含 `stream_options: {'include_usage': True}`，需确认是否更新契约期望）。
     - `test_svakom_ai.py::test_real_private_and_group_prompt_assembly`（断言 `svakom_ai.manager.broadcast` 被调用 3 次，实测 0 次，需排查广播入口迁移或真回归）。
+    - 存量 `slow`/`browser` 组中另有 33 个 `test_*.js` 为顶层裸 `assert` 脚本（未包入 `node:test`，Node 24 不发文件级 `test:summary` 却会伪造一条全局 pass）；`fast` 组的 `test_inner_monologue_bracket_fallback.js` 已迁入 `node:test`，其余 33 个待按域分批迁移后再为 `slow`/`browser` 开启逐文件 `empty_targets` 校验。
 
 ---
 
