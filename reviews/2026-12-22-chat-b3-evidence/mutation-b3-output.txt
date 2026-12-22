@@ -1,0 +1,14 @@
+M7 [B3] 房间消息落库后不再登记补读事件：拦住（test_chat_behavior_golden.GoldenTests.test_lumi_matches_golden）
+M8 [B3] 房间编辑重发删后续消息时不再通知客户端：拦住（test_chat_behavior_golden.GoldenTests.test_lumi_matches_golden）
+M6 [B2] Lumi 单聊回复后不再安排朗读（金样重录后复核）：拦住（test_chat_behavior_golden.GoldenTests.test_lumi_matches_golden）
+M9 [B2] Lumi 单聊不再发“正在准备”事件（金样重录后复核）：拦住（test_chat_behavior_golden.GoldenTests.test_lumi_matches_golden）
+M11 [K1] 补读登记失败被吞掉，消息照常提交：拦住（test_chat_behavior_golden.RoomSyncTests.test_K1_room_message_and_cursor_commit_together）
+M12 [K2] 房间停止半截不再登记补读：拦住（test_chat_behavior_golden.RoomSyncTests.test_K2_stopped_partial_is_replayable）
+M13 [K3] 重复发送的确认又登记一条补读、推进游标：拦住（test_chat_behavior_golden.RoomSyncTests.test_K3_room_duplicate_send_does_not_advance_the_cursor）
+M14 [B3] 编辑重发先登记删除、后登记改发（事件顺序变了）：拦住（test_chat_behavior_golden.GoldenTests.test_lumi_matches_golden）
+M15 [B3] 回复与失败提示都写不进去时静默停住：拦住（test_chat_behavior_golden.RoomSyncTests.test_K1_reply_sync_failure_is_reported_without_a_bare_row）
+M16 [B3] 回复不在写入前整理（语音卡片与 [NEXT_CHAT] 回到广播时二次写库）：拦住（test_room_sync.RoomWriteTransactionTests.test_room_reply_is_prepared_before_commit_and_not_rewritten_after）
+M17 [守卫] 运行时不再拒绝不带游标的房间消息广播：拦住（test_room_sync.RoomWriteTransactionTests.test_broadcast_refuses_room_write_without_cursor）
+M18 [守卫] 路由里重新直接写聊天室消息：拦住（test_room_sync.RoomWriteBoundaryTests.test_route_has_no_direct_room_writes_and_store_has_no_commit_or_delivery）
+C2 [对照] 只加一行注释，不应被拦住：未拦住（test_chat_behavior_golden.GoldenTests.test_lumi_matches_golden）
+结果：13/13 与预期一致
