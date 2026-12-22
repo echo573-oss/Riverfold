@@ -1682,6 +1682,14 @@
    ],
    [
     "call",
+    "inject_private_mcp_context",
+    {
+     "conv_id": "p",
+     "text": "帮我安排一下吧"
+    }
+   ],
+   [
+    "call",
     "kitchen_stream",
     {
      "query": "帮我安排一下吧",
@@ -1704,7 +1712,7 @@
     {
      "cancel_event": true,
      "max_tokens": null,
-     "mcp_context": false,
+     "mcp_context": true,
      "model": "red",
      "temperature": null,
      "theater_block": false,
@@ -2468,6 +2476,14 @@
    ],
    [
     "call",
+    "inject_private_mcp_context",
+    {
+     "conv_id": "p",
+     "text": "快点说"
+    }
+   ],
+   [
+    "call",
     "kitchen_stream",
     {
      "query": "快点说",
@@ -2490,7 +2506,7 @@
     {
      "cancel_event": true,
      "max_tokens": null,
-     "mcp_context": false,
+     "mcp_context": true,
      "model": "red",
      "temperature": null,
      "theater_block": false,
@@ -3226,6 +3242,14 @@
    ],
    [
     "call",
+    "inject_private_mcp_context",
+    {
+     "conv_id": "p",
+     "text": "再说说话"
+    }
+   ],
+   [
+    "call",
     "kitchen_stream",
     {
      "query": "再说说话",
@@ -3248,7 +3272,7 @@
     {
      "cancel_event": true,
      "max_tokens": 77,
-     "mcp_context": false,
+     "mcp_context": true,
      "model": "red",
      "temperature": 0.3,
      "theater_block": false,

@@ -574,6 +574,21 @@ class PrivateReplyEntriesTest(unittest.TestCase):
         for entry in ("edit-all", "regen-all"):
             self.assertFalse([e for e in trace()[entry]["sse"] if e["type"] == "theater_update"], entry)
 
+    def test_mcp_context_follows_the_private_trigger_message(self):
+        """K11：三个入口都按本轮私聊消息预读 MCP，回执进到模型输入。
+
+        重新生成用的是被回应那条消息的原文，与当初发送时相同，写入提案按请求去重，不会多出第二份；
+        最近一条主人消息在群聊里时找不到私聊触发消息，不预读。
+        """
+        for entry, text in (("send-all", "帮我安排一下"), ("edit-all", "帮我安排一下吧"),
+                            ("regen-all", "帮我安排一下吧"), ("regen-params", "再说说话")):
+            with self.subTest(entry=entry):
+                self.assertEqual([c["text"] for c in _calls("inject_private_mcp_context", entry)], [text])
+                self.assertEqual([c["mcp_context"] for c in _calls("stream_ai", entry)], [True])
+        self.assertFalse(_calls("inject_private_mcp_context", "regen-group-trigger"))
+        self.assertFalse(_calls("cacl.turn", "regen-group-trigger"))
+        self.assertEqual([c["text"] for c in _calls("study_reference", "regen-group-trigger")], [""])
+
     def test_fast_mode_skips_recall(self):
         for entry in ("send-fast", "regen-fast"):
             with self.subTest(entry=entry):

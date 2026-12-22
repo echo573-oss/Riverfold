@@ -5055,6 +5055,14 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 await cacl.turn(history, usage_meta, trigger_user_id, trigger_user.get("content") or "",
                                 recalled, whisper_mode or fast_mode)
                 await add_shared_post(history, trigger_user.get("content") or "", meta=usage_meta)
+                # 与发送、编辑重发一样按本轮私聊消息预读 MCP：读取是只读的；写入只生成待确认提案，
+                # 且同一条消息的提案按请求去重，重新生成不会多出第二份。
+                try:
+                    await inject_private_mcp_context(history, trigger_user.get("content") or "", model_key,
+                                                     conv_id=conv_id)
+                except Exception:
+                    # MCP 出现任何意外时，普通聊天仍照常生成。
+                    pass
             kitchen_state = {}
 
             async def content_stream():
