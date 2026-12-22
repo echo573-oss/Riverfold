@@ -1,0 +1,15 @@
+﻿断言不成立（符合预期）  test_K10_group_aion_memory_keeps_its_source_time：Lists differ: [None] != ['<ts>']
+断言不成立（符合预期）  test_K10_lumi_room_memory_keeps_its_source_time：Lists differ: [None] != ['<ts>']
+断言不成立（符合预期）  test_K1_group_room_message_and_cursor_commit_together：Lists differ: ['cm#1_a', 'cm#2_c', 'cm#3_u'] != []
+断言不成立（符合预期）  test_K1_lumi_room_message_and_cursor_commit_together：Lists differ: ['cm#1_c', 'cm#2_u'] != []
+断言不成立（符合预期）  test_K2_group_stopped_partial_is_replayable：Lists differ: ['cm#1_a'] != []
+断言不成立（符合预期）  test_K2_lumi_stopped_partial_is_replayable：Lists differ: ['cm#1_c'] != []
+断言不成立（符合预期）  test_K3_room_duplicate_send_does_not_advance_the_cursor：3 is not None
+断言不成立（符合预期）  test_K4_lumi_stream_events_name_their_sender：Items in the first set but not the second:
+断言不成立（符合预期）  test_K5_private_commit_failure_reaches_the_client：'stream_error' not found in ['reply_timing', 'start', 'reply_timing', 'chunk']
+断言不成立（符合预期）  test_K6_private_regenerate_runs_supervision_like_send：[] is not true
+断言不成立（符合预期）  test_K7_private_edit_logs_the_supervision_it_ran：'app_supervision:success' not found in ['memory_write:success', 'moment:success', 'pet:success', 'tr
+断言不成立（符合预期）  test_K8_private_edit_resend_resets_the_patrol_timer：[] is not true
+断言不成立（符合预期）  test_K9_group_pet_command_needs_the_pet：[{'data': {'action': 'wave'}, 'generation_surface': 'chatroom', 'generation_target': 'g', 'type': 'p
+断言不成立（符合预期）  test_K9_lumi_pet_command_needs_the_pet：[{'data': {'action': 'wave'}, 'generation_surface': 'chatroom', 'generation_target': 'd', 'type': 'p
+结果：14/14 符合预期

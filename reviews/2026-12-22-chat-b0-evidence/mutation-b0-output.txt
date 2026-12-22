@@ -1,0 +1,12 @@
+﻿M1 [B1] 重新生成那份流水线不再处理朋友圈指令：拦住（GoldenTests.test_private_matches_golden）
+M2 [B1] 编辑重发那份流水线不再导出对话：拦住（GoldenTests.test_private_matches_golden）
+M3 [B1] 私聊发送不再重置巡逻计时：拦住（GoldenTests.test_private_matches_golden）
+M4 [B1] 私聊发送不再广播记下的记忆：拦住（GoldenTests.test_private_matches_golden）
+M5 [B1] 重新生成不再可停止：拦住（GoldenTests.test_private_matches_golden）
+M6 [B2] Lumi 单聊回复后不再安排朗读：拦住（GoldenTests.test_lumi_matches_golden）
+M7 [B3] 房间消息落库后不再登记补读事件：拦住（GoldenTests.test_lumi_matches_golden）
+M8 [B3] 房间编辑重发删后续消息时不再通知客户端：拦住（GoldenTests.test_lumi_matches_golden）
+M9 [B2] Lumi 单聊不再发“正在准备”事件：拦住（GoldenTests.test_lumi_matches_golden）
+M10 [红线] 私聊联网二次回复不再带上一轮日志号（会复用热会话）：拦住（InvariantTests.test_followups_never_reuse_the_hot_session）
+C1 [对照] 只加一行注释，不应被拦住：未拦住（GoldenTests.test_private_matches_golden）
+结果：11/11 与预期一致
