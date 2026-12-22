@@ -1,8 +1,9 @@
 import sys
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
+import tempfile
 
 
 ROOT = Path(__file__).resolve().parent
@@ -32,6 +33,36 @@ def _memory(mem_id: str, content: str, score: float = 0.72) -> dict:
 
 async def _empty_health(*args, **kwargs):
     return ""
+
+
+@asynccontextmanager
+async def _isolated_db(room_id: str | None = None, db_name: str = "recall.db"):
+    """为涉及真实 SQLite 的召回测试提供独立临时库，避免共享进程默认库引发跨模块污染。"""
+    import config
+    import database
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp).resolve()
+        db_path = tmp_root / db_name
+        with (
+            patch.object(config, "DATA_DIR", tmp_root),
+            patch.object(config, "DB_PATH", db_path),
+            patch.object(database, "DB_PATH", db_path),
+        ):
+            assert all(
+                Path(p).resolve().is_relative_to(tmp_root)
+                for p in (config.DATA_DIR, config.DB_PATH, database.DB_PATH)
+            )
+            await database.init_db()
+            if room_id:
+                async with database.get_db() as db:
+                    await db.execute(
+                        "INSERT INTO chatroom_rooms (id, title, type, created_at, updated_at) "
+                        "VALUES (?, ?, 'group', 1, 1)",
+                        (room_id, room_id),
+                    )
+                    await db.commit()
+            yield db_path
 
 
 class ActiveMemoryRecallTests(unittest.IsolatedAsyncioTestCase):
@@ -187,16 +218,17 @@ class ActiveMemoryRecallTests(unittest.IsolatedAsyncioTestCase):
                 ),
             ),
         ]
-        with ExitStack() as stack:
-            for item in patches:
-                stack.enter_context(item)
-            history, debug = await chatroom.build_aion_group_context(
-                "room1",
-                [],
-                context_limit=10,
-                query_text="hello current turn",
-                digest_result=digest,
-            )
+        async with _isolated_db(room_id="room1"):
+            with ExitStack() as stack:
+                for item in patches:
+                    stack.enter_context(item)
+                history, debug = await chatroom.build_aion_group_context(
+                    "room1",
+                    [],
+                    context_limit=10,
+                    query_text="hello current turn",
+                    digest_result=digest,
+                )
 
         prompt_text = "\n".join(str(m.get("content", "")) for m in history)
         self.assertIn("main memory", prompt_text)
@@ -227,23 +259,24 @@ class ActiveMemoryRecallTests(unittest.IsolatedAsyncioTestCase):
             "digest_result": digest,
         }
 
-        with (
-            patch("chatroom.fetch_merged_timeline", new=AsyncMock(return_value=merged)),
-            patch("chatroom.load_worldbook", return_value={}),
-            patch("chatroom.get_chatroom_names", return_value=("User", "MainAI", "Companion")),
-            patch("chatroom.build_context_segments", new=AsyncMock(return_value=[
-                ContextSegment(CTX_ABILITY, "[系统能力]\n能力说明"),
-                ContextSegment(CTX_RUNTIME, "【设备当前状态】\n电脑：刚刚有键鼠输入。"),
-            ])),
-            patch("chatroom.build_memory_blocks", new=AsyncMock(return_value=memory_result)),
-        ):
-            history, _ = await chatroom.build_aion_group_context(
-                "room1",
-                [],
-                context_limit=10,
-                query_text="hello current turn",
-                digest_result=digest,
-            )
+        async with _isolated_db(room_id="room1"):
+            with (
+                patch("chatroom.fetch_merged_timeline", new=AsyncMock(return_value=merged)),
+                patch("chatroom.load_worldbook", return_value={}),
+                patch("chatroom.get_chatroom_names", return_value=("User", "MainAI", "Companion")),
+                patch("chatroom.build_context_segments", new=AsyncMock(return_value=[
+                    ContextSegment(CTX_ABILITY, "[系统能力]\n能力说明"),
+                    ContextSegment(CTX_RUNTIME, "【设备当前状态】\n电脑：刚刚有键鼠输入。"),
+                ])),
+                patch("chatroom.build_memory_blocks", new=AsyncMock(return_value=memory_result)),
+            ):
+                history, _ = await chatroom.build_aion_group_context(
+                    "room1",
+                    [],
+                    context_limit=10,
+                    query_text="hello current turn",
+                    digest_result=digest,
+                )
 
         contents = [str(message.get("content") or "") for message in history]
         ability_index = next(i for i, text in enumerate(contents) if "[系统能力]" in text)
@@ -575,28 +608,25 @@ class ActiveMemoryRecallTests(unittest.IsolatedAsyncioTestCase):
             0.5,
         ))
 
-        with tempfile.TemporaryDirectory() as tmp:
-            db_path = Path(tmp) / "recall.db"
-            with patch.object(database, "DB_PATH", db_path):
-                await database.init_db()
-                async with database.get_db() as db:
-                    await db.executemany(
-                        "INSERT INTO memories (id, content, type, created_at, embedding, keywords, importance) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        rows,
-                    )
-                    await db.commit()
+        async with _isolated_db(db_name="recall.db"):
+            async with database.get_db() as db:
+                await db.executemany(
+                    "INSERT INTO memories (id, content, type, created_at, embedding, keywords, importance) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    rows,
+                )
+                await db.commit()
 
-                # 场景1：高基线但平坦分布的噪声查询（即使 cos≈0.76-0.79，显著度相对中位数未突峰）应返回空
-                noise_q_vec = [0.0, 1.0, 0.0]
-                with patch("memory.get_embedding", new=AsyncMock(return_value=noise_q_vec)):
-                    noisy_matched, _ = await memory.recall_memories("哈哈笑死打算调成5000字")
-                self.assertEqual(noisy_matched, [])
+            # 场景1：高基线但平坦分布的噪声查询（即使 cos≈0.76-0.79，显著度相对中位数未突峰）应返回空
+            noise_q_vec = [0.0, 1.0, 0.0]
+            with patch("memory.get_embedding", new=AsyncMock(return_value=noise_q_vec)):
+                noisy_matched, _ = await memory.recall_memories("哈哈笑死打算调成5000字")
+            self.assertEqual(noisy_matched, [])
 
-                # 场景2：明确命中话题，应只召回 true_hit 而过滤掉平庸噪声
-                with patch("memory.get_embedding", new=AsyncMock(return_value=query_vec)):
-                    matched, _ = await memory.recall_memories("前几天我们打台球谁赢了")
-                self.assertEqual([m["id"] for m in matched], ["true_hit"])
+            # 场景2：明确命中话题，应只召回 true_hit 而过滤掉平庸噪声
+            with patch("memory.get_embedding", new=AsyncMock(return_value=query_vec)):
+                matched, _ = await memory.recall_memories("前几天我们打台球谁赢了")
+            self.assertEqual([m["id"] for m in matched], ["true_hit"])
 
     async def test_chatroom_recall_does_not_boost_self_name_lumi(self):
         import chatroom
@@ -607,33 +637,30 @@ class ActiveMemoryRecallTests(unittest.IsolatedAsyncioTestCase):
         from pathlib import Path
 
         now = time.time()
-        with tempfile.TemporaryDirectory() as tmp:
-            db_path = Path(tmp) / "cr_recall.db"
-            with patch.object(database, "DB_PATH", db_path):
-                await database.init_db()
-                async with database.get_db() as db:
-                    await db.execute(
-                        "INSERT INTO chatroom_memories (id, room_id, scope, content, keywords, importance, embedding, created_at) "
-                        "VALUES (?, 'r1', 'connor', ?, ?, ?, ?, ?)",
-                        (
-                            "crm_noise_lumi",
-                            "2026-11-10，知和 Lumi 打台球并调侃他。",
-                            "2026-11-10,娱乐室,台球",
-                            0.5,
-                            memory._pack_embedding([0.65, 0.76]),
-                            now - 500000,
-                        ),
-                    )
-                    await db.commit()
+        async with _isolated_db(db_name="cr_recall.db"):
+            async with database.get_db() as db:
+                await db.execute(
+                    "INSERT INTO chatroom_memories (id, room_id, scope, content, keywords, importance, embedding, created_at) "
+                    "VALUES (?, 'r1', 'connor', ?, ?, ?, ?, ?)",
+                    (
+                        "crm_noise_lumi",
+                        "2026-11-10，知和 Lumi 打台球并调侃他。",
+                        "2026-11-10,娱乐室,台球",
+                        0.5,
+                        memory._pack_embedding([0.65, 0.76]),
+                        now - 500000,
+                    ),
+                )
+                await db.commit()
 
-                # vec_sim=0.65 -> score=0.449 < 0.50；旧逻辑会因“Lumi”白加 0.08 顶到 0.53
-                with patch("chatroom.get_embedding", new=AsyncMock(return_value=[1.0, 0.0])):
-                    recalled = await chatroom.recall_chatroom_memories(
-                        "Lumi~你今天跟岚聊了感觉怎么样呀？",
-                        scope="connor",
-                        min_results=0,
-                    )
-                self.assertEqual(recalled, [])
+            # vec_sim=0.65 -> score=0.449 < 0.50；旧逻辑会因“Lumi”白加 0.08 顶到 0.53
+            with patch("chatroom.get_embedding", new=AsyncMock(return_value=[1.0, 0.0])):
+                recalled = await chatroom.recall_chatroom_memories(
+                    "Lumi~你今天跟岚聊了感觉怎么样呀？",
+                    scope="connor",
+                    min_results=0,
+                )
+            self.assertEqual(recalled, [])
 
 
 class _FakeCursor:
