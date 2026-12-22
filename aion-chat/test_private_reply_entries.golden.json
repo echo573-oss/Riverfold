@@ -6,6 +6,10 @@
     "type": "start"
    },
    {
+    "text": "整理思路",
+    "type": "cli_status"
+   },
+   {
     "content": "好的。[DOC_READ:doc_1|info]",
     "type": "chunk"
    },
@@ -1029,11 +1033,214 @@
   ],
   "unused_script": 0
  },
+ "edit-fault": {
+  "sse": [
+   {
+    "id": "msg#1",
+    "type": "start"
+   },
+   {
+    "text": "整理思路",
+    "type": "cli_status"
+   },
+   {
+    "content": "先说一句。",
+    "type": "chunk"
+   }
+  ],
+  "timeline": [
+   [
+    "call",
+    "record_active",
+    {}
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "ai_feedback_rating": "",
+      "ai_feedback_reason": "",
+      "attachments": [],
+      "content": "再出个错试试",
+      "conv_id": "p",
+      "id": "msg#2",
+      "reasoning_content": "",
+      "role": "user",
+      "starred": 0
+     },
+     "type": "msg_updated"
+    }
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "conv_id": "p",
+      "id": "msg#3"
+     },
+     "type": "msg_deleted"
+    }
+   ],
+   [
+    "call",
+    "reset_patrol_timer",
+    {}
+   ],
+   [
+    "call",
+    "build_context",
+    {
+     "query_text": "再出个错试试",
+     "theater_rule": false,
+     "voice_runtime_text": "",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "instant_digest",
+    {
+     "recent": 3
+    }
+   ],
+   [
+    "call",
+    "build_recall_query",
+    {
+     "query_text": "再出个错试试"
+    }
+   ],
+   [
+    "call",
+    "working_memory.begin",
+    {
+     "reset": true,
+     "timeline": true,
+     "whisper": false
+    }
+   ],
+   [
+    "call",
+    "set_tts_fallback",
+    {
+     "enabled": false,
+     "voice": ""
+    }
+   ],
+   [
+    "call",
+    "cacl.turn",
+    {
+     "msg_id": "msg#2",
+     "query": "再出个错试试",
+     "skip": false
+    }
+   ],
+   [
+    "call",
+    "add_shared_post",
+    {
+     "text": "再出个错试试"
+    }
+   ],
+   [
+    "call",
+    "inject_private_mcp_context",
+    {
+     "conv_id": "p",
+     "text": "再出个错试试"
+    }
+   ],
+   [
+    "call",
+    "kitchen_stream",
+    {
+     "query": "再出个错试试",
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "study_reference",
+    {
+     "actors": [
+      "aion"
+     ],
+     "text": "再出个错试试"
+    }
+   ],
+   [
+    "call",
+    "stream_ai",
+    {
+     "cancel_event": true,
+     "max_tokens": null,
+     "mcp_context": true,
+     "model": "red",
+     "temperature": null,
+     "theater_block": false,
+     "voice_runtime": false
+    }
+   ],
+   [
+    "call",
+    "memory_search_check",
+    {
+     "original_question": "再出个错试试",
+     "profile_query": "再出个错试试",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "process_pat_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "postprocess_error_fallback",
+    {}
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "先说一句。",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "export",
+    {
+     "conv_id": "p"
+    }
+   ]
+  ],
+  "unused_script": 0
+ },
  "edit-params": {
   "sse": [
    {
     "id": "msg#1",
     "type": "start"
+   },
+   {
+    "text": "整理思路",
+    "type": "cli_status"
    },
    {
     "content": "好。",
@@ -1506,6 +1713,10 @@
    {
     "id": "msg#1",
     "type": "start"
+   },
+   {
+    "text": "整理思路",
+    "type": "cli_status"
    },
    {
     "content": "好的。[DOC_READ:doc_1|info]",
@@ -2421,6 +2632,10 @@
     "type": "start"
    },
    {
+    "text": "整理思路",
+    "type": "cli_status"
+   },
+   {
     "content": "好。",
     "type": "chunk"
    },
@@ -2790,11 +3005,177 @@
   ],
   "unused_script": 0
  },
+ "regen-fault": {
+  "sse": [
+   {
+    "id": "msg#1",
+    "type": "start"
+   },
+   {
+    "text": "整理思路",
+    "type": "cli_status"
+   },
+   {
+    "content": "先说一句。",
+    "type": "chunk"
+   }
+  ],
+  "timeline": [
+   [
+    "call",
+    "build_context",
+    {
+     "query_text": "再出个错试试",
+     "theater_rule": false,
+     "voice_runtime_text": "",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "instant_digest",
+    {
+     "recent": 3
+    }
+   ],
+   [
+    "call",
+    "build_recall_query",
+    {
+     "query_text": "再出个错试试"
+    }
+   ],
+   [
+    "call",
+    "working_memory.begin",
+    {
+     "reset": true,
+     "timeline": true,
+     "whisper": false
+    }
+   ],
+   [
+    "call",
+    "set_tts_fallback",
+    {
+     "enabled": false,
+     "voice": ""
+    }
+   ],
+   [
+    "call",
+    "cacl.turn",
+    {
+     "msg_id": "msg#2",
+     "query": "再出个错试试",
+     "skip": false
+    }
+   ],
+   [
+    "call",
+    "add_shared_post",
+    {
+     "text": "再出个错试试"
+    }
+   ],
+   [
+    "call",
+    "inject_private_mcp_context",
+    {
+     "conv_id": "p",
+     "text": "再出个错试试"
+    }
+   ],
+   [
+    "call",
+    "kitchen_stream",
+    {
+     "query": "再出个错试试",
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "study_reference",
+    {
+     "actors": [
+      "aion"
+     ],
+     "text": "再出个错试试"
+    }
+   ],
+   [
+    "call",
+    "stream_ai",
+    {
+     "cancel_event": true,
+     "max_tokens": null,
+     "mcp_context": true,
+     "model": "red",
+     "temperature": null,
+     "theater_block": false,
+     "voice_runtime": false
+    }
+   ],
+   [
+    "call",
+    "memory_search_check",
+    {
+     "original_question": "再出个错试试",
+     "profile_query": "再出个错试试",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "process_pat_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "postprocess_error_fallback",
+    {}
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "先说一句。",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "export",
+    {
+     "conv_id": "p"
+    }
+   ]
+  ],
+  "unused_script": 0
+ },
  "regen-group-trigger": {
   "sse": [
    {
     "id": "msg#1",
     "type": "start"
+   },
+   {
+    "text": "整理思路",
+    "type": "cli_status"
    },
    {
     "content": "好。",
@@ -3161,6 +3542,10 @@
    {
     "id": "msg#1",
     "type": "start"
+   },
+   {
+    "text": "整理思路",
+    "type": "cli_status"
    },
    {
     "content": "好。",
@@ -3566,6 +3951,10 @@
    {
     "id": "msg#1",
     "type": "start"
+   },
+   {
+    "text": "整理思路",
+    "type": "cli_status"
    },
    {
     "content": "好的。[DOC_READ:doc_1|info]",
@@ -4542,6 +4931,10 @@
     "type": "start"
    },
    {
+    "text": "整理思路",
+    "type": "cli_status"
+   },
+   {
     "content": "好。",
     "type": "chunk"
    },
@@ -4965,11 +5358,208 @@
   ],
   "unused_script": 0
  },
+ "send-fault": {
+  "sse": [
+   {
+    "id": "msg#1",
+    "type": "start"
+   },
+   {
+    "text": "整理思路",
+    "type": "cli_status"
+   },
+   {
+    "content": "先说一句。",
+    "type": "chunk"
+   }
+  ],
+  "timeline": [
+   [
+    "call",
+    "record_active",
+    {}
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "出个错试试",
+      "conv_id": "p",
+      "id": "msg#2",
+      "role": "user"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "reset_patrol_timer",
+    {}
+   ],
+   [
+    "call",
+    "consume_voice_call_runtime_block",
+    {
+     "prosody": null,
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "build_context",
+    {
+     "query_text": "出个错试试",
+     "theater_rule": false,
+     "voice_runtime_text": "",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "instant_digest",
+    {
+     "recent": 3
+    }
+   ],
+   [
+    "call",
+    "build_recall_query",
+    {
+     "query_text": "出个错试试"
+    }
+   ],
+   [
+    "call",
+    "working_memory.begin",
+    {
+     "reset": false,
+     "timeline": true,
+     "whisper": false
+    }
+   ],
+   [
+    "call",
+    "set_tts_fallback",
+    {
+     "enabled": false,
+     "voice": ""
+    }
+   ],
+   [
+    "call",
+    "cacl.turn",
+    {
+     "msg_id": "msg#2",
+     "query": "出个错试试",
+     "skip": false
+    }
+   ],
+   [
+    "call",
+    "add_shared_post",
+    {
+     "text": "出个错试试"
+    }
+   ],
+   [
+    "call",
+    "inject_private_mcp_context",
+    {
+     "conv_id": "p",
+     "text": "出个错试试"
+    }
+   ],
+   [
+    "call",
+    "kitchen_stream",
+    {
+     "query": "出个错试试",
+     "scope": "private"
+    }
+   ],
+   [
+    "call",
+    "study_reference",
+    {
+     "actors": [
+      "aion"
+     ],
+     "text": "出个错试试"
+    }
+   ],
+   [
+    "call",
+    "stream_ai",
+    {
+     "cancel_event": true,
+     "max_tokens": null,
+     "mcp_context": true,
+     "model": "red",
+     "temperature": null,
+     "theater_block": false,
+     "voice_runtime": false
+    }
+   ],
+   [
+    "call",
+    "memory_search_check",
+    {
+     "original_question": "出个错试试",
+     "profile_query": "出个错试试",
+     "whisper_mode": false
+    }
+   ],
+   [
+    "call",
+    "process_pat_commands",
+    {
+     "sender": "aion",
+     "source_id": "p",
+     "source_msg_id": "msg#1",
+     "source_type": "private"
+    }
+   ],
+   [
+    "call",
+    "postprocess_error_fallback",
+    {}
+   ],
+   [
+    "ws",
+    {
+     "data": {
+      "attachments": [],
+      "content": "先说一句。",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "type": "msg_created"
+    }
+   ],
+   [
+    "call",
+    "export",
+    {
+     "conv_id": "p"
+    }
+   ]
+  ],
+  "unused_script": 0
+ },
  "send-params": {
   "sse": [
    {
     "id": "msg#1",
     "type": "start"
+   },
+   {
+    "text": "整理思路",
+    "type": "cli_status"
    },
    {
     "content": "好。",
@@ -5438,6 +6028,10 @@
     "type": "start"
    },
    {
+    "text": "整理思路",
+    "type": "cli_status"
+   },
+   {
     "content": "好。",
     "type": "chunk"
    },
@@ -5880,6 +6474,10 @@
    {
     "id": "msg#1",
     "type": "start"
+   },
+   {
+    "text": "整理思路",
+    "type": "cli_status"
    },
    {
     "content": "好，帮你一把。",
@@ -6366,6 +6964,10 @@
    {
     "id": "msg#1",
     "type": "start"
+   },
+   {
+    "text": "整理思路",
+    "type": "cli_status"
    },
    {
     "content": "好。",

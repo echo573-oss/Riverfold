@@ -38,6 +38,8 @@ ALL_TAGS = ("好的。[MUSIC:晴天][TOY:3][PET:wave][CAM_CHECK][查看动态:4]
             "[剧场属性：力量 +2][剧场道具：火把]")
 THEATER_TAGS = "好，帮你一把。[剧场属性：力量 +2][剧场属性：hp -5][剧场道具：火把]"
 THEATER_ID = "b1-theater"
+FAULT_REPLY = "先说一句。[MEMORY:不会被记下]"
+FAULT_SCENARIOS = ("send-fault", "edit-fault", "regen-fault")
 MCP_MARK = "[MCP 回执标记]"
 VOICE_MARK = "[通话运行时标记]"
 WORLD = dict(ai_name="甲", user_name="读者", ai_persona="折纸", user_persona="看海",
@@ -163,6 +165,7 @@ async def capture(target: Path) -> dict:
     from future_letters import aionshome_adapter
     from routes import chat, moments
     from study import chat_context
+    from ai_providers import CLI_STATUS_PREFIX
     from context_blocks import ContextSegment, CTX_RULES, CTX_MEMORY
 
     class Clock:
@@ -178,7 +181,7 @@ async def capture(target: Path) -> dict:
     timeline: list = []
     sock = _FakeSocket(timeline)
     script: list = []
-    state = {"voice_runtime": ""}
+    state = {"voice_runtime": "", "fault": False}
 
     def rec(name, **fields):
         timeline.append(["call", name, fields])
@@ -195,6 +198,8 @@ async def capture(target: Path) -> dict:
         if not script:
             raise AssertionError("脚本之外的模型调用")
         text = script.pop(0)
+        # 命令行线路先报一段进度：客户端要收到 cli_status，正文里不能出现。
+        yield CLI_STATUS_PREFIX + "整理思路"
         half = max(1, len(text) // 2)
         yield text[:half]
         yield text[half:]
@@ -274,6 +279,12 @@ async def capture(target: Path) -> dict:
     async def memory_search(text, **kwargs):
         rec("memory_search_check", **{k: kwargs[k] for k in ("original_question", "whisper_mode", "profile_query")})
         return False
+
+    async def faulty_pat(text, **kwargs):
+        rec("process_pat_commands", **kwargs)
+        if state["fault"]:
+            raise RuntimeError("b1 注入：后处理出错")
+        return text
 
     async def round_aware_rps(text, **kwargs):
         rec("process_rps_commands", round=chat.reply_round_id.get(), **kwargs)
@@ -361,7 +372,8 @@ async def capture(target: Path) -> dict:
         fix(chat, "_save_reply_after_postprocess_error", wrap(
             "postprocess_error_fallback", chat._save_reply_after_postprocess_error, lambda *a, **k: {}))
         # 标签处理器：全部换成记录替身。
-        for name in ("process_pat_commands", "process_game_invites", "process_compositions",
+        fix(chat, "process_pat_commands", faulty_pat)
+        for name in ("process_game_invites", "process_compositions",
                      "process_delegation_commands", "process_band_vibration", "process_hug_pillow_commands",
                      "process_schedule_commands", "_process_home_commands", "_process_private_wechat_commands",
                      "_process_wish_commands", "process_widget_control_commands"):
@@ -435,15 +447,18 @@ async def capture(target: Path) -> dict:
 
         result = {}
 
-        async def scenario(name, replies, request, *, voice_runtime=""):
+        async def scenario(name, replies, request, *, voice_runtime="", fault=False):
             clock.now += 60
             norm.reset()
             timeline.clear()
             script[:] = list(replies)
-            state["voice_runtime"] = voice_runtime
-            response = await request()
-            sse = await read(response)
-            await drain()
+            state.update(voice_runtime=voice_runtime, fault=fault)
+            try:
+                response = await request()
+                sse = await read(response)
+                await drain()
+            finally:
+                state["fault"] = False
             trace = {"sse": _collapse([_slim(e) for e in sse]), "timeline": list(timeline),
                      "unused_script": len(script)}
             if name == "send-theater":
@@ -498,6 +513,10 @@ async def capture(target: Path) -> dict:
             return await chat.regenerate_message("p")
 
         await scenario("regen-group-trigger", [PLAIN], regen_after_group_message)
+        # 后处理出错：三个入口都只兜底保存正文，后面的动作一律不执行（B0 的 H1）。
+        await scenario("send-fault", [FAULT_REPLY], send("出个错试试"), fault=True)
+        await scenario("edit-fault", [FAULT_REPLY], lambda: edit_last("再出个错试试"), fault=True)
+        await scenario("regen-fault", [FAULT_REPLY], lambda: regen(), fault=True)
         return result
 
 
@@ -547,10 +566,29 @@ class PrivateReplyEntriesTest(unittest.TestCase):
 
     def test_every_scenario_runs_the_whole_chain(self):
         for name, sc in trace().items():
+            if name in FAULT_SCENARIOS:
+                continue
             with self.subTest(scenario=name):
                 self.assertFalse(_calls("postprocess_error_fallback", name))
                 self.assertEqual(sc["unused_script"], 0)
                 self.assertTrue(_calls("export", name))
+
+    def test_cli_status_reaches_the_client_for_every_entry(self):
+        for name, sc in trace().items():
+            with self.subTest(scenario=name):
+                self.assertIn({"type": "cli_status", "text": "整理思路"}, sc["sse"])
+                self.assertNotIn("整理思路", "".join(e.get("content", "") for e in sc["sse"] if e["type"] == "chunk"))
+
+    def test_every_entry_falls_back_when_postprocessing_fails(self):
+        """后处理某一步出错时，三个入口都兜底保存已生成的正文，之后的动作不再执行。"""
+        for name in FAULT_SCENARIOS:
+            with self.subTest(scenario=name):
+                self.assertEqual(len(_calls("postprocess_error_fallback", name)), 1)
+                saved = [e[1]["data"] for e in trace()[name]["timeline"]
+                         if e[0] == "ws" and e[1]["type"] == "msg_created" and e[1]["data"]["role"] == "assistant"]
+                self.assertEqual([m["content"] for m in saved], ["先说一句。"])
+                self.assertFalse(_calls("process_rps_commands", name))
+                self.assertFalse(_calls("prepare_memory_records", name))
 
     def test_request_parameters_reach_the_model_and_tts(self):
         for entry in ("send-params", "edit-params", "regen-params"):
