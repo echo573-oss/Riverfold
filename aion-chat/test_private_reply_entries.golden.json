@@ -223,8 +223,8 @@
     "call",
     "build_context",
     {
+     "extra_rules": [],
      "query_text": "帮我安排一下吧",
-     "theater_rule": false,
      "voice_runtime_text": "",
      "whisper_mode": false
     }
@@ -1090,8 +1090,8 @@
     "call",
     "build_context",
     {
+     "extra_rules": [],
      "query_text": "再出个错试试",
-     "theater_rule": false,
      "voice_runtime_text": "",
      "whisper_mode": false
     }
@@ -1301,8 +1301,8 @@
     "call",
     "build_context",
     {
+     "extra_rules": [],
      "query_text": "再说说话",
-     "theater_rule": false,
      "voice_runtime_text": "",
      "whisper_mode": true
     }
@@ -1838,8 +1838,8 @@
     "call",
     "build_context",
     {
+     "extra_rules": [],
      "query_text": "帮我安排一下吧",
-     "theater_rule": false,
      "voice_runtime_text": "",
      "whisper_mode": false
     }
@@ -2650,8 +2650,8 @@
     "call",
     "build_context",
     {
+     "extra_rules": [],
      "query_text": "快点说",
-     "theater_rule": false,
      "voice_runtime_text": "",
      "whisper_mode": false
     }
@@ -3025,8 +3025,8 @@
     "call",
     "build_context",
     {
+     "extra_rules": [],
      "query_text": "再出个错试试",
-     "theater_rule": false,
      "voice_runtime_text": "",
      "whisper_mode": false
     }
@@ -3192,8 +3192,8 @@
     "call",
     "build_context",
     {
+     "extra_rules": [],
      "query_text": "群里说一句",
-     "theater_rule": false,
      "voice_runtime_text": "",
      "whisper_mode": false
     }
@@ -3562,8 +3562,8 @@
     "call",
     "build_context",
     {
+     "extra_rules": [],
      "query_text": "再说说话",
-     "theater_rule": false,
      "voice_runtime_text": "",
      "whisper_mode": true
     }
@@ -4114,8 +4114,8 @@
     "call",
     "build_context",
     {
+     "extra_rules": [],
      "query_text": "帮我安排一下",
-     "theater_rule": false,
      "voice_runtime_text": "",
      "whisper_mode": false
     }
@@ -4980,8 +4980,8 @@
     "call",
     "build_context",
     {
+     "extra_rules": [],
      "query_text": "快点说",
-     "theater_rule": false,
      "voice_runtime_text": "",
      "whisper_mode": false
     }
@@ -5409,8 +5409,8 @@
     "call",
     "build_context",
     {
+     "extra_rules": [],
      "query_text": "出个错试试",
-     "theater_rule": false,
      "voice_runtime_text": "",
      "whisper_mode": false
     }
@@ -5614,8 +5614,8 @@
     "call",
     "build_context",
     {
+     "extra_rules": [],
      "query_text": "说说话",
-     "theater_rule": false,
      "voice_runtime_text": "",
      "whisper_mode": true
     }
@@ -6077,8 +6077,8 @@
     "call",
     "build_context",
     {
+     "extra_rules": [],
      "query_text": "来猜拳",
-     "theater_rule": false,
      "voice_runtime_text": "",
      "whisper_mode": false
     }
@@ -6567,8 +6567,10 @@
     "call",
     "build_context",
     {
+     "extra_rules": [
+      "[剧场·场外求助]\n你的伴侣正在玩「奥罗斯幽林」TRPG游戏，以下是当前状态：\n[玩家状态] HP: 80/100\n  力量:3 敏捷:3 智力:3 魅力:3 幸运:3\n[道具背包] 火把×1\n[轮次] 第1/20轮\n\n【当前剧情】\n【第1轮】\n林间起雾。\n\n【当前面临的选项】\nA. 点火（智力 DC8）\n\n如果你愿意帮助，可以在回复中使用以下指令（可多个）：\n- [剧场属性：属性名 +N] 或 [剧场属性：属性名 -N]  修改属性（属性名可以是：hp、力量、敏捷、智力、魅力、幸运）\n- [剧场道具：道具名]  赠送道具"
+     ],
      "query_text": "帮我过这关",
-     "theater_rule": true,
      "voice_runtime_text": "",
      "whisper_mode": false
     }
@@ -7017,8 +7019,8 @@
     "call",
     "build_context",
     {
+     "extra_rules": [],
      "query_text": "通话里说",
-     "theater_rule": false,
      "voice_runtime_text": "[通话运行时标记]",
      "whisper_mode": false
     }

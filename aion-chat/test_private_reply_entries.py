@@ -347,8 +347,9 @@ async def capture(target: Path) -> dict:
         fix(native_working_memory, "commit", working_memory_commit)
         fix(chat, "_build_private_context_messages", wrap(
             "build_context", chat._build_private_context_messages,
+            # 剧场场外求助的规则原文整段录下：收敛时搬动这段代码，文字一个字都不能变。
             lambda **kw: dict(whisper_mode=kw.get("whisper_mode"), query_text=kw.get("query_text"),
-                              theater_rule=any("[剧场·场外求助]" in r for r in kw.get("extra_rules") or ()),
+                              extra_rules=list(kw.get("extra_rules") or ()),
                               voice_runtime_text=kw.get("voice_runtime_text", ""))))
         fix(chat, "_build_recall_query", (lambda original: lambda *a, **kw: (
             rec("build_recall_query", query_text=kw.get("query_text")), original(*a, **kw))[1])(chat._build_recall_query))
@@ -602,6 +603,10 @@ class PrivateReplyEntriesTest(unittest.TestCase):
     def test_theater_assist_only_rides_on_send(self):
         sc = trace()["send-theater"]
         self.assertEqual([c["theater_block"] for c in _calls("stream_ai", "send-theater")], [True])
+        rules = [c["extra_rules"] for c in _calls("build_context", "send-theater")]
+        self.assertEqual(len(rules), 1)
+        self.assertTrue(rules[0][0].startswith("[剧场·场外求助]"))
+        self.assertIn("【当前面临的选项】\nA. 点火（智力 DC8）", rules[0][0])
         updates = [e for e in sc["sse"] if e["type"] == "theater_update"]
         self.assertEqual([u["updates"] for u in updates], [[{"type": "stat", "name": "力量", "value": 2},
                                                            {"type": "stat", "name": "HP", "value": -5},
