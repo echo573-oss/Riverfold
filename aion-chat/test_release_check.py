@@ -79,11 +79,42 @@ def test_static_rejects_a_stale_duplicate_next_to_valid_reference(gate, tmp_path
     (1, "RESULT: PASS (1.00s)\n", False),
 ])
 def test_fast_requires_exit_code_and_actual_result(gate, monkeypatch, code, stdout, expected):
-    def run(args, *, stdout: object, **_):
-        assert args[-2:] == ["-Profile", "fast"]
-        stdout.write(report.encode("utf-8"))
-        return subprocess.CompletedProcess(args, code)
+    class FakeProc:
+        pid = 12345
+
+        def __init__(self, args, *, stdout: object, **_):
+            assert args[-2:] == ["-Profile", "fast"]
+            stdout.write(report.encode("utf-8"))
+
+        def wait(self, timeout=None):
+            return code
 
     report = stdout
-    monkeypatch.setattr(gate.subprocess, "run", run)
+    monkeypatch.setattr(gate.subprocess, "Popen", FakeProc)
     assert gate.check_fast() is expected
+
+
+def test_fast_timeout_kills_process_tree_and_fails(gate, monkeypatch, capsys):
+    killed = []
+
+    class HangingProc:
+        pid = 54321
+
+        def __init__(self, args, *, stdout: object, **_):
+            stdout.write(b"partial output\n")
+
+        def wait(self, timeout=None):
+            if timeout == 900:
+                raise subprocess.TimeoutExpired("fast", timeout)
+            return 1
+
+        def kill(self):
+            killed.append("kill")
+
+    monkeypatch.setattr(gate.subprocess, "Popen", HangingProc)
+    monkeypatch.setattr(gate, "_kill_process_tree", lambda pid: killed.append(("tree", pid)))
+    assert gate.check_fast() is False
+    assert ("tree", 54321) in killed
+    out = capsys.readouterr().out
+    assert "partial output" in out
+    assert "超时" in out

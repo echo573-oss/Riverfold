@@ -337,6 +337,51 @@ async def bad(db, message):
             )
             self.assertEqual(ok_vs, [])
 
+    def test_forbidden_paths_case_insensitive_and_extra_secrets(self) -> None:
+        violations = self.guard.check_forbidden_paths([
+            "Aion-Chat/Data/chat.db",
+            "aion-chat/.ENV",
+            "AION-CHAT/_ondemand_tts_backup/voice.py",
+            "certs/SERVER.KEY",
+        ])
+        self.assertEqual(len(violations), 4)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_proj = "sk-proj-" + ("a1B2c3D4" * 3)
+            fake_gh = "github_pat_" + ("Z9y8X7w6" * 4)
+            fake_aws = "AKIA" + "1234567890ABCDEF"
+            # 分段拼接避免触发仓库自身扫描
+            fake_pem = "-----BEGIN " + "RSA PRIVATE KEY-----"
+            self._write(
+                root,
+                "aion-chat/leak_extra.py",
+                f'A="{fake_proj}"\nB="{fake_gh}"\nC="{fake_aws}"\nD="{fake_pem}"\n',
+            )
+            hits = self.guard.check_private_info(root, ["aion-chat/leak_extra.py"])
+            self.assertEqual(len(hits), 4)
+
+    def test_read_text_decodes_utf16_and_checks_secrets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_key = "sk-" + ("A1b2C3d4E5" * 3)
+            target = root / "aion-chat" / "u16.py"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(f'KEY = "{fake_key}"\n'.encode("utf-16"))
+            hits = self.guard.check_private_info(root, ["aion-chat/u16.py"])
+            self.assertEqual(len(hits), 1)
+
+    def test_git_failure_and_corrupt_baseline_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bad_baseline = root / "baseline.json"
+            bad_baseline.write_text("{broken json", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                self.guard.load_baseline(bad_baseline)
+            # 在非 Git 目录跑 --staged 必须返回非零，绝不能静默输出 0 处问题通过
+            rc = self.guard.main(["--repo-root", str(root), "--staged"])
+            self.assertEqual(rc, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

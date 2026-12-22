@@ -49,8 +49,11 @@ BARE_SQLITE_RE = re.compile(r"""\bsqlite3\.connect\s*\([^)]*\b(?:DB_PATH|LOG_DB_
 IPV4_RE = re.compile(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)")
 API_KEY_PATTERNS = (
     ("openai-like-key", re.compile(r"\bsk-[A-Za-z0-9]{20,}\b")),
-    ("github-pat", re.compile(r"\bghp_[A-Za-z0-9]{30,}\b")),
+    ("openai-scoped-key", re.compile(r"\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}")),
+    ("github-pat", re.compile(r"\b(?:github_pat_|gh[ousr]_)[A-Za-z0-9_]{30,}")),
     ("google-api-key", re.compile(r"\bAIzaSy[A-Za-z0-9_-]{30,}\b")),
+    ("aws-access-key", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
+    ("private-key-header", re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")),
 )
 PRIVATE_USER_PATH_RE = re.compile(
     r"""[A-Za-z]:\\+Users\\+([^\\\s"'`<>]+)\\+""",
@@ -103,7 +106,7 @@ def _norm_rel(path: str) -> str:
     return path.replace("\\", "/").lstrip("./")
 
 
-def _run_git(repo_root: Path, args: list[str]) -> list[str]:
+def _run_git(repo_root: Path, args: list[str], *, strict: bool = False) -> list[str]:
     try:
         proc = subprocess.run(
             ["git", *args],
@@ -114,9 +117,14 @@ def _run_git(repo_root: Path, args: list[str]) -> list[str]:
             errors="replace",
             timeout=60,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as exc:
+        if strict:
+            raise RuntimeError(f"git 命令执行失败（git {' '.join(args)}）：{exc}") from exc
         return []
     if proc.returncode != 0:
+        if strict:
+            detail = (proc.stderr or proc.stdout).strip()
+            raise RuntimeError(f"git 命令返回非零（{proc.returncode}）：git {' '.join(args)} — {detail}")
         return []
     return [_norm_rel(line.strip()) for line in proc.stdout.splitlines() if line.strip()]
 
@@ -137,6 +145,10 @@ def _read_text(path: Path) -> str | None:
         raw = path.read_bytes()
     except OSError:
         return None
+    if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+        return raw.decode("utf-16", errors="replace")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig", errors="replace")
     if b"\x00" in raw:
         return None
     try:
@@ -157,8 +169,9 @@ def _load_bump_module(bump_script: Path):
 def check_forbidden_paths(targets: Iterable[str]) -> list[Violation]:
     violations: list[Violation] = []
     for rel in targets:
-        if rel.startswith("aion-chat/data/"):
-            if rel in ALLOWED_DATA_PATHS or rel.endswith("/.gitkeep"):
+        low = rel.lower()
+        if low.startswith("aion-chat/data/"):
+            if low in ALLOWED_DATA_PATHS or low.endswith("/.gitkeep"):
                 continue
             violations.append(Violation(
                 rule="forbidden_paths",
@@ -169,7 +182,7 @@ def check_forbidden_paths(targets: Iterable[str]) -> list[Violation]:
             ))
             continue
 
-        if rel.startswith(".codex-attachments/"):
+        if low.startswith(".codex-attachments/"):
             violations.append(Violation(
                 rule="forbidden_paths",
                 path=rel,
@@ -179,7 +192,7 @@ def check_forbidden_paths(targets: Iterable[str]) -> list[Violation]:
             ))
             continue
 
-        if rel.startswith("aion-chat/_ondemand_tts_backup/"):
+        if low.startswith("aion-chat/_ondemand_tts_backup/"):
             violations.append(Violation(
                 rule="forbidden_paths",
                 path=rel,
@@ -189,7 +202,7 @@ def check_forbidden_paths(targets: Iterable[str]) -> list[Violation]:
             ))
             continue
 
-        if ENV_SECRET_RE.search(rel) and not rel.endswith(".env.example"):
+        if ENV_SECRET_RE.search(low) and not low.endswith(".env.example"):
             violations.append(Violation(
                 rule="forbidden_paths",
                 path=rel,
@@ -199,7 +212,7 @@ def check_forbidden_paths(targets: Iterable[str]) -> list[Violation]:
             ))
             continue
 
-        if KEY_FILE_RE.search(rel):
+        if KEY_FILE_RE.search(low):
             violations.append(Violation(
                 rule="forbidden_paths",
                 path=rel,
@@ -209,7 +222,7 @@ def check_forbidden_paths(targets: Iterable[str]) -> list[Violation]:
             ))
             continue
 
-        if "/" not in rel and ROOT_SCRATCH_RE.match(rel):
+        if "/" not in low and ROOT_SCRATCH_RE.match(low):
             violations.append(Violation(
                 rule="forbidden_paths",
                 path=rel,
@@ -573,7 +586,9 @@ def check_static_versions(
     if not static_targets:
         return []
 
-    bump_script = DEFAULT_REPO_ROOT / "scripts" / "bump-static-versions.py"
+    bump_script = repo_root / "scripts" / "bump-static-versions.py"
+    if not bump_script.is_file():
+        bump_script = DEFAULT_REPO_ROOT / "scripts" / "bump-static-versions.py"
     if not bump_script.is_file():
         return []
     bump = _load_bump_module(bump_script)
@@ -640,10 +655,11 @@ def load_baseline(path: Path) -> set[str]:
         return set()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return set()
-    items = data.get("debt", []) if isinstance(data, dict) else []
-    return {str(item) for item in items if isinstance(item, str)}
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"基线欠账文件损坏或无法读取：{path} — {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("debt", []), list):
+        raise RuntimeError(f"基线欠账文件格式非法（应为含 debt 数组的 JSON 对象）：{path}")
+    return {str(item) for item in data.get("debt", []) if isinstance(item, str)}
 
 
 def save_baseline(path: Path, fingerprints: list[str]) -> None:
@@ -657,13 +673,13 @@ def save_baseline(path: Path, fingerprints: list[str]) -> None:
 
 def collect_targets(repo_root: Path, args: argparse.Namespace) -> tuple[list[str], bool]:
     if args.all:
-        tracked = _run_git(repo_root, ["ls-files"])
-        if tracked:
-            return tracked, True
+        if (repo_root / ".git").exists():
+            return _run_git(repo_root, ["ls-files"], strict=True), True
         files = [
             _norm_rel(str(p.relative_to(repo_root)))
             for p in repo_root.rglob("*")
-            if p.is_file() and ".git/" not in f"{_norm_rel(str(p.relative_to(repo_root)))}/"
+            if p.is_file()
+            and not any(_norm_rel(str(p.relative_to(repo_root))).startswith(prefix) for prefix in SKIP_TEXT_PREFIXES)
         ]
         return sorted(files), True
 
@@ -681,7 +697,7 @@ def collect_targets(repo_root: Path, args: argparse.Namespace) -> tuple[list[str
             normalized.append(rel)
         return normalized, False
 
-    staged = _run_git(repo_root, ["diff", "--cached", "--name-only", "--diff-filter=ACMR"])
+    staged = _run_git(repo_root, ["diff", "--cached", "--name-only", "--diff-filter=ACMR"], strict=True)
     return staged, False
 
 
@@ -737,37 +753,45 @@ def main(argv: list[str] | None = None) -> int:
         print("错误：--update-baseline 只能与 --all 一起使用。", file=sys.stderr)
         return 2
 
-    targets, all_mode = collect_targets(repo_root, args)
+    try:
+        targets, all_mode = collect_targets(repo_root, args)
+    except RuntimeError as exc:
+        print(f"质检无法完成：{exc}", file=sys.stderr)
+        return 2
     if not targets:
         print("待检查文件为空，跳过（0 处问题）。")
         return 0
 
-    if args.update_baseline:
-        raw_violations, _ = run_checks(repo_root, targets, all_mode=True, baseline_path=None)
-        hard_errors = [v for v in raw_violations if v.fingerprint is None]
-        if hard_errors:
-            print("发现不可记为欠账的零容忍违规，拒绝生成基线：", file=sys.stderr)
-            for item in hard_errors:
-                print(f"  {item.format_line()}", file=sys.stderr)
-            return 1
-        new_debt = {v.fingerprint for v in raw_violations if v.fingerprint}
-        old_debt = load_baseline(baseline_path)
-        added = sorted(new_debt - old_debt)
-        if old_debt and added and not args.allow_increase:
-            print("错误：检测到新增违规条目，欠账只许减少不允许增加：", file=sys.stderr)
-            for fp in added:
-                print(f"  + {fp}", file=sys.stderr)
-            return 1
-        save_baseline(baseline_path, sorted(new_debt))
-        print(f"已更新基线 {baseline_path}（共 {len(new_debt)} 条存量欠账）。")
-        return 0
+    try:
+        if args.update_baseline:
+            raw_violations, _ = run_checks(repo_root, targets, all_mode=True, baseline_path=None)
+            hard_errors = [v for v in raw_violations if v.fingerprint is None]
+            if hard_errors:
+                print("发现不可记为欠账的零容忍违规，拒绝生成基线：", file=sys.stderr)
+                for item in hard_errors:
+                    print(f"  {item.format_line()}", file=sys.stderr)
+                return 1
+            new_debt = {v.fingerprint for v in raw_violations if v.fingerprint}
+            old_debt = load_baseline(baseline_path)
+            added = sorted(new_debt - old_debt)
+            if old_debt and added and not args.allow_increase:
+                print("错误：检测到新增违规条目，欠账只许减少不允许增加：", file=sys.stderr)
+                for fp in added:
+                    print(f"  + {fp}", file=sys.stderr)
+                return 1
+            save_baseline(baseline_path, sorted(new_debt))
+            print(f"已更新基线 {baseline_path}（共 {len(new_debt)} 条存量欠账）。")
+            return 0
 
-    violations, debt_hits = run_checks(
-        repo_root,
-        targets,
-        all_mode=all_mode,
-        baseline_path=baseline_path,
-    )
+        violations, debt_hits = run_checks(
+            repo_root,
+            targets,
+            all_mode=all_mode,
+            baseline_path=baseline_path,
+        )
+    except RuntimeError as exc:
+        print(f"质检无法完成：{exc}", file=sys.stderr)
+        return 2
     if violations:
         print(f"质检未通过：发现 {len(violations)} 处问题（检查文件 {len(targets)} 个）：")
         for item in violations:

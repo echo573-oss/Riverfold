@@ -2,7 +2,9 @@
 """一键本地发布门禁；不发布，不访问正式数据库。"""
 from __future__ import annotations
 
+import datetime
 import importlib.util
+import os
 import re
 import subprocess
 import sys
@@ -22,12 +24,6 @@ PRIVATE_NAME = re.compile(
     r"|(?:19|20)\d{2}[-_.]\d{2}[-_.]\d{2}(?:[ _-](?:日记|diary|journal))?\.md)$"
     r"|\.(?:pem|key|p12|pfx|ppk|jks|keystore|sqlite3?|db|log)(?:[.-].*)?$",
     re.IGNORECASE,
-)
-EXTRA_SECRETS = (
-    ("私钥头", re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")),
-    ("OpenAI 密钥", re.compile(r"\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}")),
-    ("GitHub 令牌", re.compile(r"\b(?:github_pat_|gh[ousr]_)[A-Za-z0-9_]{30,}")),
-    ("AWS 访问密钥 ID", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
 )
 
 
@@ -114,15 +110,54 @@ def credential_findings(data: bytes, patterns) -> set[tuple[int, str]]:
     }
 
 
+def _kill_process_tree(pid: int) -> None:
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                capture_output=True, timeout=10, check=False,
+            )
+        except Exception:
+            pass
+
+
+def _git_meta(root: Path) -> tuple[str, str, int]:
+    commit = "unknown"
+    dirty = "unknown"
+    staged = 0
+    try:
+        head = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=root,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+        )
+        if head.returncode == 0 and head.stdout.strip():
+            commit = head.stdout.strip()
+        st = subprocess.run(
+            ["git", "status", "--porcelain"], cwd=root,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+        )
+        if st.returncode == 0:
+            lines = [ln for ln in st.stdout.splitlines() if ln.strip()]
+            dirty = "true" if lines else "false"
+            staged = sum(1 for ln in lines if len(ln) >= 2 and ln[0] not in (" ", "?"))
+    except Exception:
+        pass
+    return commit, dirty, staged
+
+
 def check_private(root: Path, index, sources: list[str], issues, guard) -> bool:
-    patterns = guard.API_KEY_PATTERNS + EXTRA_SECRETS
+    patterns = guard.API_KEY_PATTERNS
     found = list(issues)
     with_blobs = index_blobs(root, (index[rel][1] for rel in sources))
     for rel, staged in zip(sources, with_blobs, strict=True):
-        working = (root / rel).read_bytes()
+        target = root / rel
         findings = credential_findings(staged, patterns)
-        if working.replace(b"\r\n", b"\n") != staged:
-            findings.update(credential_findings(working, patterns))
+        if target.is_file():
+            working = target.read_bytes()
+            if working.replace(b"\r\n", b"\n") != staged:
+                findings.update(credential_findings(working, patterns))
+        else:
+            found.append(f"{rel}：跟踪文件在工作区缺失（仅检查暂存版本）")
         for number, label in sorted(findings):
             found.append(f"{rel}:{number}：疑似 {label}（不显示内容）")
     for item in found:
@@ -151,24 +186,34 @@ def check_static(bump, safe: set[str]) -> bool:
 def check_fast() -> bool:
     # Gradle 常驻进程可能继承 stdout；用临时文件而非管道等待快测报告。
     temp_root = Path(ROOT.anchor) / "Temp"
+    cmd = [
+        "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", str(ROOT / "scripts" / "run-tests.ps1"), "-Profile", "fast",
+    ]
     with tempfile.TemporaryFile(dir=temp_root if temp_root.is_dir() else None) as output:
+        proc = subprocess.Popen(cmd, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT)
         try:
-            result = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                 "-File", str(ROOT / "scripts" / "run-tests.ps1"), "-Profile", "fast"],
-                cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, timeout=900,
-            )
+            returncode = proc.wait(timeout=900)
         except subprocess.TimeoutExpired:
+            _kill_process_tree(proc.pid)
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
             output.seek(0)
             report = output.read().decode("utf-8", errors="replace")
             if report.strip():
                 print(report.rstrip())
-            print("  快测 fast 超过 900s 超时，已按失败处理。")
+            print("  快测 fast 超过 900s 超时，已终止进程树并按失败处理。")
             return False
         output.seek(0)
         report = output.read().decode("utf-8", errors="replace")
     print(report.rstrip())
-    return result.returncode == 0 and any(
+    return returncode == 0 and any(
         line.startswith("RESULT: PASS (") for line in report.splitlines()
     )
 
@@ -209,6 +254,7 @@ def main() -> int:
         return check_fast()
 
     rows = []
+    started_at = datetime.datetime.now().astimezone().isoformat()
     total = time.perf_counter()
     for title, check in (
         ("守卫检查", guard_check),
@@ -232,8 +278,14 @@ def main() -> int:
             status = f"\033[31m{status}\033[0m"
         print(f"{title} | {status} | {elapsed:.2f}s")
     passed = all(ok for _, ok, _ in rows)
+    commit, dirty, staged = _git_meta(ROOT)
+    exit_code = 0 if passed else 1
+    print(
+        f"META: commit={commit} dirty={dirty} staged={staged} "
+        f"started={started_at} exit={exit_code}"
+    )
     print(f"RESULT: {'PASS' if passed else 'FAIL'} ({time.perf_counter() - total:.2f}s)")
-    return 0 if passed else 1
+    return exit_code
 
 
 if __name__ == "__main__":
