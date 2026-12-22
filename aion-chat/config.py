@@ -196,6 +196,12 @@ def get_key(provider: str) -> str:
         return _clean_text(SETTINGS.get("deepseek_key", "")) or _clean_text(os.getenv("DEEPSEEK_API_KEY", ""))
     if provider == "minimax":
         return _clean_text(SETTINGS.get("minimax_tts_key", "")) or _clean_text(os.getenv("MINIMAX_API_KEY", ""))
+    if provider == "dtmaas":
+        return (
+            _clean_text(SETTINGS.get("dtmaas_key", ""))
+            or _clean_text(os.getenv("AIONSHOME_DTMAAS_API_KEY", ""))
+            or _clean_text(os.getenv("DTMAAS_API_KEY", ""))
+        )
     if provider == "fish":
         return SETTINGS.get("fish_tts_key", "")
     return SETTINGS.get("siliconflow_key", "")
@@ -601,6 +607,30 @@ BUILTIN_MODELS = {
     "MiniMax M4": {
         "provider": "minimax",
         "model": "MiniMax-M4",
+        "vision": False,
+        "audio": False,
+        "video": False,
+        "working_memory": True,
+    },
+    "DTMaaS · DeepSeek V4 Pro": {
+        "provider": "dtmaas",
+        "model": "deepseek-v4-pro-0813",
+        "vision": False,
+        "audio": False,
+        "video": False,
+        "working_memory": True,
+    },
+    "DTMaaS · GLM-5.4": {
+        "provider": "dtmaas",
+        "model": "glm-5.4",
+        "vision": False,
+        "audio": False,
+        "video": False,
+        "working_memory": True,
+    },
+    "DTMaaS · GLM-5.2": {
+        "provider": "dtmaas",
+        "model": "glm-5.2",
         "vision": False,
         "audio": False,
         "video": False,

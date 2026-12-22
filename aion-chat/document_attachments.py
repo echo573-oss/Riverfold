@@ -281,7 +281,7 @@ def model_context_tokens(model_key: str = "") -> int:
         return 200_000
     if any(tok in combined for tok in ("claude", "302.ai", "codex", "gpt-5", "gpt-4.1", "o3", "o4")):
         return 180_000
-    if any(tok in combined for tok in ("deepseek", "minimax", "kimi", "qwen", "gpt-4o")):
+    if any(tok in combined for tok in ("deepseek", "minimax", "glm", "kimi", "qwen", "gpt-4o")):
         return 128_000
     return 64_000
 

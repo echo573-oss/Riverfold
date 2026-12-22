@@ -28,6 +28,8 @@ _SECRET_SETTING_KEYS = {
     "gemini_key",
     "gemini_free_key",
     "siliconflow_key",
+    "deepseek_key",
+    "dtmaas_key",
     "aipro_key",
     "openrouter_key",
     "sentinel_api_key",

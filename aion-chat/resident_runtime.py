@@ -13,7 +13,7 @@ from residents import IdentityError
 # 新居民只走没有本机工作区的接口线路。命令行与本机代理线路能读写工作区文件，逐项授权前一律拒绝；
 # 新出现的线路类型也默认拒绝。
 API_PROVIDERS = frozenset({
-    "siliconflow", "gemini", "vertex", "aipro", "302.ai", "custom_openai", "deepseek", "minimax", "siwc",
+    "siliconflow", "gemini", "vertex", "aipro", "302.ai", "custom_openai", "deepseek", "minimax", "dtmaas", "siwc",
 })
 
 

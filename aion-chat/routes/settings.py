@@ -109,6 +109,7 @@ class SettingsUpdate(BaseModel):
     vertex_key: Optional[str] = None
     siliconflow_key: Optional[str] = None
     deepseek_key: Optional[str] = None
+    dtmaas_key: Optional[str] = None
     minimax_tts_key: Optional[str] = None
     minimax_tts_model: Optional[str] = None
     minimax_aion_voice_id: Optional[str] = None
@@ -244,6 +245,7 @@ async def get_settings():
         **{field: SETTINGS.get(field, "openai" if field == "asr_provider" else "") for field in ASR_FIELDS},
         "siliconflow_key": SETTINGS.get("siliconflow_key", ""),
         "deepseek_key": SETTINGS.get("deepseek_key", ""),
+        "dtmaas_key": SETTINGS.get("dtmaas_key", ""),
         "minimax_tts_key": SETTINGS.get("minimax_tts_key", ""),
         "elevenlabs_tts_key": SETTINGS.get("elevenlabs_tts_key", ""),
         "elevenlabs_tts_model": elevenlabs_tts.model_for(settings=SETTINGS),
@@ -292,6 +294,7 @@ async def get_settings():
         "vertex_key_masked": mask(SETTINGS.get("vertex_key", "")),
         "siliconflow_key_masked": mask(SETTINGS.get("siliconflow_key", "")),
         "deepseek_key_masked": mask(SETTINGS.get("deepseek_key", "")),
+        "dtmaas_key_masked": mask(SETTINGS.get("dtmaas_key", "")),
         "minimax_tts_key_masked": mask(SETTINGS.get("minimax_tts_key", "")),
         "fish_tts_key_masked": mask(SETTINGS.get("fish_tts_key", "")),
         "gemini_free_key_masked": mask(SETTINGS.get("gemini_free_key", "")),
@@ -378,6 +381,8 @@ async def update_settings(body: SettingsUpdate):
         SETTINGS["siliconflow_key"] = body.siliconflow_key
     if body.deepseek_key is not None:
         SETTINGS["deepseek_key"] = body.deepseek_key.strip()
+    if body.dtmaas_key is not None:
+        SETTINGS["dtmaas_key"] = body.dtmaas_key.strip()
     if body.fable_cache is not None:
         SETTINGS["fable_cache"] = body.fable_cache
     if body.ai302_effort is not None:

@@ -202,6 +202,18 @@ _PROVIDER_LAB_POLICY: dict[str, dict[str, Any]] = {
             "max_tokens": True,
         },
     },
+    "dtmaas": {
+        "allowed": True,
+        "reason": "",
+        "isolation_note": "蚂蚁数科 DTMaaS 纯 HTTP 推理接口，无本机工具权限",
+        "supports": {
+            "base_instructions": False,
+            "verbosity": False,
+            "reasoning_effort": False,
+            "temperature": True,
+            "max_tokens": True,
+        },
+    },
     "gemini_cli": {
         "allowed": False,
         "reason": "Gemini CLI 缺乏进程级全工具硬禁控参数，暂不在测试窗口开放",

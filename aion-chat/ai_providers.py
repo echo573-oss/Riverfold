@@ -1052,7 +1052,7 @@ async def _stream_openai_chat_completions(
     environment: dict | None = None,
     error_prefix: str = "",
 ):
-    """通用 OpenAI 兼容 SSE 流发送与解析器（复用于 custom_openai / deepseek / minimax）。"""
+    """通用 OpenAI 兼容 SSE 流发送与解析器（复用于 custom_openai / deepseek / minimax / dtmaas）。"""
     normal_stop_seen = False
     _record_openai_request_log(
         provider_name,
@@ -1297,6 +1297,50 @@ async def call_minimax(
         unsupported=("top_p", "seed"),
         notes=notes or None,
         error_prefix="[MiniMax错误",
+    ):
+        yield chunk
+
+
+# ── 蚂蚁数科 DTMaaS OpenAI 兼容线路（Token Plan for Agent / 按量付费） ──
+@logged_ai_call("dtmaas")
+async def call_dtmaas(
+    messages: list,
+    model: str,
+    meta: dict | None = None,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    request_timeout: float = 120,
+):
+    api_key = get_key("dtmaas")
+    if not api_key:
+        yield "[DTMaaS错误] 未配置蚂蚁数科 DTMaaS API Key，请在设置页「API 与基础账号」填写 Token Plan for Agent 专属 Key 后重试"
+        return
+    base_url = (os.getenv("AIONSHOME_DTMAAS_BASE_URL") or "https://maas-api.antdigital.com/v1").strip().rstrip("/")
+    url = _openai_chat_completions_url(base_url)
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
+    api_messages = await asyncio.to_thread(build_multimodal_messages, messages)
+    payload: dict = {
+        "model": model,
+        "messages": api_messages,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    if temperature is not None:
+        payload["temperature"] = temperature
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+    async for chunk in _stream_openai_chat_completions(
+        provider_name="dtmaas",
+        model=model,
+        url=url,
+        headers=headers,
+        payload=payload,
+        api_messages=api_messages,
+        meta=meta,
+        request_timeout=request_timeout,
+        unsupported=("top_p", "seed"),
+        environment={"billing_plan": "dtmaas_token_plan_agent"},
+        error_prefix="[DTMaaS错误",
     ):
         yield chunk
 
@@ -4207,6 +4251,9 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
         elif cfg["provider"] == "minimax":
             async for chunk in call_minimax(normalized, cfg["model"], call_meta, temperature, max_tokens, request_timeout=request_timeout):
                 yield chunk
+        elif cfg["provider"] == "dtmaas":
+            async for chunk in call_dtmaas(normalized, cfg["model"], call_meta, temperature, max_tokens, request_timeout=request_timeout):
+                yield chunk
         elif cfg["provider"] == "gemini_cli":
             async for chunk in call_gemini_cli(normalized, cfg["model"], call_meta, temperature, max_tokens):
                 yield chunk
@@ -4243,7 +4290,7 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
     # 通用召回记忆滚动保留：除 vertex（在 _stream_gemini 内自带诊断协同）外，
     # 其余普通 HTTP API 线路在此统一复用 native_working_memory，不再为各 Provider 重复实现。
     general_working: dict = {}
-    if cfg["provider"] in ("gemini", "siliconflow", "aipro", "custom_openai", "302.ai", "siwc", "deepseek", "minimax"):
+    if cfg["provider"] in ("gemini", "siliconflow", "aipro", "custom_openai", "302.ai", "siwc", "deepseek", "minimax", "dtmaas"):
         normalized, general_working = await native_working_memory.prepare(normalized, call_meta)
         if general_working:
             call_meta["_working_memory_env"] = general_working

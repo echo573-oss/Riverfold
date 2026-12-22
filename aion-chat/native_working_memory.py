@@ -28,7 +28,7 @@ _HEADER = "[本次谈话先前想起的经历]\n这些往事不是当前状态�
 _log = logging.getLogger(__name__)
 # 普通 HTTP API 接入统一复用本套召回记忆滚动保留机制（vertex 仍以模型项 working_memory 标记为准）
 _GENERAL_API_WORKING_MEMORY_PROVIDERS = frozenset({
-    "gemini", "siliconflow", "aipro", "custom_openai", "302.ai", "siwc", "deepseek", "minimax",
+    "gemini", "siliconflow", "aipro", "custom_openai", "302.ai", "siwc", "deepseek", "minimax", "dtmaas",
 })
 
 

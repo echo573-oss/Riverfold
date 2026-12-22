@@ -820,6 +820,10 @@ body[data-theme="light"] .transport-mode-btn.is-active {
           <input class="form-input mono-input" type="password" id="deepseekKeyInput" placeholder="留空默认复用 MiniMax 订阅额度；填写后直连 DeepSeek 官方" autocomplete="off">
         </div>
         <div class="field">
+          <label class="form-label" for="dtmaasKeyInput">蚂蚁数科 DTMaaS API Key</label>
+          <input class="form-input mono-input" type="password" id="dtmaasKeyInput" placeholder="填 Token Plan for Agent 专属 Key（用于 DTMaaS 模型）" autocomplete="off">
+        </div>
+        <div class="field">
           <label class="form-label">Tavily API Key（联网搜索）</label>
           <input class="form-input mono-input" type="text" id="tavilyApiKeyInput" placeholder="输入 Tavily API Key..." autocomplete="off">
         </div>
@@ -1546,6 +1550,7 @@ async function siwcContinueWithChatGPT() {
   updateAsrProviderUi(false);
   $("sfKeyInput").value = s.siliconflow_key || "";
   $("deepseekKeyInput").value = s.deepseek_key || "";
+  $("dtmaasKeyInput").value = s.dtmaas_key || "";
   $("minimaxTtsKeyInput").value = s.minimax_tts_key || "";
   $("fishTtsKeyInput").value = s.fish_tts_key || "";
   $("fishTtsModelInput").value = s.fish_tts_model || "s3-pro-free";
@@ -1803,6 +1808,7 @@ async function saveSettings() {
     ...(imageGenProvider === "flowai" ? {flowai_image_model: $("flowaiModelInput").value} : {}),
     siliconflow_key: $("sfKeyInput").value.trim(),
     deepseek_key: $("deepseekKeyInput").value.trim(),
+    dtmaas_key: $("dtmaasKeyInput").value.trim(),
     siwc_base_url: $("siwcBaseUrlInput").value.trim() || "http://127.0.0.1:18765",
     minimax_tts_key: $("minimaxTtsKeyInput").value.trim(),
     fish_tts_key: $("fishTtsKeyInput").value.trim(),
