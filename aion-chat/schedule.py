@@ -16,6 +16,8 @@ from config import DB_PATH, DEFAULT_MODEL, load_worldbook, SETTINGS, resolve_mod
 from database import get_db
 from private_messages import insert_private_message
 from private_reply import prepare_private_reply
+from room_messages import insert_room_message
+from room_reply import prepare_room_reply
 from db_connection import connect_db
 from ws import manager
 from system_logs import room_log_context
@@ -525,15 +527,19 @@ class ScheduleManager:
                 })
             now = time.time()
             sys_msg_id = f"cm_{int(now*1000)}_sys"
-            system_att_json = (
-                json.dumps(system_atts, ensure_ascii=False) if system_atts else "[]"
-            )
             sys_msg = {"id": sys_msg_id, "room_id": room_id, "sender": "system",
                        "content": sys_content, "created_at": now, "attachments": system_atts}
 
         now2 = time.time()
         music_atts = await with_band_vibration_attachment(ai_msg_id, music_atts)
         att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
+        # 写入前准备好回复：落库内容、补读事件与实时帧是同一份（与私聊的 prepare_private_reply 对称）。
+        ai_msg, next_chat = prepare_room_reply({
+            "id": ai_msg_id, "room_id": room_id, "sender": sender,
+            "content": ai_text, "created_at": now2, "attachments": music_atts,
+            "reasoning_content": reasoning_content,
+        })
+        events = []
         async with get_db() as db:
             await db.execute("BEGIN IMMEDIATE")
             try:
@@ -544,22 +550,15 @@ class ScheduleManager:
                                              original["music_atts"], reasoning_content, original["system_atts"])
                 return
             if sys_content:
-                await db.execute(
-                    "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-                    (sys_msg_id, room_id, "system", sys_content, now, system_att_json),
-                )
-            await db.execute(
-                "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments, reasoning_content) VALUES (?,?,?,?,?,?,?)",
-                (ai_msg_id, room_id, sender, ai_text, now2, att_json, reasoning_content),
-            )
-            await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (now2, room_id))
+                events.append(await insert_room_message(db, sys_msg, touch=False))
+            events.append(await insert_room_message(db, ai_msg))
             await db.commit()
-        if sys_content:
-            await manager.broadcast({"type": "chatroom_msg_created", "data": sys_msg})
-        ai_msg = {"id": ai_msg_id, "room_id": room_id, "sender": sender,
-                  "content": ai_text, "created_at": now2, "attachments": music_atts,
-                  "reasoning_content": reasoning_content}
-        await manager.broadcast({"type": "chatroom_msg_created", "data": ai_msg})
+        for event in events[:-1]:
+            await manager.broadcast(event)
+        if next_chat is None:
+            await manager.broadcast(events[-1])
+        else:
+            await manager.broadcast(events[-1], next_chat=next_chat)
 
     async def _life_fallback(self, sender: str, *, exclude: str = "") -> dict | None:
         """生活功能的目标房有了其他居民、不能再接这条消息时改投本人的私密窗口：
@@ -1436,7 +1435,6 @@ async def _chatroom_sys_msg(room_id: str, content: str, after_msg_id: str = None
     order_atts = [{"type": "system_model_context"}]
     if after_msg_id:
         order_atts.append({"type": "system_notice_order", "after_msg_id": after_msg_id})
-    att_json = json.dumps(order_atts, ensure_ascii=False) if order_atts else "[]"
     async with get_db() as db:
         await db.execute("BEGIN IMMEDIATE")
         try:
@@ -1449,14 +1447,11 @@ async def _chatroom_sys_msg(room_id: str, content: str, after_msg_id: str = None
             if fallback["type"] == "private":
                 return await _sys_msg(fallback["conv_id"], content, after_msg_id=after_msg_id)
             return await _chatroom_sys_msg(fallback["room_id"], content, after_msg_id, actor=actor)
-        await db.execute(
-            "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, room_id, "system", content, now, att_json),
-        )
+        msg = {"id": msg_id, "room_id": room_id, "sender": "system",
+               "content": content, "created_at": now, "attachments": order_atts}
+        event = await insert_room_message(db, msg, touch=False)
         await db.commit()
-    msg = {"id": msg_id, "room_id": room_id, "sender": "system",
-           "content": content, "created_at": now, "attachments": order_atts}
-    await manager.broadcast({"type": "chatroom_msg_created", "data": msg})
+    await manager.broadcast(event)
 
 
 async def _process_background_wechat_commands(

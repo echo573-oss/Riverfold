@@ -29,6 +29,26 @@ test('native inbox paints only this room, once, and does not roll back newer liv
     'a delayed live create must not resurrect the native deletion');
 });
 
+test('a duplicate send confirmation has no cursor: it neither advances nor rolls back the message version', () => {
+  // 与私聊相同，重复发送只确认、不登记补读：sync_seq 为空，带 duplicate。
+  const events = [
+    { native_seq: 1, sync_seq: 10, type: 'chatroom_msg_created', data: { room_id: 'r', id: 'm', content: 'hello' } },
+    { native_seq: 2, sync_seq: null, type: 'chatroom_msg_created', data: { room_id: 'r', id: 'm', content: 'hello', duplicate: true } },
+  ];
+  const painted = [];
+  const ctx = { window: {}, console };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(__dirname + '/static/native-message-sync.js', 'utf8'), ctx);
+  const sync = ctx.window.NativeMessageSync.create({
+    read: () => JSON.stringify(events), target: () => 'r', field: 'room_id',
+    apply: event => painted.push(Boolean(event.data.duplicate)),
+  });
+  sync.drain();
+  assert.deepEqual(painted, [false, true], 'the confirmation is delivered; the page de-duplicates by message id');
+  assert.equal(sync.observe({ sync_seq: 9, data: { room_id: 'r', id: 'm' } }), false);
+  assert.equal(sync.observe({ sync_seq: 11, data: { room_id: 'r', id: 'm' } }), true);
+});
+
 test('a delayed private stream reset cannot erase a reply already delivered by native push', async () => {
   const source = fs.readFileSync(__dirname + '/static/chat.js', 'utf8');
   const payload = ['start', 'stream_reset', 'chunk'].map(type => `data: ${JSON.stringify({ type, id: 'm', content: 'old partial' })}\n`).join('');

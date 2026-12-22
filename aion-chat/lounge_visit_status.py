@@ -100,27 +100,18 @@ async def create_chatroom_status(
     except scenes.IdentityError:
         await db.rollback()
         raise
-    await db.execute(
-        "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-        (
-            message_id,
-            room_id,
-            "system",
-            content,
-            created_at,
-            json.dumps(attachments, ensure_ascii=False),
-        ),
-    )
-    await db.commit()
-    handle = VisitStatusHandle("chatroom", room_id, message_id, status_id)
-    return handle, {
+    from room_messages import insert_room_message
+    event = await insert_room_message(db, {
         "id": message_id,
         "room_id": room_id,
         "sender": "system",
         "content": content,
         "created_at": created_at,
         "attachments": attachments,
-    }
+    }, touch=False)
+    await db.commit()
+    handle = VisitStatusHandle("chatroom", room_id, message_id, status_id)
+    return handle, event
 
 
 def _storage(channel: Channel) -> tuple[str, str, str]:
@@ -149,12 +140,6 @@ def _status_marker(attachments: list[dict], status_id: str) -> dict | None:
     )
 
 
-async def _commit_chatroom_status(db, action, message):
-    event = {"type": "chatroom_msg_" + action, "data": message}
-    await db.commit()
-    return event
-
-
 async def remove_status(db, handle: VisitStatusHandle) -> dict | None:
     own_transaction = not db.in_transaction
     if own_transaction:
@@ -172,13 +157,11 @@ async def remove_status(db, handle: VisitStatusHandle) -> dict | None:
     if handle.channel == "private":
         from private_messages import delete_private_message
         event = await delete_private_message(db, handle.scope_id, handle.message_id)
-        await db.commit()
-        return event
-    await db.execute(
-        "DELETE FROM chatroom_messages WHERE id=? AND room_id=?",
-        (handle.message_id, handle.scope_id),
-    )
-    return await _commit_chatroom_status(db, "deleted", {"id": handle.message_id, scope_column: handle.scope_id})
+    else:
+        from room_messages import delete_room_message
+        event = await delete_room_message(db, handle.scope_id, handle.message_id)
+    await db.commit()
+    return event
 
 
 async def downgrade_status(db, handle: VisitStatusHandle) -> dict | None:
@@ -207,25 +190,19 @@ async def downgrade_status(db, handle: VisitStatusHandle) -> dict | None:
     if handle.channel == "private":
         from private_messages import update_private_message
         event = await update_private_message(db, handle.message_id, content=content, attachments=attachments)
-        await db.commit()
-        return event
-    await db.execute(
-        "UPDATE chatroom_messages SET content=?, attachments=? WHERE id=? AND room_id=?",
-        (
-            content,
-            json.dumps(attachments, ensure_ascii=False),
-            handle.message_id,
-            handle.scope_id,
-        ),
-    )
-    message = {
-        "id": handle.message_id,
-        "content": content,
-        "created_at": row[1],
-        "attachments": attachments,
-    }
-    message.update({"room_id": handle.scope_id, "sender": "system"})
-    return await _commit_chatroom_status(db, "updated", message)
+    else:
+        from room_messages import update_room_message
+        message = {
+            "id": handle.message_id,
+            "content": content,
+            "created_at": row[1],
+            "attachments": attachments,
+            "room_id": handle.scope_id,
+            "sender": "system",
+        }
+        event = await update_room_message(db, message, content=content, attachments=attachments)
+    await db.commit()
+    return event
 
 
 async def settle_status(db, handle, reported):

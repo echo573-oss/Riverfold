@@ -2,9 +2,14 @@ import scene_migration
 import asyncio
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
+
+import aiosqlite
+
+import database
 
 
 ROOT = Path(__file__).resolve().parent
@@ -12,41 +17,38 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
-class _FakeDb:
-    def __init__(self):
-        self.executed = []
-
-    async def execute(self, sql, params=()):
-        if sql.startswith("SELECT type FROM chatroom_rooms") and params == ("room-1",):
-            return AsyncMock(fetchone=AsyncMock(return_value=("connor_1v1",)))
-        if sql != "BEGIN IMMEDIATE":
-            self.executed.append((sql, params))
-
-    async def commit(self):
-        pass
-
-
-class _FakeDbContext:
-    def __init__(self, db):
-        self.db = db
-
-    async def __aenter__(self):
-        return self.db
-
-    async def __aexit__(self, exc_type, exc, tb):
-        return False
-
-
 class ChatroomWeChatSystemDisplayTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        # 真实的表结构：系统提示与补读事件在同一事务里写入，成员按启动迁移生成。
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db_path = Path(tmp.name) / "chatroom-system.db"
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.executescript("""
+                CREATE TABLE chatroom_rooms (id TEXT PRIMARY KEY, type TEXT, updated_at REAL);
+                INSERT INTO chatroom_rooms VALUES ('room-1', 'connor_1v1', 0);
+                CREATE TABLE chatroom_messages (id TEXT PRIMARY KEY, room_id TEXT, sender TEXT, content TEXT,
+                    created_at REAL, attachments TEXT, reasoning_content TEXT DEFAULT '');
+            """)
+            await scene_migration.migrate(db)
+            await database.ensure_sync_events(db)
+            await db.commit()
+
+    def connect(self):
+        return aiosqlite.connect(self.db_path)
+
+    async def stored_attachments(self):
+        async with self.connect() as db:
+            (raw,), = await (await db.execute("SELECT attachments FROM chatroom_messages")).fetchall()
+        return json.loads(raw)
+
     async def test_wechat_system_message_is_broadcast_for_realtime_frontend_display(self):
         import routes.chatroom as chatroom_routes
 
-        fake_db = _FakeDb()
         queue = asyncio.Queue()
         broadcast = AsyncMock()
 
-        with patch.object(chatroom_routes, "get_db", return_value=_FakeDbContext(fake_db)), \
-             patch("resident_scenes.roster", new=AsyncMock(side_effect=lambda db, room_id: scene_migration.default_roster(room_id, 'connor_1v1'))), \
+        with patch.object(chatroom_routes, "get_db", self.connect), \
              patch.object(chatroom_routes.manager, "broadcast", broadcast):
             await chatroom_routes._chatroom_sys_msg(
                 "room-1",
@@ -63,7 +65,7 @@ class ChatroomWeChatSystemDisplayTests(unittest.IsolatedAsyncioTestCase):
             {"type": "system_model_context"},
             queued["message"]["attachments"],
         )
-        stored_attachments = json.loads(fake_db.executed[0][1][-1])
+        stored_attachments = await self.stored_attachments()
         self.assertIn({"type": "system_model_context"}, stored_attachments)
         self.assertIn(
             {"type": "system_notice_order", "after_msg_id": "msg-1"},
@@ -74,14 +76,13 @@ class ChatroomWeChatSystemDisplayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event["type"], "chatroom_msg_created")
         self.assertEqual(event["data"]["room_id"], "room-1")
         self.assertEqual(event["data"]["sender"], "system")
+        self.assertEqual(event["sync_seq"], 1)
 
     async def test_background_tool_system_message_is_marked_for_model_context(self):
         import schedule
 
-        fake_db = _FakeDb()
         broadcast = AsyncMock()
-        with patch.object(schedule, "get_db", return_value=_FakeDbContext(fake_db)), \
-             patch("resident_scenes.roster", new=AsyncMock(side_effect=lambda db, room_id: scene_migration.default_roster(room_id, 'connor_1v1'))), \
+        with patch.object(schedule, "get_db", self.connect), \
              patch.object(schedule.manager, "broadcast", broadcast):
             await schedule._chatroom_sys_msg(
                 "room-1",
@@ -89,7 +90,7 @@ class ChatroomWeChatSystemDisplayTests(unittest.IsolatedAsyncioTestCase):
                 after_msg_id="cm-source",
             )
 
-        stored_attachments = json.loads(fake_db.executed[0][1][-1])
+        stored_attachments = await self.stored_attachments()
         self.assertIn({"type": "system_model_context"}, stored_attachments)
         self.assertIn(
             {"type": "system_notice_order", "after_msg_id": "cm-source"},

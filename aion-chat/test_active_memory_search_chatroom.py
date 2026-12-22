@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+import database
 import scene_migration
 from unittest.mock import AsyncMock, patch
 
@@ -106,8 +107,10 @@ class ChatroomActiveMemoryCommandTest(unittest.IsolatedAsyncioTestCase):
                 await db.execute("CREATE TABLE chatroom_rooms (id TEXT, type TEXT)")
                 await db.execute("INSERT INTO chatroom_rooms VALUES ('room-1','group')")
                 await db.commit()
-                # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+                # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写；补读事件表随启动建好。
                 await scene_migration.migrate(db)
+                await database.ensure_sync_events(db)
+                await db.commit()
 
             with (
                 patch.object(chatroom, "get_db", side_effect=lambda: aiosqlite.connect(db_path)),
@@ -166,6 +169,8 @@ class ChatroomActiveMemoryCommandTest(unittest.IsolatedAsyncioTestCase):
                     "INSERT INTO chatroom_messages VALUES (?,?,?,?,?,?)",
                     ("status-1", "room-1", "system", "星野正在翻找记忆……", 1.0, "[]"),
                 )
+                # 改写状态与补读事件同一事务登记：补读事件表随启动建好。
+                await database.ensure_sync_events(db)
                 await db.commit()
 
             broadcast = AsyncMock()

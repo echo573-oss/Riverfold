@@ -40,10 +40,15 @@ def is_sync_event_type(event_type: str) -> bool:
     return event_type in _ENTITY_BY_EVENT
 
 
-def require_private_cursor(event: dict) -> None:
-    # 私聊不能回到“先提交消息、广播时再补事件”。重发既有消息显式带空游标。
-    if _ENTITY_BY_EVENT.get(event.get("type")) == "message" and "sync_seq" not in event:
-        raise ValueError("私聊消息必须在写入事务中登记同步事件")
+_MESSAGE_SURFACES = {"message": "私聊", "chatroom_message": "聊天室"}
+
+
+def require_message_cursor(event: dict) -> None:
+    # 私聊与聊天室消息都不能回到“先提交消息、广播时再补事件”。重发既有消息显式带空游标；
+    # 存量写口只能显式走 sync_events.broadcast_after_commit。
+    surface = _MESSAGE_SURFACES.get(_ENTITY_BY_EVENT.get(event.get("type")))
+    if surface and "sync_seq" not in event:
+        raise ValueError(f"{surface}消息必须在写入事务中登记同步事件")
 
 
 def sanitize_sync_event(event: dict) -> dict:

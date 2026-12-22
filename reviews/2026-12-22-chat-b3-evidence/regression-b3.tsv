@@ -1,0 +1,89 @@
+module	suite	exit	ran	summary	seconds	note
+test_room_sync	unittest	0	17	OK	83	
+test_guard_check	unittest	0	10	OK	3	本表为补 2 例之前的结果；补例后单独复跑 12 例全过
+test_private_sync	unittest	0	15	OK	15	
+test_private_sync_regressions	unittest	0	14	OK	66	
+test_private_sync_evolution	unittest	0	5	OK	25	
+test_chatroom_stream_safety	unittest	0	19	OK	9	
+test_active_memory_search_chatroom	unittest	0	12	OK	7	
+test_chatroom_image_retry	unittest	0	2	OK	8	
+test_chatroom_wechat_system_display	unittest	0	8	OK	8	
+test_lounge_visit_status	pytest	0	8	8 passed, 1 warning in 4.88s	9	
+test_elevenlabs_voice	unittest	0	30	OK	11	
+test_repair_room	unittest	0	30	OK	16	
+test_generation_control	unittest	0	11	OK	7	
+test_resident_life_rooms	unittest	0	7	OK	27	第一轮误判为 pytest 未收集；第二轮按 unittest 跑
+test_scene_membership	unittest	0	6	OK	32	
+test_resident_group	unittest	0	15	OK	38	
+test_residents	unittest	0	15	OK	59	
+test_resident_audience	unittest	0	10	OK	32	同上
+test_resident_memory	unittest	0	14	OK	43	同上
+test_resident_context	unittest	0	1	OK	9	
+test_resident_compat_drill	unittest	0	4	OK	91	
+test_chatroom_mentions	unittest	0	10	OK	11	
+test_chatroom_voice_connor_model	unittest	0	6	OK	12	
+test_chatroom_reply_scope_type	unittest	0	3	OK	6	
+test_chatroom_starred_messages	unittest	0	7	OK	16	
+test_ai_message_edit	unittest	0	2	OK	8	
+test_camera_snapshot_attachment	unittest	0	7	OK	8	
+test_document_attachments	unittest	0	6	OK	17	
+test_doudizhu	unittest	0	16	OK	5	
+test_image_anchors	unittest	0	13	OK	8	
+test_image_gen	unittest	0	4	OK	6	
+test_window_toc	unittest	0	29	OK	167	第一轮 1 例报错：直接调用 _run_image_retry 的旧参数；夹具改为点击时登记的事件后第二轮全过
+test_compositions	unittest	0	9	OK	11	
+test_pat	unittest	0	14	OK	9	
+test_rps	unittest	0	10	OK	18	
+test_svakom_ai	pytest	1	9	1 failed, 8 passed, 1 warning in 9.99s	14	基线 1aac3eb 同一用例同样失败（test_real_private_and_group_prompt_assembly）
+test_date_theater	unittest	0	31	OK	31	
+test_kitchen	unittest	0	53	OK	57	
+test_chat_svg_attachments	unittest	0	12	OK	8	
+test_future_letters_integration	unittest	0	12	OK	28	
+test_memory_coverage	unittest	0	17	OK	7	
+test_memory_write_policy	unittest	0	19	OK	6	
+test_memory_library	unittest	0	17	OK	25	
+test_memory_search_evidence	unittest	1	7	FAILED (errors=1)	11	基线 1aac3eb 同一用例同样报错（test_reply_routes_can_continue_search_and_save_only_final_answer）
+test_moments_chat_followup	unittest	0	6	OK	6	
+test_prompt_optimizations	unittest	1	8	FAILED (failures=1)	21	基线 1aac3eb 同一用例同样失败（test_private_memory_search_uses_transcript_note_and_labeled_timeline）
+test_autonomy_wake_delivery	unittest	0	10	OK	55	
+test_autonomy_reply_metadata	unittest	0	10	OK	6	
+test_idle_autonomy_friend_visit	pytest	0	7	7 passed, 1 warning in 6.36s	10	
+test_window_cross_messages_toggle	unittest	0	18	OK	50	
+test_tabletop	unittest	0	28	OK	10	
+test_game_invites	unittest	0	4	OK	6	
+test_taobao_notifications	unittest	0	5	OK	10	
+test_schedule_history	unittest	0	12	OK	7	
+test_schedule_stream_safety	unittest	0	3	OK	6	
+test_schedule_wechat_bridge	unittest	0	6	OK	5	
+test_schedule_command_tolerance	unittest	0	2	OK	5	
+test_location_api_usage	unittest	0	16	OK	12	
+test_triggered_message_reasoning	unittest	0	5	OK	6	
+test_ws_broadcast	unittest	0	6	OK	16	
+test_chat_notification_sender	unittest	0	4	OK	6	
+test_wechat_mode_dispatcher	unittest	0	11	OK	6	
+test_life_diary	unittest	0	21	OK	11	
+test_post_sentinel	unittest	0	41	OK	44	
+test_peer_dm	unittest	0	9	OK (skipped=8)	28	
+test_chat_stream_safety	unittest	0	5	OK	6	
+test_mcp_chat	unittest	0	20	OK	6	
+test_model_audio_input	unittest	0	23	OK (skipped=1)	7	
+test_calendar_memory_compression	unittest	0	33	OK	31	
+test_context_blocks	unittest	0	42	OK	6	
+test_daily_compression_safety	unittest	0	5	OK	4	
+test_digest_window_scope	unittest	0	5	OK	9	
+test_miband_ai_commands	unittest	0	6	OK	5	
+test_miband_background_commands	unittest	0	4	OK	6	
+test_phone_camera_alert_audio	unittest	0	7	OK	3	
+test_system_message_roles	unittest	0	9	OK	6	
+test_widget_control	unittest	0	10	OK	2	
+test_web_search_reply_prompts	unittest	0	5	OK	10	
+test_camera_phone_screen_freshness	unittest	0	3	OK	3	
+test_stream_safety_background_wiring	unittest	0	4	OK	2	
+test_outdoor_loading_sync	unittest	0	7	OK	8	
+test_outdoor_loading_sync_behavior	unittest	0	4	OK	7	
+test_proactive_companionship	unittest	0	10	OK	7	
+test_chat_behavior_golden	unittest	0	33	OK (expected failures=9)	58	单独运行；重录金样后
+test_guard_check(复跑)	unittest	0	12	OK	2	补 2 例后
+test_chatroom_refresh_order.js	node	0	7	7 passed	1	
+test_native_message_sync.js	node	0	3	3 passed	1	新增 1 例：重复确认的空游标
+test_chatroom_reply_failure_ui.js	node	1	9	8 passed, 1 failed	1	新增 1 例通过；失败的 1 例（消息菜单切片缺 currentRoom）在基线 1aac3eb 同样失败

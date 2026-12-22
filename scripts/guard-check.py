@@ -267,8 +267,10 @@ def check_ctx_transcript(repo_root: Path, targets: Iterable[str]) -> list[Violat
 _PRIVATE_SQL = re.compile(r"\b(?:(?:insert(?:\s+or\s+\w+)?|replace)\s+into|update|delete\s+from)\s+[\x60\"\[]?messages\b", re.I)
 _ROOM_INSERT = re.compile(r"\b(?:insert(?:\s+or\s+\w+)?|replace)\s+into\s+[\x60\"\[]?chatroom_messages\b", re.I)
 # 写聊天室前必须先在同一函数里核对房间；生活功能的 require_life_room 内含 check_room，同样算数。
+# 存储边界 room_messages 只管写入与补读登记，核对由调用方做：调用 insert_room_message 与直接写 SQL 同一要求。
 _ROOM_CHECKS = ("scenes.check_room", "resident_scenes.check_room",
                 "scenes.require_life_room", "resident_scenes.require_life_room")
+_ROOM_STORE = "aion-chat/room_messages.py"
 _MEMORY_SQL = re.compile(r"\b(?:from|join|into|update)\s+[\x60\"\[]?(?:chatroom_)?memories\b", re.I)
 # 房间成对列（aion_model 等）在成员表接管后冻结：运行时 SQL 不得再读写它们，只有迁移模块例外。
 _ROOM_SLOT_SQL = re.compile(r"\b(?:select|insert|update|set)\b[\s\S]*\b(?:aion|connor)_(?:model|persona)\b", re.I)
@@ -307,7 +309,8 @@ def check_resident_boundaries(repo_root: Path, targets: Iterable[str]) -> list[V
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 if _PRIVATE_SQL.search(node.value) and rel != "aion-chat/private_messages.py":
                     reason = "private_write"
-                elif _ROOM_INSERT.search(node.value) and room_checks.get(scope, node.lineno) >= node.lineno:
+                elif (_ROOM_INSERT.search(node.value) and rel != _ROOM_STORE
+                      and room_checks.get(scope, node.lineno) >= node.lineno):
                     reason = "room_write"
                 elif _MEMORY_SQL.search(node.value) and rel != "aion-chat/memory_store.py":
                     reason = "memory_sql"
@@ -331,6 +334,8 @@ def check_resident_boundaries(repo_root: Path, targets: Iterable[str]) -> list[V
                     reason = "identity_default"
             elif isinstance(node, ast.Call):
                 func = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+                if func == "insert_room_message" and room_checks.get(scope, node.lineno) >= node.lineno:
+                    reason = "room_write"
                 if func in ("mark_covered", "covered_message_ids", "filter_uncovered_messages"):
                     args = node.args[1:2] + [kw.value for kw in node.keywords if kw.arg == "owner_id"]
                     if any(isinstance(v, ast.Constant) for v in args):
@@ -348,8 +353,24 @@ def check_resident_boundaries(repo_root: Path, targets: Iterable[str]) -> list[V
     return issues
 
 
+_PRIVATE_MESSAGE_EVENTS = ("msg_created", "msg_updated", "msg_deleted")
+_ROOM_MESSAGE_EVENTS = ("chatroom_msg_created", "chatroom_msg_updated", "chatroom_msg_deleted")
+
+
 def check_private_broadcast(repo_root: Path, targets: Iterable[str]) -> list[Violation]:
     """拦截私聊事件裸发（含 web_cards 原来的条件别名）；运行时仍校验实际游标。"""
+    return _bare_message_broadcasts(repo_root, targets, "private_broadcast", _PRIVATE_MESSAGE_EVENTS,
+                                    "私聊消息广播未携带事务游标")
+
+
+def check_room_broadcast(repo_root: Path, targets: Iterable[str]) -> list[Violation]:
+    """聊天室消息同样只广播写事务里登记过的事件（room_messages）；存量写口显式走 broadcast_after_commit。"""
+    return _bare_message_broadcasts(repo_root, targets, "room_broadcast", _ROOM_MESSAGE_EVENTS,
+                                    "聊天室消息广播未携带事务游标")
+
+
+def _bare_message_broadcasts(repo_root: Path, targets: Iterable[str], rule: str, kinds: tuple[str, ...],
+                             message: str) -> list[Violation]:
     issues = []
     for rel in targets:
         if not rel.startswith("aion-chat/") or not rel.endswith(".py") or _is_test_file(rel):
@@ -360,7 +381,7 @@ def check_private_broadcast(repo_root: Path, targets: Iterable[str]) -> list[Vio
         try:
             tree = ast.parse(text)
         except SyntaxError as exc:
-            issues.append(Violation("private_broadcast", rel, exc.lineno or 0, "无法检查广播路径", "修复 Python 语法"))
+            issues.append(Violation(rule, rel, exc.lineno or 0, "无法检查广播路径", "修复 Python 语法"))
             continue
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -386,10 +407,9 @@ def check_private_broadcast(repo_root: Path, targets: Iterable[str]) -> list[Vio
                     kind = values.get(kind.id)
                 if not kind or "sync_seq" in fields:
                     continue
-                if any(isinstance(n, ast.Constant) and n.value in ("msg_created", "msg_updated", "msg_deleted")
-                       for n in ast.walk(kind)):
-                    issues.append(Violation("private_broadcast", rel, call.lineno,
-                        "私聊消息广播未携带事务游标", "在写事务中生成事件，提交后广播返回值"))
+                if any(isinstance(n, ast.Constant) and n.value in kinds for n in ast.walk(kind)):
+                    issues.append(Violation(rule, rel, call.lineno, message,
+                                            "在写事务中生成事件，提交后广播返回值"))
     return issues
 
 
@@ -678,6 +698,7 @@ def run_checks(
     all_violations.extend(check_ctx_transcript(repo_root, targets))
     all_violations.extend(check_bare_sqlite(repo_root, targets))
     all_violations.extend(check_private_broadcast(repo_root, targets))
+    all_violations.extend(check_room_broadcast(repo_root, targets))
     all_violations.extend(check_resident_boundaries(repo_root, targets))
     all_violations.extend(check_system_logs_markers(repo_root, targets))
     all_violations.extend(check_private_info(repo_root, targets))

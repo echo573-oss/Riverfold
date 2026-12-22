@@ -2,7 +2,6 @@
 
 import residents
 import resident_scenes as scenes
-import json
 import re
 
 
@@ -106,12 +105,5 @@ async def insert_pat_message(db, message):
         from private_messages import insert_private_message
         return await insert_private_message(db, message)
     await scenes.check_room(db, message["room_id"], "system")
-    await db.execute(
-        "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) "
-        "VALUES (?,?,?,?,?,?)",
-        (message["id"], message["room_id"], "system", message["content"], message["created_at"],
-         json.dumps(message["attachments"], ensure_ascii=False)),
-    )
-    await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?",
-                     (message["created_at"], message["room_id"]))
-    return {"type": "chatroom_msg_created", "data": message}
+    from room_messages import insert_room_message
+    return await insert_room_message(db, {**message, "sender": "system"})

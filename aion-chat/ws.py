@@ -402,8 +402,8 @@ class ConnectionManager:
                 data = {**data, "data": enrich_debug(data["data"])}
             except Exception:
                 log.exception("Unable to enrich AI system log")
-        from sync_events import require_private_cursor
-        require_private_cursor(data)
+        from sync_events import require_message_cursor
+        require_message_cursor(data)
         # Diagnostics must also arrive after a generation has been stopped.
         if data.get("type") != "system_log":
             data = generation_event(data)

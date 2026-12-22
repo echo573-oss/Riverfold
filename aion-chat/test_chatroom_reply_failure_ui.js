@@ -75,6 +75,24 @@ test('failure keeps received text and reason, suppresses failed audio, and permi
   assert.equal(ctx.textarea.focused, true);
 });
 
+test('a failure whose notice could not be saved still leaves a visible local notice and permits editing', () => {
+  // B3：回复与失败提示都没写进库时，服务端仍发失败事件，只是不带 message。
+  // 这里模拟回复刚开始、还没收到正文就失败：没有流式气泡，只有待开始的回复编号。
+  const ctx = harness();
+  ctx.rows.length = 0;
+  ctx.streamingBubble = null;
+  ctx.streamingText = '';
+  ctx.crHandleReplyFailure({ type: 'aion_failed', sender: 'aion', message: null,
+    content: 'AI 本次回复失败：database is locked' });
+  assert.equal(ctx.rows.length, 1);
+  const notice = ctx.rows[ctx.rows.length - 1];
+  assert.equal(notice.sender, 'system');
+  assert.match(notice.content, /本次回复失败/);
+  assert.equal(JSON.stringify(notice.attachments), JSON.stringify([{ type: 'chatroom_reply_failure' }]));
+  assert.ok(ctx.suppressed.has('partial'));
+  assert.equal(ctx.crCanEditMessage(), true);
+});
+
 test('a whisper-only completion appears without public streaming chunks and is not duplicated', () => {
   const ctx = harness();
   ctx.rows.length = 0;

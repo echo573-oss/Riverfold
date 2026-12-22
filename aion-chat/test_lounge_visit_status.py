@@ -489,8 +489,10 @@ def test_chatroom_visit_status_is_ordered_after_reply_and_removed_after_report(t
                 {"type": "system_notice_order", "after_msg_id": "reply-1"},
             ],
         }
-        create = AsyncMock(return_value=(handle, status_message))
-        remove = AsyncMock(return_value={"type": "chatroom_msg_deleted", "data": {"id": handle.message_id, "room_id": handle.scope_id}})
+        # 与私聊同形：写口在写事务里登记补读事件，返回带游标的事件。
+        create = AsyncMock(return_value=(handle, {"type": "chatroom_msg_created", "data": status_message, "sync_seq": 1}))
+        remove = AsyncMock(return_value={"type": "chatroom_msg_deleted", "sync_seq": 2,
+                                         "data": {"id": handle.message_id, "room_id": handle.scope_id}})
         report = AsyncMock(return_value={"id": "report-1"})
         broadcasts = AsyncMock()
         tasks = []

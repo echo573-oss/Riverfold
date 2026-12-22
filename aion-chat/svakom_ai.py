@@ -108,7 +108,8 @@ async def _save_command_notice(msg_id, raw, command, status, *, conv_id=None, ro
             from private_messages import private_event
             event = await private_event(db, 'msg_created', message)
         else:
-            event = {'type': 'chatroom_msg_created', 'data': message}
+            from room_messages import room_event
+            event = await room_event(db, 'chatroom_msg_created', message)
         await db.commit()
     await manager.broadcast(event)
 

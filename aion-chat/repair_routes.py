@@ -384,9 +384,10 @@ async def _accept_summary(task_id, store):
                    (report_id, room_id, "system", text, now, json.dumps(attachments, ensure_ascii=False)))
         db.execute("UPDATE home.chatroom_rooms SET updated_at=? WHERE id=?", (now, room_id))
         db.execute("UPDATE tasks SET phase='completed',updated=? WHERE id=?", (now, task_id))
-    from sync_events import broadcast_synced
+    # 欠账：维修库连接附加主库写入，补读事件仍在提交后另开事务登记（见 B3 台账）。
+    from sync_events import broadcast_after_commit
     from chatroom import connor_1v1_on_message
-    await broadcast_synced(manager, {"type": "chatroom_msg_created", "data": {"id": report_id, "room_id": room_id, "sender": "system", "content": text, "created_at": now, "attachments": attachments}})
+    await broadcast_after_commit(manager, {"type": "chatroom_msg_created", "data": {"id": report_id, "room_id": room_id, "sender": "system", "content": text, "created_at": now, "attachments": attachments}})
     connor_1v1_on_message()
     store.message(task_id, "system", "已验收通过，成果已回传群聊并进入日常可读取的时间线。")
     return {"ok": True, "message_id": report_id}

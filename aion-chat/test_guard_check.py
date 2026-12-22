@@ -183,6 +183,40 @@ async def edit(scope, db, data):
             hits = self.guard.check_private_broadcast(root, [rel])
             self.assertEqual([hit.line for hit in hits], [4, 5])
 
+    def test_room_broadcast_requires_transaction_event(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rel = "aion-chat/routes/room_cards.py"
+            self._write(root, rel, """
+async def edit(db, data, seq):
+    await manager.broadcast({"type": "chatroom_msg_updated", "data": data})
+    await broadcast_synced(manager, {"type": "chatroom_msg_created", "data": data})
+    await broadcast_synced(manager, {"type": "chatroom_msg_created", "data": data}, seq)
+    await manager.broadcast({"type": "chatroom_msg_created", "data": data, "sync_seq": None})
+    await broadcast_after_commit(manager, {"type": "chatroom_msg_created", "data": data})
+    event = await update_room_message(db, data, content="ok")
+    await manager.broadcast(event)
+""")
+            hits = self.guard.check_room_broadcast(root, [rel])
+            self.assertEqual([(hit.rule, hit.line) for hit in hits], [("room_broadcast", 3), ("room_broadcast", 4)])
+            self.assertTrue(all(hit.fingerprint is None for hit in hits))
+
+    def test_room_store_calls_need_the_same_preceding_room_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, path, store = Path(tmp), "aion-chat/example.py", "aion-chat/room_messages.py"
+            self._write(root, path, """
+async def ok(db, message):
+    await scenes.check_room(db, message["room_id"], "system")
+    return await insert_room_message(db, message)
+async def bad(db, message):
+    return await insert_room_message(db, message)
+""")
+            # 存储边界只管写入与登记，核对由调用方做：它自己的 SQL 不算未核对的房间写入。
+            self._write(root, store, 'async def insert_room_message(db, m):\n'
+                                     '    await db.execute("INSERT INTO chatroom_messages VALUES (?)")\n')
+            hits = self.guard.check_resident_boundaries(root, [path, store])
+            self.assertEqual([(v.path, v.message, v.line) for v in hits], [(path, "room_write", 6)])
+
     def test_bare_sqlite_db_path_and_baseline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
