@@ -212,6 +212,11 @@
    ],
    [
     "call",
+    "reset_patrol_timer",
+    {}
+   ],
+   [
+    "call",
     "build_context",
     {
      "query_text": "帮我安排一下吧",
@@ -1076,6 +1081,11 @@
      },
      "type": "msg_deleted"
     }
+   ],
+   [
+    "call",
+    "reset_patrol_timer",
+    {}
    ],
    [
     "call",

@@ -10235,6 +10235,9 @@
      "p"
     ],
     [
+     "patrol.reset"
+    ],
+    [
      "toc.check",
      "private",
      "p"
@@ -10749,6 +10752,9 @@
     [
      "export",
      "p"
+    ],
+    [
+     "patrol.reset"
     ]
    ],
    "history": {
@@ -11092,6 +11098,9 @@
    "effects": [
     [
      "active.private"
+    ],
+    [
+     "patrol.reset"
     ]
    ],
    "history": {
@@ -11554,6 +11563,9 @@
     [
      "export",
      "p"
+    ],
+    [
+     "patrol.reset"
     ],
     [
      "toc.check",
@@ -12185,6 +12197,9 @@
      "p"
     ],
     [
+     "patrol.reset"
+    ],
+    [
      "toc.check",
      "private",
      "p"
@@ -12729,6 +12744,9 @@
     [
      "export",
      "p"
+    ],
+    [
+     "patrol.reset"
     ],
     [
      "toc.check",

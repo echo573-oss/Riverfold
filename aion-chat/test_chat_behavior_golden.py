@@ -866,10 +866,6 @@ KNOWN_DEFECTS = {
                title="岚私聊重新生成时，回复里的应用监督指令被静默丢弃（发送与编辑重发都会执行）"),
     "K7": dict(batch="B1", mask=_drop_tools("app_supervision"), scenarios={"private": ["edit-tags"]},
                title="岚私聊编辑重发执行了应用监督指令，系统日志却记成“未产生监督指令”"),
-    "K8": dict(batch="B1", mask=_drop_effects("patrol.reset"),
-               scenarios={"private": ["edit-tags", "edit-tags2", "edit-memsearch", "edit-weather", "edit-followup",
-                                      "edit-stop"]},
-               title="岚私聊编辑重发不重置巡逻计时（私聊发送与房间编辑重发都会重置）"),
     "K9": dict(batch="独立小修", mask=_drop_frames("pet_command"),
                scenarios={"lumi": ["pet-unavailable"], "group": ["pet-unavailable"]},
                title="房间里桌宠未开启时仍广播 pet_command（私聊会先检查桌宠是否可用）"),
@@ -1083,9 +1079,11 @@ class KnownDefectTests(unittest.TestCase):
     def test_K7_private_edit_logs_the_supervision_it_ran(self):
         self.assertIn("app_supervision:success", _tools(trace("private")["edit-tags"]))
 
-    @unittest.expectedFailure
     def test_K8_private_edit_resend_resets_the_patrol_timer(self):
-        self.assertTrue(_effects(trace("private")["edit-tags"], "patrol.reset"))
+        """B1 已修：编辑重发与发送一样推迟哨兵巡逻（重新生成不是主人发消息，不重置）。"""
+        for name in ("edit-tags", "edit-tags2", "edit-memsearch", "edit-weather", "edit-followup", "edit-stop"):
+            self.assertEqual(len(_effects(trace("private")[name], "patrol.reset")), 1, name)
+        self.assertFalse(_effects(trace("private")["regen-tags"], "patrol.reset"))
 
     @unittest.expectedFailure
     def test_K9_lumi_pet_command_needs_the_pet(self):

@@ -1915,6 +1915,9 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
     if toc_changed:
         await window_toc.notify_toc_updated("private", conv_id)
 
+    # 编辑重发也是主人在发消息：与发送一样推迟哨兵巡逻
+    cam.reset_patrol_timer()
+
     # 4. 重新构建上下文并调用 AI（复用 send_message 的逻辑）
     model_key, include_group, include_peer_dm = await _load_conv_runtime_settings(conv_id)
 
