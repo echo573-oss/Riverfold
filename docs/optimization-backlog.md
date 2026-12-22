@@ -99,6 +99,13 @@
     - `test_relay_provider_errors.py::test_custom_openai_sends_standard_chat_completions_payload`（实际载荷含 `stream_options: {'include_usage': True}`，需确认是否更新契约期望）。
     - `test_svakom_ai.py::test_real_private_and_group_prompt_assembly`（断言 `svakom_ai.manager.broadcast` 被调用 3 次，实测 0 次，需排查广播入口迁移或真回归）。
     - 存量 `slow`/`browser` 组中另有 33 个 `test_*.js` 为顶层裸 `assert` 脚本（未包入 `node:test`，Node 24 不发文件级 `test:summary` 却会伪造一条全局 pass）；`fast` 组的 `test_inner_monologue_bracket_fallback.js` 已迁入 `node:test`，其余 33 个待按域分批迁移后再为 `slow`/`browser` 开启逐文件 `empty_targets` 校验。
+  - **独立复审登记的非阻断基础设施跟进项（仅登记延期，本轮不扩大范围）**：
+    - `guard-baseline.json` 当前共 **598** 条历史欠账（无重复；仅统计，不启动整改）：`resident` **589**（`identity_branch` 241、`member_list` 167、`memory_sql` 127、`identity_default` 40、`private_write` 14）、`bare_sqlite_db_path` **6**（`activity.py`、`camera.py`、`system_logs.py`、`system_logs_archive.py`、`test_date_theater.py`、`test_memory_governance.py`）、`private_info_leak` **3**（`LauncherActivity.java`、`reviews/BRIEF-TEMPLATE.md`、`aion-chat/docs/history/android.md`）。
+    - `scripts/cli_delegate.py` 目前仅在 `cleanup_worktree` 复用 `worktree.py`；创建 worktree 仍直接走 `git worktree add --detach` 未自动调用 `init_worktree`（外部 CLI 当前靠 prompt 传入主仓库 Python，后续可按需接入以便在 worktree 内直跑 `run-tests.ps1`）。
+    - `scripts/release-check.py` 的 `credential_findings()` 对含 `\x00` 的字节直接返回空集合，暂存版本与工作区不同且仅暂存 UTF-16 BOM 凭据时可能绕过暂存 blob 检查（工作区 UTF-16 BOM 已被 `guard-check.py::_read_text` 拦截）。
+    - `scripts/worktree.py` 细节加固：`remove_worktree` 先摘联接再跑 `git worktree remove`（若移除因锁失败，需手动再跑 `init`）；`detach_reparse_points` 遇到 `os.scandir` `OSError` 会跳过；共享 `.venv` Junction 下在 worktree 内执行 `pip install` 会改动主仓库依赖。
+    - `scripts/guard-check.py`：`load_baseline` 允许缺少 `debt` 键的 JSON 对象（默认视作 `[]`）；`check_static_versions` 在 `bump-static-versions.py` 缺失时静默返回 `[]`；`scripts/bump-static-versions.py::run_git` 异常仍静默回退为空串。
+    - `scripts/run-tests.ps1`：`Get-UnitValidityFingerprint` 未显式写入 `RequireEachTarget` 字段（脚本本身变更会触发 `sharedHash` 失效，且清单校验已约束套件结构）。
 
 ---
 

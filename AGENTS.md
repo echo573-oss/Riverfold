@@ -49,7 +49,7 @@
 | 位置 | 作用 |
 | --- | --- |
 | `aion-chat/` | 主服务：FastAPI + SQLite + WebSocket，端口 8080 |
-| `aion-chat/routes/` | HTTP / WS 路由（约 70 个模块） |
+| `aion-chat/routes/` | HTTP / WS 路由（约 87 个模块） |
 | `aion-chat/static/` | 前端页面，原生 JS，无框架、无打包步骤 |
 | `AionApp/` | Android WebView 外壳（Java） |
 | `AionsHome-Visitor-Lounge/` | 独立的访客会客厅服务，有自己的 `pyproject.toml` 与 `tests/` |
@@ -110,14 +110,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Suite
 
 ### 测试运行稳定性与生命周期红线
 
-- **强制超时与进程清理**：所有测试子进程调用（`subprocess.run`/`check_output`）必须显式设置合理 `timeout`；通过 `scripts/run-tests.ps1` 运行测试时，超时、非守护线程泄漏与异常退出一律计入失败，不得视为通过，严禁以删用例、弱化断言、盲目拉长等待或吞异常来消绿。进程清理口径：`run-tests.ps1` 单套件/分片超时会以 `taskkill /T /F` 清理子进程树；`test-runner-python.py` 单用例超时会先尽力终止可枚举的派生子进程再以退出码 `124` 退出；`release-check.py` 外层超时仅终止直接子进程（强隔离 Job Object 见待办清单）。
+- **强制超时与进程清理**：所有测试子进程调用（`subprocess.run`/`check_output`）必须显式设置合理 `timeout`；通过 `scripts/run-tests.ps1` 运行测试时，超时、非守护线程泄漏与异常退出一律计入失败，不得视为通过，严禁以删用例、弱化断言、盲目拉长等待或吞异常来消绿。进程清理口径：`run-tests.ps1` 单套件/分片超时与 `release-check.py` / `cli_delegate.py` 超时均以 `taskkill /PID ... /T /F` 清理子进程树；`test-runner-python.py` 单用例超时会先尽力终止可枚举的派生子进程再以退出码 `124` 退出（强隔离 Job Object 见待办清单）。
 - **断点续跑有效性**：`-Resume` 仅在检查点包含匹配的有效性指纹（覆盖被测源码、目标测试文件及引用的测试辅助文件、运行器、配置与依赖声明、运行时与运行参数）且上次结果为通过时才复用；任意依赖变化、指纹缺失或上次失败均自动重跑，禁止复用失效结果。
 - **异步与替身生命周期**：测试内创建的后台 `asyncio.Task`、非守护线程与轮询计时器（如 `setInterval`）必须在当前测试的 `patch` 作用域结束前显式等待完成或取消清理；等待后台事件时须带超时并感知后台任务提前异常退出，防止死等。
 - **普通单测与集成测试分层**：普通单元测试必须补齐外部 CLI/网络/服务边界替身，不得无意触发真实外部进程或远端调用；浏览器/真实集成测试统一归入独立入口（如 `-Profile browser`）并由预检确认依赖。
-- **独立 worktree 可复现隔离**：独立工作树测试统一经由 `scripts/run-tests.ps1` 执行（自动预检依赖、使用 `aionshome-tests-*` 与独立 `CODEX_HOME`、并清理继承的 `GIT_CONFIG_*` 污染）；长套件默认自动分片，跨中断续跑可显式配合 `-CheckpointDir` 与 `-Resume`。
+- **独立 worktree 可复现隔离**：独立工作树统一用 `scripts/worktree.py`（`create` / `init` / `status` / `remove`）创建、初始化共享依赖（`.venv` 联接、`local.properties`、`sherpa-onnx-1.13.8.aar` 硬链接或复制）与安全清理（先摘联接，防误删主仓库 `.venv`）；测试统一经由 `scripts/run-tests.ps1` 执行（自动预检依赖、使用 `aionshome-tests-*` 与独立 `CODEX_HOME`、并清理继承的 `GIT_CONFIG_*` 污染）；`fast` 与定向 `-Suite python|pytest|js` 启用零用例文件拦截（`slow`/`browser` 存量 33 个裸 assert JS 脚本待迁）；长套件默认自动分片，跨中断续跑可显式配合 `-CheckpointDir` 与 `-Resume`。
 
-- **pytest 环境**：`pytest` 已装进 `.venv` 但**不在 `vendor/`**（新机器离线安装后需联网补装）。
-- **规模与基线**：当前约 283 个 `test_*.py` + 113 个 `test_*.js`。历史有一小批随页面演进产生漂移的既有失败用例，排查时对照 `HEAD` 区分是否本次引入。
+- **pytest 环境**：`pytest` 已装进 `.venv`，且 `vendor/` 已包含 `pytest-9.2.0-py3-none-any.whl`。
+- **规模与基线**：当前约 349 个 `test_*.py` + 143 个 `test_*.js`（`aion-chat/`）。历史有一小批随页面演进产生漂移的既有失败用例，排查时对照 `HEAD` 区分是否本次引入。
 - **手工脚本勿改名**：`simulate_home.py` / `simulate_outside.py` 带 `__main__` 守卫只能手动执行，不要改回 `test_` 前缀。
 - **测试数据与临时目录完全隔离**：`config._is_test_process()` 与 `run-tests.ps1` 的 `AIONSHOME_DATA_DIR` 会把 `DATA_DIR` 重定向到临时目录，优先使用非系统盘 `D:\Temp`（C 盘空间紧张；手动跑测试脚本也请先设 `$env:TEMP='D:\Temp'; $env:TMP='D:\Temp'`）。
 - **勿裸连 `sqlite3.connect(config.DB_PATH)`**：测试进程里的临时库还没有 schema，需先 `await init_db()` 并走 `database.get_db()`（守卫：`guard-check.py` `bare_sqlite_db_path`）。
@@ -142,19 +142,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Suite
   - **外部能力接入收敛边界**：引入外部依赖或模型/服务能力时，适配代码集中在明确边界，只负责协议与数据转换，不在各业务模块散落供应商特判，也不让外部实现接管人格、记忆与世界状态的权威语义；不为少量复用引入沉重依赖或独立服务。
 - **环境可迁移，不硬编码机器路径**：核心逻辑不绑定特定机器路径或部署位置，本机环境差异收敛到配置与环境变量（如 `AIONSHOME_*`、`data/*.json`）。
 - 新接口放 `routes/`，不要继续往 `main.py` 堆。
-- **改了 `static/` 下的 js / css，要顺手 bump 引用处的 `?v=` 版本号**（`YYYYMMDD-<sha256[:6]>`，可参考 `scripts/bump-static-versions.py`）：不 bump 会导致浏览器与 Android WebView 继续吃旧缓存。Android 端仅 `common.js` / `common.css` / `video-call.js` 有本地副本，`chat.js` / `chatroom.js` 等走服务端，bump `?v=` 即可生效（守卫：`guard-check.py` `static_version_sync`）。
+- **改了 `static/` 下的 js / css，要顺手 bump 引用处的 `?v=` 版本号**（`YYYYMMDD-<sha256[:6]>`，运行 `scripts/bump-static-versions.py`，已按 LF 规范化计算哈希并保留原换行符以消除 `core.autocrlf` 误报）：不 bump 会导致浏览器与 Android WebView 继续吃旧缓存。Android 端仅 `common.js` / `common.css` / `video-call.js` 有本地副本，`chat.js` / `chatroom.js` 等走服务端，bump `?v=` 即可生效（守卫：`guard-check.py` `static_version_sync`）。
 - **巨型核心文件渐进式拆分与整合**：`static/chatroom.js`（~357 KB）、`static/chat.js`（~302 KB）、`routes/chatroom.py`（~241 KB）、`routes/chat.py`（~235 KB）以及超过 100 KB 的 `window_toc.py`、`autonomy.py`、`ai_providers.py`、`memory.py` 严禁做冒险的“一次性整文件重写”，但在日常改功能或修 bug 时应顺带观察是否触及清晰可复用的模块边界（如私聊/聊天室共用逻辑、纯算法/存储/索引核与路由/WS 壳分离）；若正好涉及，优先把对应职责渐进抽离或整合到独立小模块，并在原模块保留向后兼容导出，避免继续往大文件堆代码。同时注意 `aion-chat/_ondemand_tts_backup/` 为旧版本备份副本，排查和搜索时勿误改。
 
 ### 改全、交付核实与守卫检查
 
-- **动手前列全同类一起改**：改动涉及成对结构时必须一起核对——「私聊（`chat.js`/`routes/chat.py`）vs 聊天室（`chatroom.js`/`routes/chatroom.py`）」「PC 网页 vs 手机端 / Android WebView（含本地副本 `common.js`/`common.css`/`video-call.js`）」「29 对同名模块（`X.py` vs `routes/X.py`）」「界面文案与文档旧说法反搜（“暂无/仅支持/旧入口”等）」。给 B 补齐 A 的能力时，先用 `git grep` 找出 A 的全部落点照单补齐，不改的说明理由。
+- **动手前列全同类一起改**：改动涉及成对结构时必须一起核对——「私聊（`chat.js`/`routes/chat.py`）vs 聊天室（`chatroom.js`/`routes/chatroom.py`）」「PC 网页 vs 手机端 / Android WebView（含本地副本 `common.js`/`common.css`/`video-call.js`）」「43 对同名模块（`X.py` vs `routes/X.py`）」「界面文案与文档旧说法反搜（“暂无/仅支持/旧入口”等）」。给 B 补齐 A 的能力时，先用 `git grep` 找出 A 的全部落点照单补齐，不改的说明理由。
 - **交付前照用户用法走一遍**：涉及界面改动时，除单测外须从真实入口打开页面核实（桌面与手机视口、按钮交互、接口真实返回），重启服务后核对 `/api/capabilities` 等实际响应。
 - **纠错转机械守卫**：每次被用户指出或 Review 打回的问题，优先沉淀为 `scripts/guard-check.py` 机械检查或最小回归单测（历史存量记入 `scripts/guard-baseline.json` 欠账，新代码零容忍）；已由检查守住的规则在本文件只留一句话并标明检查项；回归沉淀、演进验证与独立复验纪律见上文「测试资产、演进验证与独立复验」。
 - **提交前跑一次质检**：`D:\AionsHome\.venv\Scripts\python.exe scripts\guard-check.py --staged`（或 `--paths <本次改动文件>`）。
 
 ## 已知结构陷阱（动手前先确认路径）
 
-1. **29 对同名模块**：`aion-chat/X.py` 与 `aion-chat/routes/X.py` 并存（如 `chatroom`、`kitchen`、`schedule`、`voice`、`xhs_lite`），通常业务逻辑在根目录、路由在 `routes/`。
+1. **43 对同名模块**：`aion-chat/X.py` 与 `aion-chat/routes/X.py` 并存（如 `chatroom`、`kitchen`、`schedule`、`voice`、`xhs_lite`），通常业务逻辑在根目录、路由在 `routes/`。
 2. **巨型核心文件勿做整文件重写**：`routes/chat.py`、`routes/chatroom.py`、`static/chat.js`、`static/chatroom.js` 及百 KB 级核心文件应保持局部修改或按清晰边界渐进拆分，勿为了美化代码一次性推倒重写；行数与 `innerHTML` 计数也不应单独作为重构依据。`aion-chat/_ondemand_tts_backup/` 为旧版备份目录，勿误当现行代码修改或纳入索引。
 3. **并行会话写入主工作区（严禁 `git add -A`）**：仓库同时存在设计与其它会话工作树，主工作区常有他人未提交产物。提交前必须 `git status` 逐文件核对，**按路径显式 `git add`**；推送前用 `git add -A --dry-run` 核对。
 
@@ -180,7 +180,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Suite
 - **四角色严格边界**：Review 方只登记/复现/交付前 `seal`；复核方只核实/升级 `verified`/更新证据（高危与声称已修项必须亲自复现）；修复方只改代码并推 `status`→`fixed`、填 `commit`/`fix_note`（严禁改描述字段、`_locked_snapshot`/`locked_digest` 或顺手重构）；裁决方由用户处理 `needs-human`。
 - **取码与隔离**：已提交改用 `git show <hash>:<path>` 取码；测试/核验脚本开头在 import 业务模块前设 `AIONSHOME_DATA_DIR` 到临时目录，并**同时断言 `config.DATA_DIR`、`config.DB_PATH`、`database.DB_PATH` 均在临时目录内**。
 - **大工程开工前双盲出方案 & 界面文案顾问**：见 [reviews/QUICK-PROMPTS.md](reviews/QUICK-PROMPTS.md) 第 2、3 节。
-- **外派独立模块强制用独立 `git worktree`**：接口明确、不碰页面的独立后端/算法模块派给其他 Agent 时，默认开独立 worktree 开发，由主 Agent 审 diff + 跑 `guard-check.py` + 增量单测后再合回主线，避免多人同时写主工作区互相踩脚（口令见 [reviews/QUICK-PROMPTS.md](reviews/QUICK-PROMPTS.md) 第 4 节）。
+- **外派独立模块强制用独立 `git worktree`**：接口明确、不碰页面的独立后端/算法模块派给其他 Agent 时，默认用 `scripts/worktree.py`（`create` / `init` / `status` / `remove`）开独立 worktree 开发并安全清理（禁止直接 `shutil.rmtree` 含共享 `.venv` 联接的目录），由主 Agent 审 diff + 跑 `guard-check.py` + 增量单测后再合回主线，避免多人同时写主工作区互相踩脚（口令见 [reviews/QUICK-PROMPTS.md](reviews/QUICK-PROMPTS.md) 第 4 节）。
 - **自动调用 Codex 独立审阅（防“球员兼裁判”）**：一律走 [scripts/codex_review.py](scripts/codex_review.py)（或触发工作区 Skill `/codex-review`，见 [.agent/skills/codex-review/SKILL.md](.agent/skills/codex-review/SKILL.md)），禁止手写提示词或夹带引导语，严禁改写/删节 Codex 原始结论，写台账后必须通过工作区越权检查与 `review_ledger.py check`。
 
 ## Git 提交、推送与回滚
