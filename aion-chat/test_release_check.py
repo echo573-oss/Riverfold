@@ -104,7 +104,7 @@ def test_fast_timeout_kills_process_tree_and_fails(gate, monkeypatch, capsys):
             stdout.write(b"partial output\n")
 
         def wait(self, timeout=None):
-            if timeout == 900:
+            if timeout == gate.FAST_TIMEOUT_SECONDS:
                 raise subprocess.TimeoutExpired("fast", timeout)
             return 1
 

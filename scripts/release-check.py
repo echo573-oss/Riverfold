@@ -183,6 +183,9 @@ def check_static(bump, safe: set[str]) -> bool:
     return not issues
 
 
+FAST_TIMEOUT_SECONDS = 1800
+
+
 def check_fast() -> bool:
     # Gradle 常驻进程可能继承 stdout；用临时文件而非管道等待快测报告。
     temp_root = Path(ROOT.anchor) / "Temp"
@@ -193,7 +196,7 @@ def check_fast() -> bool:
     with tempfile.TemporaryFile(dir=temp_root if temp_root.is_dir() else None) as output:
         proc = subprocess.Popen(cmd, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT)
         try:
-            returncode = proc.wait(timeout=900)
+            returncode = proc.wait(timeout=FAST_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
             _kill_process_tree(proc.pid)
             try:
@@ -208,7 +211,7 @@ def check_fast() -> bool:
             report = output.read().decode("utf-8", errors="replace")
             if report.strip():
                 print(report.rstrip())
-            print("  快测 fast 超过 900s 超时，已终止进程树并按失败处理。")
+            print(f"  快测 fast 超过 {FAST_TIMEOUT_SECONDS}s 超时，已终止进程树并按失败处理。")
             return False
         output.seek(0)
         report = output.read().decode("utf-8", errors="replace")

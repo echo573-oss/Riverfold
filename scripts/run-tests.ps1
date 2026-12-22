@@ -131,8 +131,8 @@ if ($Profile) {
     }
 }
 
-$defaultAutoChunkThreshold = 25
-$defaultAutoChunkSize = 20
+$defaultAutoChunkThreshold = 15
+$defaultAutoChunkSize = 12
 $explicitChunkSize = $PSBoundParameters.ContainsKey('ChunkSize')
 
 $plan = [Collections.Generic.List[object]]::new()
