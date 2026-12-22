@@ -551,6 +551,26 @@ def _calls(name, scenario):
     return [c[2] for c in trace()[scenario]["timeline"] if c[0] == "call" and c[1] == name]
 
 
+# 三个入口只允许在前置处理上不同：这些调用属于入口自己。
+ENTRY_CALLS = {
+    "send": {"set_last_sender", "record_active", "reset_patrol_timer", "consume_voice_call_runtime_block"},
+    "edit": {"set_last_sender", "record_active", "reset_patrol_timer"},
+    "regen": set(),
+}
+# 回复核心里登记过的入口差异：重新生成不下发应用监督指令（待裁决 P4）。
+CORE_GAPS = {"regen": {"queue_app_supervision_reply_command", "broadcast_app_supervision_command"}}
+
+
+def _shape(scenario):
+    """去掉入口前置调用后的接线形状：模型调用前只看调用名，模型调用后连广播帧类型一起看。"""
+    entry_calls = set().union(*ENTRY_CALLS.values())
+    items = trace()[scenario]["timeline"]
+    model_at = next(i for i, c in enumerate(items) if c[0] == "call" and c[1] == "stream_ai")
+    before = [c[1] for c in items[:model_at] if c[0] == "call" and c[1] not in entry_calls]
+    after = [c[1] if c[0] == "call" else "ws:" + c[1]["type"] for c in items[model_at:]]
+    return before, after
+
+
 class PrivateReplyEntriesTest(unittest.TestCase):
     def test_matches_golden(self):
         import difflib
@@ -590,6 +610,21 @@ class PrivateReplyEntriesTest(unittest.TestCase):
                 self.assertEqual([m["content"] for m in saved], ["先说一句。"])
                 self.assertFalse(_calls("process_rps_commands", name))
                 self.assertFalse(_calls("prepare_memory_records", name))
+
+    def test_entries_share_one_reply_chain(self):
+        """三个入口走同一条回复链：去掉入口前置调用后，接线形状只差登记过的场景参数。"""
+        for kind in ("all", "params", "fast"):
+            entries = {"send": f"send-{kind}", "edit": f"edit-{kind}", "regen": f"regen-{kind}"}
+            base = _shape(entries["send"])
+            for entry, scenario in entries.items():
+                if scenario not in trace():
+                    continue
+                with self.subTest(scenario=scenario):
+                    gaps = CORE_GAPS.get(entry, set())
+                    self.assertEqual(_shape(scenario), ([c for c in base[0] if c not in gaps],
+                                                        [c for c in base[1] if c not in gaps]))
+                    present = {c[1] for c in trace()[scenario]["timeline"] if c[0] == "call"}
+                    self.assertLessEqual(present & set().union(*ENTRY_CALLS.values()), ENTRY_CALLS[entry])
 
     def test_request_parameters_reach_the_model_and_tts(self):
         for entry in ("send-params", "edit-params", "regen-params"):

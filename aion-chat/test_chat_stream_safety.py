@@ -44,7 +44,11 @@ def _uses_name(fn, name):
 
 
 class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
-    async def test_all_six_route_wrappers_forward_status_as_activity(self):
+    async def test_every_route_wrapper_forwards_status_as_activity(self):
+        """私聊回复核心只有一个流式包装（B1 之前发送、编辑重发、重新生成各一个）；房间三条路径不变。
+
+        三个私聊入口都真的把命令行状态转给客户端，由 test_private_reply_entries 的接线金样逐个入口验证。
+        """
         import ast
         from pathlib import Path
         from types import SimpleNamespace
@@ -55,7 +59,7 @@ class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
             yield CLI_STATUS_PREFIX + 'progress'
             yield 'reply'
 
-        checked = 0
+        checked = {}
         for filename in ('chat.py', 'chatroom.py'):
             tree = ast.parse((Path(__file__).parent / 'routes' / filename).read_text(encoding='utf-8'))
             for fn, full in ((f, path) for f in ast.walk(tree)
@@ -66,6 +70,8 @@ class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 env = {'stream_ai': source, '_stream_connor_model': source, 'kitchen_stream': chat_routes.kitchen_stream,
                        'model_started': lambda: lambda c: None, 'kitchen_state': {}, 'conv_id': 'conv', 'room_id': 'room',
                        'query_text': '', 'lounge_request_text': '', 'trigger_user_id': None,
+                       # 私聊回复核心从 _PrivateTurn 取入口参数。
+                       'turn': SimpleNamespace(trigger_text='', request_text='', temperature=None, max_tokens=None),
                        'room': {'type': 'connor_1v1'},
                        'CLI_STATUS_PREFIX': CLI_STATUS_PREFIX, 'StreamActivity': StreamActivity,
                        '_q': queue, 'history': [], 'model_key': 'test', 'usage_meta': {},
@@ -89,8 +95,8 @@ class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(sum(isinstance(c, StreamActivity) for c in chunks), 2)
                     self.assertEqual(''.join(chunks), 'reply')
                     self.assertEqual(queue.qsize(), 1)
-                checked += 1
-        self.assertEqual(checked, 6)
+                checked[filename] = checked.get(filename, 0) + 1
+        self.assertEqual(checked, {'chat.py': 1, 'chatroom.py': 3})
 
     async def test_stopped_reply_is_saved_with_checked_prefix_and_reason(self):
         async with aiosqlite.connect(":memory:") as db:

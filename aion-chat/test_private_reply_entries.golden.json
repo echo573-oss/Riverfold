@@ -524,6 +524,12 @@
     }
    ],
    [
+    "ws",
+    {
+     "type": "wallet_update"
+    }
+   ],
+   [
     "call",
     "finish_kitchen_reply",
     {
@@ -551,12 +557,6 @@
      "args": [
       "aion"
      ]
-    }
-   ],
-   [
-    "ws",
-    {
-     "type": "wallet_update"
     }
    ],
    [
