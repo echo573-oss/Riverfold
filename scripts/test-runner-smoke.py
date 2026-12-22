@@ -289,8 +289,9 @@ class RunnerSmokeTests(unittest.TestCase):
             )
         result = self.invoke("-Suite", "js", "-TestTimeoutSeconds", "10", "-SuiteTimeoutSeconds", "30")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("[1/2]", result.stdout)
-        self.assertIn("[2/2]", result.stdout)
+        self.assertIn("[1/3]", result.stdout)
+        self.assertIn("[2/3]", result.stdout)
+        self.assertIn("[3/3]", result.stdout)
 
     def test_r3_python_case_timeout_terminates_spawned_child_process(self):
         self.attach_python_venv()
