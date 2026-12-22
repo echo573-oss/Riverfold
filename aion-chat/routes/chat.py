@@ -2410,7 +2410,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 luckin_results=luckin_results,
                 lounge_visits=_lounge_visits,
                 saved_memories=saved_memories,
-                supervision_command=None,
+                supervision_command=supervision_command,
                 has_error=has_error,
             )
             _src_log_id = usage_meta.get("system_log_id")

@@ -49,6 +49,7 @@ WEATHER_ANSWER = "北京今天晴。"
 SONGS = [{"id": 1001, "name": "晴天", "artist": "合成歌手", "album": "合成专辑"},
          {"id": 1002, "name": "晴天（现场）", "artist": "合成歌手", "album": "合成专辑"}]
 WEATHER_RESULT = "【高德天气查询】\n北京：晴，3℃"
+SUPERVISION = "好，先休息。[APP_LOCK:xhs|30|先休息一下]"
 MEMSEARCH = "我想想。[MEMORY_SEARCH:蓝色风车]"
 MEMSEARCH_ANSWER = "想起来了，是蓝色风车。"
 FOLLOWUP = "我查一下。[WEB_SEARCH:潮汐时间]"
@@ -460,6 +461,18 @@ async def _private_scenarios(h):
         "BEGIN SELECT RAISE(ABORT, 'b0 注入'); END"])
     await h.scenario("pet-unavailable", ["好呀。[PET:wave]"], [send("摸摸桌宠")], settings={"pet_enabled": False})
 
+    # B1：锁应用指令（系统日志认得的应用监督写法），看三个入口各自是否下发、日志怎么记（K7、P4）。
+    from app_supervision_ai import state_cache
+    state_cache.replace_snapshot({"groups": [{"groupId": "xhs", "name": "小红书"}]})
+    try:
+        await h.scenario("send-supervision", [SUPERVISION], [send("帮我管住小红书")])
+        user_id = await h.last("conv", "p", role="user")
+        await h.scenario("edit-supervision", [SUPERVISION], [edit(user_id, "帮我管住小红书吧")])
+        ai_id = await h.last("conv", "p", role="assistant")
+        await h.scenario("regen-supervision", [SUPERVISION], [delete(ai_id), regen])
+    finally:
+        state_cache.clear()
+
 
 async def _room_scenarios(h, room):
     body = lambda content: {"content": content, "model": "red", "connor_model": "blue"}
@@ -864,13 +877,15 @@ KNOWN_DEFECTS = {
                                        _drop_tools("app_supervision")),
                scenarios={"private": ["regen-tags"]},
                title="岚私聊重新生成时，回复里的应用监督指令被静默丢弃（发送与编辑重发都会执行）"),
-    "K7": dict(batch="B1", mask=_drop_tools("app_supervision"), scenarios={"private": ["edit-tags"]},
-               title="岚私聊编辑重发执行了应用监督指令，系统日志却记成“未产生监督指令”"),
     "K9": dict(batch="独立小修", mask=_drop_frames("pet_command"),
                scenarios={"lumi": ["pet-unavailable"], "group": ["pet-unavailable"]},
                title="房间里桌宠未开启时仍广播 pet_command（私聊会先检查桌宠是否可用）"),
     "K10": dict(batch="独立小修", mask=_mask_room_memory_source_time, scenarios={"lumi": ALL, "group": ALL},
                 title="原两人在房间里记下的记忆不带来源起止时间（私聊带，新居民已带），召回挂原文时永远挂不上"),
+    "K16": dict(batch="独立小修", mask=_drop_tools("app_supervision"),
+                scenarios={"private": ["send-tags", "edit-tags", "regen-tags"]},
+                title="系统日志只认 APP_LOCK/UNSUPERVISE/REMIND_APP；现行的 COME_HOME、LOOK_AT_ME、DEVICE_*、"
+                      "APP_UNLOCK、APP_TEMP_UNLOCK 照常下发却不进日志（text_command_logging 共用，房间同样）"),
 }
 
 PENDING = {
@@ -1075,9 +1090,16 @@ class KnownDefectTests(unittest.TestCase):
     def test_K6_private_regenerate_runs_supervision_like_send(self):
         self.assertTrue(_frames(trace("private")["regen-tags"], "app_supervision_command"))
 
-    @unittest.expectedFailure
     def test_K7_private_edit_logs_the_supervision_it_ran(self):
-        self.assertIn("app_supervision:success", _tools(trace("private")["edit-tags"]))
+        """B1 已修：编辑重发下发的监督指令如实记进系统日志。
+
+        原用例看的是 edit-tags 里的 [COME_HOME:…]，但系统日志的识别式根本不认这种写法（另登记为 K16），
+        修好 K7 也翻不过来；这里改用日志认得的锁应用指令，三个入口一起对照。
+        """
+        for name in ("send-supervision", "edit-supervision"):
+            sc = trace("private")[name]
+            self.assertIn("app_supervision:success", _tools(sc), name)
+            self.assertEqual(len(_frames(sc, "app_supervision_command")), 1, name)
 
     def test_K8_private_edit_resend_resets_the_patrol_timer(self):
         """B1 已修：编辑重发与发送一样推迟哨兵巡逻（重新生成不是主人发消息，不重置）。"""
@@ -1102,6 +1124,12 @@ class KnownDefectTests(unittest.TestCase):
     def test_K10_group_aion_memory_keeps_its_source_time(self):
         rows = trace("group")["send-tags-aion"]["db"]["memories"]["+"]
         self.assertEqual([r["source_start_ts"] for r in rows], ["<ts>"])
+
+    @unittest.expectedFailure
+    def test_K16_private_logs_the_come_home_reminder_it_sent(self):
+        sc = trace("private")["send-tags"]
+        self.assertTrue(_frames(sc, "app_supervision_command"))
+        self.assertIn("app_supervision:success", _tools(sc))
 
 
 class PendingDecisionPins(unittest.TestCase):

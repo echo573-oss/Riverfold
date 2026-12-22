@@ -697,7 +697,10 @@
     "finalize_turn_tools",
     {
      "has_error": false,
-     "supervision_command": null
+     "supervision_command": {
+      "action": "come_home",
+      "commandId": "cmd-b1"
+     }
     }
    ],
    [
@@ -1476,7 +1479,10 @@
     "finalize_turn_tools",
     {
      "has_error": false,
-     "supervision_command": null
+     "supervision_command": {
+      "action": "come_home",
+      "commandId": "cmd-b1"
+     }
     }
    ],
    [
