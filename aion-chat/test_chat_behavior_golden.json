@@ -16352,12 +16352,12 @@
     }
    ]
   },
-  "send-empty": {
+  "send-action-only": {
    "db": {
     "message_ingress_dedupe": {
      "+": [
       {
-       "dedupe_key": "msg-ingress-v1:c76e1827fd925eaf55d171e89226c6045d9bb8d213f86654ebb3649cbe9eb2a0",
+       "dedupe_key": "msg-ingress-v1:9ac6226a6e002400bc88281dec38f5655066222ae8d54889f7c50033bc6422e5",
        "message_id": "msg#2",
        "target_id": "p",
        "target_type": "private"
@@ -16365,8 +16365,8 @@
      ],
      "-": [
       {
-       "dedupe_key": "msg-ingress-v1:7dda6cf0faeeb6d2fc03bc7c323df0bfb4bec6aaa3fd345a082387a5743688d6",
-       "message_id": "msg#7",
+       "dedupe_key": "msg-ingress-v1:dba585a3118398f264eaca790ec7f84e51be0993e355cf990058e7bf14e90df3",
+       "message_id": "msg#9",
        "target_id": "p",
        "target_type": "private"
       }
@@ -16391,7 +16391,7 @@
        "attachments": {
         "json": []
        },
-       "content": "说点什么",
+       "content": "挥挥手",
        "conv_id": "p",
        "id": "msg#2",
        "reasoning_content": "",
@@ -16428,7 +16428,7 @@
        "payload": {
         "json": {
          "attachments": [],
-         "content": "说点什么",
+         "content": "挥挥手",
          "conv_id": "p",
          "id": "msg#2",
          "role": "user"
@@ -16464,7 +16464,7 @@
        "ai_feedback_rating": "",
        "ai_feedback_reason": "",
        "attachments": [],
-       "content": "说点什么",
+       "content": "挥挥手",
        "conv_id": "p",
        "id": "msg#2",
        "reasoning_content": "",
@@ -16511,9 +16511,11 @@
        "type": "start"
       },
       {
-       "has_error": true,
+       "has_error": false,
        "msg_id": "msg#1",
-       "tools": [],
+       "tools": [
+        "pet:success"
+       ],
        "type": "debug"
       }
      ],
@@ -16525,7 +16527,7 @@
     {
      "data": {
       "attachments": [],
-      "content": "说点什么",
+      "content": "挥挥手",
       "conv_id": "p",
       "id": "msg#2",
       "role": "user"
@@ -16552,10 +16554,219 @@
      "type": "msg_created"
     },
     {
-     "has_error": true,
+     "data": {
+      "action": "wave"
+     },
+     "generation_surface": "private",
+     "generation_target": "p",
+     "type": "pet_command"
+    },
+    {
+     "has_error": false,
      "msg_id": "msg#1",
-     "tools": [],
+     "tools": [
+      "pet:success"
+     ],
      "type": "debug"
+    }
+   ]
+  },
+  "send-empty": {
+   "db": {
+    "message_ingress_dedupe": {
+     "+": [
+      {
+       "dedupe_key": "msg-ingress-v1:c76e1827fd925eaf55d171e89226c6045d9bb8d213f86654ebb3649cbe9eb2a0",
+       "message_id": "msg#2",
+       "target_id": "p",
+       "target_type": "private"
+      }
+     ],
+     "-": [
+      {
+       "dedupe_key": "msg-ingress-v1:7dda6cf0faeeb6d2fc03bc7c323df0bfb4bec6aaa3fd345a082387a5743688d6",
+       "message_id": "msg#7",
+       "target_id": "p",
+       "target_type": "private"
+      }
+     ]
+    },
+    "messages": {
+     "+": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": {
+        "json": []
+       },
+       "content": "[本次没有成功返回回复，可重试。]",
+       "conv_id": "p",
+       "id": "msg#1",
+       "reasoning_content": "",
+       "role": "assistant",
+       "starred": 0
+      },
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": {
+        "json": []
+       },
+       "content": "说点什么",
+       "conv_id": "p",
+       "id": "msg#2",
+       "reasoning_content": "",
+       "role": "user",
+       "starred": 0
+      }
+     ],
+     "-": []
+    },
+    "sync_events": {
+     "+": [
+      {
+       "entity_id": "msg#1",
+       "entity_type": "message",
+       "event_type": "msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "[本次没有成功返回回复，可重试。]",
+         "conv_id": "p",
+         "id": "msg#1",
+         "role": "assistant",
+         "sender": "甲",
+         "sender_name": "甲"
+        }
+       },
+       "seq": 2
+      },
+      {
+       "entity_id": "msg#2",
+       "entity_type": "message",
+       "event_type": "msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "说点什么",
+         "conv_id": "p",
+         "id": "msg#2",
+         "role": "user"
+        }
+       },
+       "seq": 1
+      }
+     ],
+     "-": []
+    }
+   },
+   "effects": [
+    [
+     "active.private"
+    ],
+    [
+     "patrol.reset"
+    ]
+   ],
+   "history": {
+    "conv:p": {
+     "added": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": [],
+       "content": "说点什么",
+       "conv_id": "p",
+       "id": "msg#2",
+       "reasoning_content": "",
+       "role": "user",
+       "starred": 0
+      },
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": [],
+       "content": "[本次没有成功返回回复，可重试。]",
+       "conv_id": "p",
+       "id": "msg#1",
+       "reasoning_content": "",
+       "role": "assistant",
+       "starred": 0
+      }
+     ],
+     "removed": []
+    }
+   },
+   "lingering_tasks": [],
+   "model_calls": [
+    {
+     "model": "red",
+     "persistent": true,
+     "scope": "p",
+     "session_keys": [
+      "_conv_id"
+     ]
+    }
+   ],
+   "requests": [
+    {
+     "call": "POST /api/conversations/p/send",
+     "sse": [
+      {
+       "message_id": "msg#1",
+       "phase": "context_ready",
+       "type": "reply_timing"
+      },
+      {
+       "id": "msg#1",
+       "type": "start"
+      },
+      {
+       "content": "本次没有成功返回回复，可重试。",
+       "message": {
+        "attachments": [],
+        "content": "[本次没有成功返回回复，可重试。]",
+        "conv_id": "p",
+        "id": "msg#1",
+        "role": "assistant",
+        "sender": "甲",
+        "sender_name": "甲"
+       },
+       "type": "stream_error"
+      }
+     ],
+     "status": 200
+    }
+   ],
+   "unused_script": 0,
+   "ws": [
+    {
+     "data": {
+      "attachments": [],
+      "content": "说点什么",
+      "conv_id": "p",
+      "id": "msg#2",
+      "role": "user"
+     },
+     "generation_surface": "private",
+     "generation_target": "p",
+     "sync_seq": 1,
+     "type": "msg_created"
+    },
+    {
+     "data": {
+      "attachments": [],
+      "content": "[本次没有成功返回回复，可重试。]",
+      "conv_id": "p",
+      "id": "msg#1",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "generation_surface": "private",
+     "generation_target": "p",
+     "sync_seq": 2,
+     "type": "msg_created"
     }
    ]
   },

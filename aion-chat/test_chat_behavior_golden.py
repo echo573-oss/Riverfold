@@ -472,6 +472,8 @@ async def _private_scenarios(h):
         await h.scenario("regen-supervision", [SUPERVISION], [delete(ai_id), regen])
     finally:
         state_cache.clear()
+    # B1：只有动作、没有正文的回复不是空回复（P1 裁决的边界）。
+    await h.scenario("send-action-only", ["[PET:wave]"], [send("挥挥手")])
 
 
 async def _room_scenarios(h, room):
@@ -883,8 +885,7 @@ KNOWN_DEFECTS = {
 }
 
 PENDING = {
-    "P1": dict(scenarios={"private": ["send-empty"], "lumi": ["send-empty"]},
-               title="模型返回空文本：岚私聊落一条空的回复（页面隐藏空气泡）；房间记为失败并提示重试"),
+    # P1（空回复）已在 B1 按“明确提示失败、允许重新生成”裁决：私聊与房间都按失败处理，钉子见 PendingDecisionPins。
     "P2": dict(scenarios={"private": ["send-tags", "edit-tags", "regen-tags"],
                           "lumi": ["send-tags", "edit-tags", "regen-tags"], "group": ["send-tags-aion"]},
                title="“记住了”的反馈：私聊只有记忆条，记忆随回复一起写入；房间先写记忆、先发系统消息“💾 …记住了”，再落回复"),
@@ -1132,11 +1133,21 @@ class KnownDefectTests(unittest.TestCase):
 class PendingDecisionPins(unittest.TestCase):
     """待裁决项的现状。裁决前保持；裁决改变行为时，同一提交里改这里并重录金样。"""
 
-    def test_P1_private_empty_reply_is_saved_as_an_empty_message(self):
+    def test_P1_private_empty_reply_is_a_failure_you_can_retry(self):
+        """B1 裁决：完全空的回复与连接中断一样，存下失败提示并告诉客户端，可以重新生成。"""
         sc = trace("private")["send-empty"]
         saved = [m for m in _added(sc, "conv:p") if m["role"] == "assistant"]
-        self.assertEqual([m["content"] for m in saved], [""])
+        self.assertEqual([m["content"] for m in saved], ["[本次没有成功返回回复，可重试。]"])
+        errors = [e for e in _sse(sc) if e["type"] == "stream_error"]
+        self.assertEqual([(e["content"], e["message"]["id"]) for e in errors],
+                         [("本次没有成功返回回复，可重试。", saved[0]["id"])])
+
+    def test_P1_action_only_reply_is_not_an_empty_reply(self):
+        """只发了动作标签、没有正文的回复照常保存并执行动作，不当成空回复。"""
+        sc = trace("private")["send-action-only"]
         self.assertNotIn("stream_error", [e["type"] for e in _sse(sc)])
+        self.assertEqual([m["content"] for m in _added(sc, "conv:p") if m["role"] == "assistant"], [""])
+        self.assertEqual([f["data"] for f in _frames(sc, "pet_command")], [{"action": "wave"}])
 
     def test_P1_rooms_treat_an_empty_reply_as_a_failure(self):
         sc = trace("lumi")["send-empty"]

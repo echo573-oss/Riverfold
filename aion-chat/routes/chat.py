@@ -2123,6 +2123,18 @@ def _recent_dialogue(history: list) -> list:
 
 
 _REPLY_NOT_SAVED_NOTICE = "回复没有保存成功，可重试。"
+_EMPTY_REPLY_NOTICE = "本次没有成功返回回复，可重试。"
+
+
+def _is_empty_private_reply(text: str, turn_tools: list, kitchen_state: dict) -> bool:
+    """模型什么都没说，这一轮也没做任何事。
+
+    动作标签算正文（只发了 [PET:wave] 的回复不是空回复）；厨房的菜单与库存查询协议在流里就被剥掉了，
+    所以另看厨房状态；模型在这一轮执行过的工具也算做了事。
+    """
+    if (text or "").strip() or turn_tools:
+        return False
+    return not any(kitchen_state.get(key) for key in ("payloads", "cards", "lookup", "tool_records", "protocol_error"))
 
 
 async def _private_message_exists(msg_id: str) -> bool:
@@ -2515,6 +2527,12 @@ async def _run_private_reply(
             await _save_stopped_chat_reply(conv_id, ai_msg_id, visible_text, stream_result, _q)
             return
         full_text = stream_result.committed_text
+        if _is_empty_private_reply(full_text, turn_tools, kitchen_state):
+            # 完全空的回复按失败处理：与连接中断一样存下失败提示，客户端照常显示并可以重新生成。
+            # 这里什么动作都没执行过，重新生成不会重复执行任何东西。
+            await _save_stopped_chat_reply(conv_id, ai_msg_id, visible_text,
+                                           StreamSafetyResult("", notice=_EMPTY_REPLY_NOTICE), _q)
+            return
         safety_notice = stream_result.notice
         has_error = stream_result.stop_reason is not None
         error_text = stream_result.diagnostic_error or stream_result.stop_reason
