@@ -1,0 +1,17 @@
+M1 [B0 M1] 回复核心不再处理朋友圈指令（原：重新生成那份）：拦住（test_chat_behavior_golden.GoldenTests.test_private_matches_golden）
+M2 [B0 M2] 回复核心不再导出对话（原：编辑重发那份）：拦住（test_chat_behavior_golden.GoldenTests.test_private_matches_golden）
+M3 [B0 M3] 私聊发送不再重置巡逻计时：拦住（test_chat_behavior_golden.GoldenTests.test_private_matches_golden）
+M4 [B0 M4] 回复核心不再广播记下的记忆（原：发送那份）：拦住（test_chat_behavior_golden.GoldenTests.test_private_matches_golden）
+M5 [B0 M5] 重新生成不再可停止：拦住（test_chat_behavior_golden.GoldenTests.test_private_matches_golden）
+M10 [B0 M10] 私聊联网二次回复不再带上一轮日志号（会复用热会话，运行红线 3）：拦住（test_chat_behavior_golden.InvariantTests.test_followups_never_reuse_the_hot_session）
+M11 [P4] 重新生成照发应用监督指令（重复执行设备控制）：拦住（test_chat_behavior_golden.PendingDecisionPins.test_P4_private_regenerate_does_not_reissue_app_supervision）
+M12 [入口参数] 编辑重发不再让工作记忆从头记：拦住（test_private_reply_entries.PrivateReplyEntriesTest.test_matches_golden）
+M13 [入口参数] 发送不再带剧场场外求助：拦住（test_private_reply_entries.PrivateReplyEntriesTest.test_theater_assist_only_rides_on_send）
+M14 [K11] 回复核心不再预读 MCP：拦住（test_private_reply_entries.PrivateReplyEntriesTest.test_mcp_context_follows_the_private_trigger_message）
+M15 [K5] 回复没能落库时不再告诉客户端：拦住（test_chat_behavior_golden.KnownDefectTests.test_K5_private_commit_failure_reaches_the_client）
+M16 [P1] 完全空的回复又落成一条空消息：拦住（test_chat_behavior_golden.PendingDecisionPins.test_P1_private_empty_reply_is_a_failure_you_can_retry）
+M17 [P1] 只有动作的回复被当成空回复：拦住（test_chat_behavior_golden.PendingDecisionPins.test_P1_action_only_reply_is_not_an_empty_reply）
+M18 [K7] 系统日志又把下发的监督指令记成未产生：拦住（test_chat_behavior_golden.KnownDefectTests.test_K7_private_edit_logs_the_supervision_it_ran）
+M19 [K8] 编辑重发又不重置巡逻计时：拦住（test_chat_behavior_golden.KnownDefectTests.test_K8_private_edit_resend_resets_the_patrol_timer）
+C1 [对照] 只加一行注释，不应被拦住：未拦住（test_chat_behavior_golden.GoldenTests.test_private_matches_golden）
+结果：16/16 与预期一致

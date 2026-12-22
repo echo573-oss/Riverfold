@@ -10852,6 +10852,9 @@
      "p"
     ],
     [
+     "patrol.reset"
+    ],
+    [
      "toc.check",
      "private",
      "p"
@@ -11366,6 +11369,9 @@
     [
      "export",
      "p"
+    ],
+    [
+     "patrol.reset"
     ]
    ],
    "history": {
@@ -11709,6 +11715,9 @@
    "effects": [
     [
      "active.private"
+    ],
+    [
+     "patrol.reset"
     ]
    ],
    "history": {
@@ -11840,6 +11849,291 @@
       "target": "p"
      },
      "type": "generation_stopped"
+    }
+   ]
+  },
+  "edit-supervision": {
+   "db": {
+    "app_supervision_commands": {
+     "+": [
+      {
+       "ack_reason": "",
+       "ack_success": null,
+       "action": "lock",
+       "command_id": "uuid#1",
+       "group_id": "xhs",
+       "message": "先休息一下",
+       "minutes": 30,
+       "role_id": "aion",
+       "source_kind": "private",
+       "source_message_id": "msg#2",
+       "source_ref": "p",
+       "status": "pending"
+      }
+     ],
+     "-": []
+    },
+    "messages": {
+     "+": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": "",
+       "content": "好，先休息。",
+       "conv_id": "p",
+       "id": "msg#2",
+       "reasoning_content": "",
+       "role": "assistant",
+       "starred": 0
+      },
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": {
+        "json": []
+       },
+       "content": "帮我管住小红书吧",
+       "conv_id": "p",
+       "id": "msg#1",
+       "reasoning_content": "",
+       "role": "user",
+       "starred": 0
+      }
+     ],
+     "-": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": "",
+       "content": "好，先休息。",
+       "conv_id": "p",
+       "id": "msg#3",
+       "reasoning_content": "",
+       "role": "assistant",
+       "starred": 0
+      },
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": {
+        "json": []
+       },
+       "content": "帮我管住小红书",
+       "conv_id": "p",
+       "id": "msg#1",
+       "reasoning_content": "",
+       "role": "user",
+       "starred": 0
+      }
+     ]
+    },
+    "sync_events": {
+     "+": [
+      {
+       "entity_id": "msg#1",
+       "entity_type": "message",
+       "event_type": "msg_updated",
+       "payload": {
+        "json": {
+         "ai_feedback_rating": "",
+         "ai_feedback_reason": "",
+         "attachments": [],
+         "content": "帮我管住小红书吧",
+         "conv_id": "p",
+         "id": "msg#1",
+         "reasoning_content": "",
+         "role": "user",
+         "starred": 0
+        }
+       },
+       "seq": 1
+      },
+      {
+       "entity_id": "msg#2",
+       "entity_type": "message",
+       "event_type": "msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "好，先休息。",
+         "conv_id": "p",
+         "id": "msg#2",
+         "reasoning_content": "",
+         "role": "assistant",
+         "sender": "甲",
+         "sender_name": "甲"
+        }
+       },
+       "seq": 3
+      },
+      {
+       "entity_id": "msg#3",
+       "entity_type": "message",
+       "event_type": "msg_deleted",
+       "payload": {
+        "json": {
+         "conv_id": "p",
+         "id": "msg#3"
+        }
+       },
+       "seq": 2
+      }
+     ],
+     "-": []
+    }
+   },
+   "effects": [
+    [
+     "active.private"
+    ],
+    [
+     "export",
+     "p"
+    ],
+    [
+     "patrol.reset"
+    ],
+    [
+     "toc.check",
+     "private",
+     "p"
+    ]
+   ],
+   "history": {
+    "conv:p": {
+     "added": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": [],
+       "content": "好，先休息。",
+       "conv_id": "p",
+       "id": "msg#2",
+       "reasoning_content": "",
+       "role": "assistant",
+       "starred": 0
+      }
+     ],
+     "removed": [
+      "msg#3"
+     ]
+    }
+   },
+   "lingering_tasks": [],
+   "model_calls": [
+    {
+     "model": "red",
+     "persistent": true,
+     "scope": "p",
+     "session_keys": [
+      "_conv_id"
+     ]
+    }
+   ],
+   "requests": [
+    {
+     "call": "POST /api/messages/msg#1/edit-resend",
+     "sse": [
+      {
+       "message_id": "msg#2",
+       "phase": "context_ready",
+       "type": "reply_timing"
+      },
+      {
+       "id": "msg#2",
+       "type": "start"
+      },
+      {
+       "message_id": "msg#2",
+       "phase": "first_visible_text",
+       "type": "reply_timing"
+      },
+      {
+       "content": "好，先休息。",
+       "type": "chunk"
+      },
+      {
+       "has_error": false,
+       "msg_id": "msg#2",
+       "tools": [
+        "app_supervision:success"
+       ],
+       "type": "debug"
+      }
+     ],
+     "status": 200
+    }
+   ],
+   "unused_script": 0,
+   "ws": [
+    {
+     "data": {
+      "ai_feedback_rating": "",
+      "ai_feedback_reason": "",
+      "attachments": [],
+      "content": "帮我管住小红书吧",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "user",
+      "starred": 0
+     },
+     "generation_surface": "private",
+     "generation_target": "p",
+     "sync_seq": 1,
+     "type": "msg_updated"
+    },
+    {
+     "data": {
+      "conv_id": "p",
+      "id": "msg#3"
+     },
+     "generation_surface": "private",
+     "generation_target": "p",
+     "sync_seq": 2,
+     "type": "msg_deleted"
+    },
+    {
+     "data": {
+      "attachments": [],
+      "content": "好，先休息。",
+      "conv_id": "p",
+      "id": "msg#2",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "generation_surface": "private",
+     "generation_target": "p",
+     "sync_seq": 3,
+     "type": "msg_created"
+    },
+    {
+     "data": {
+      "action": "lock",
+      "commandId": "uuid#1",
+      "createdAt": "<ts>",
+      "expiresAt": "<ts>",
+      "groupId": "xhs",
+      "message": "先休息一下",
+      "minutes": 30,
+      "roleId": "aion",
+      "sourceKind": "private",
+      "sourceMessageId": "msg#2",
+      "sourceRef": "p"
+     },
+     "generation_surface": "private",
+     "generation_target": "p",
+     "type": "app_supervision_command"
+    },
+    {
+     "has_error": false,
+     "msg_id": "msg#2",
+     "tools": [
+      "app_supervision:success"
+     ],
+     "type": "debug"
     }
    ]
   },
@@ -12171,6 +12465,9 @@
     [
      "export",
      "p"
+    ],
+    [
+     "patrol.reset"
     ],
     [
      "toc.check",
@@ -12802,6 +13099,9 @@
      "p"
     ],
     [
+     "patrol.reset"
+    ],
+    [
      "toc.check",
      "private",
      "p"
@@ -13348,6 +13648,9 @@
      "p"
     ],
     [
+     "patrol.reset"
+    ],
+    [
      "toc.check",
      "private",
      "p"
@@ -13581,6 +13884,149 @@
      "generation_surface": "private",
      "generation_target": "p",
      "sync_seq": 7,
+     "type": "msg_created"
+    }
+   ]
+  },
+  "fault-commit": {
+   "db": {
+    "message_ingress_dedupe": {
+     "+": [
+      {
+       "dedupe_key": "msg-ingress-v1:4afea7b075139681bf41ff3313aa122585fa158f0a97e446365bda0d796fe1fd",
+       "message_id": "msg#2",
+       "target_id": "p",
+       "target_type": "private"
+      }
+     ],
+     "-": [
+      {
+       "dedupe_key": "msg-ingress-v1:7091f725bfd077e911bf85b5baeb9e867071a56d44108c5bd992d64f337cef88",
+       "message_id": "msg#7",
+       "target_id": "p",
+       "target_type": "private"
+      }
+     ]
+    },
+    "messages": {
+     "+": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": {
+        "json": []
+       },
+       "content": "这条会提交失败",
+       "conv_id": "p",
+       "id": "msg#2",
+       "reasoning_content": "",
+       "role": "user",
+       "starred": 0
+      }
+     ],
+     "-": []
+    },
+    "sync_events": {
+     "+": [
+      {
+       "entity_id": "msg#2",
+       "entity_type": "message",
+       "event_type": "msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "这条会提交失败",
+         "conv_id": "p",
+         "id": "msg#2",
+         "role": "user"
+        }
+       },
+       "seq": 1
+      }
+     ],
+     "-": []
+    }
+   },
+   "effects": [
+    [
+     "active.private"
+    ],
+    [
+     "patrol.reset"
+    ]
+   ],
+   "history": {
+    "conv:p": {
+     "added": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": [],
+       "content": "这条会提交失败",
+       "conv_id": "p",
+       "id": "msg#2",
+       "reasoning_content": "",
+       "role": "user",
+       "starred": 0
+      }
+     ],
+     "removed": []
+    }
+   },
+   "lingering_tasks": [],
+   "model_calls": [
+    {
+     "model": "red",
+     "persistent": true,
+     "scope": "p",
+     "session_keys": [
+      "_conv_id"
+     ]
+    }
+   ],
+   "requests": [
+    {
+     "call": "POST /api/conversations/p/send",
+     "sse": [
+      {
+       "message_id": "msg#1",
+       "phase": "context_ready",
+       "type": "reply_timing"
+      },
+      {
+       "id": "msg#1",
+       "type": "start"
+      },
+      {
+       "message_id": "msg#1",
+       "phase": "first_visible_text",
+       "type": "reply_timing"
+      },
+      {
+       "content": "纸船漂远了。",
+       "type": "chunk"
+      },
+      {
+       "content": "回复没有保存成功，可重试。",
+       "type": "stream_error"
+      }
+     ],
+     "status": 200
+    }
+   ],
+   "unused_script": 0,
+   "ws": [
+    {
+     "data": {
+      "attachments": [],
+      "content": "这条会提交失败",
+      "conv_id": "p",
+      "id": "msg#2",
+      "role": "user"
+     },
+     "generation_surface": "private",
+     "generation_target": "p",
+     "sync_seq": 1,
      "type": "msg_created"
     }
    ]
@@ -14919,6 +15365,195 @@
       "target": "p"
      },
      "type": "generation_stopped"
+    }
+   ]
+  },
+  "regen-supervision": {
+   "db": {
+    "messages": {
+     "+": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": "",
+       "content": "好，先休息。",
+       "conv_id": "p",
+       "id": "msg#2",
+       "reasoning_content": "",
+       "role": "assistant",
+       "starred": 0
+      }
+     ],
+     "-": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": "",
+       "content": "好，先休息。",
+       "conv_id": "p",
+       "id": "msg#1",
+       "reasoning_content": "",
+       "role": "assistant",
+       "starred": 0
+      }
+     ]
+    },
+    "sync_events": {
+     "+": [
+      {
+       "entity_id": "msg#1",
+       "entity_type": "message",
+       "event_type": "msg_deleted",
+       "payload": {
+        "json": {
+         "conv_id": "p",
+         "id": "msg#1"
+        }
+       },
+       "seq": 1
+      },
+      {
+       "entity_id": "msg#2",
+       "entity_type": "message",
+       "event_type": "msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "好，先休息。",
+         "conv_id": "p",
+         "id": "msg#2",
+         "reasoning_content": "",
+         "role": "assistant",
+         "sender": "甲",
+         "sender_name": "甲"
+        }
+       },
+       "seq": 2
+      }
+     ],
+     "-": []
+    }
+   },
+   "effects": [
+    [
+     "export",
+     "p"
+    ],
+    [
+     "export",
+     "p"
+    ],
+    [
+     "toc.check",
+     "private",
+     "p"
+    ]
+   ],
+   "history": {
+    "conv:p": {
+     "added": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": [],
+       "content": "好，先休息。",
+       "conv_id": "p",
+       "id": "msg#2",
+       "reasoning_content": "",
+       "role": "assistant",
+       "starred": 0
+      }
+     ],
+     "removed": [
+      "msg#1"
+     ]
+    }
+   },
+   "lingering_tasks": [],
+   "model_calls": [
+    {
+     "model": "red",
+     "persistent": true,
+     "scope": "p",
+     "session_keys": [
+      "_conv_id"
+     ]
+    }
+   ],
+   "requests": [
+    {
+     "call": "DELETE /api/messages/msg#1",
+     "json": {
+      "ok": true
+     },
+     "status": 200
+    },
+    {
+     "call": "POST /api/conversations/p/regenerate",
+     "sse": [
+      {
+       "message_id": "msg#2",
+       "phase": "context_ready",
+       "type": "reply_timing"
+      },
+      {
+       "id": "msg#2",
+       "type": "start"
+      },
+      {
+       "message_id": "msg#2",
+       "phase": "first_visible_text",
+       "type": "reply_timing"
+      },
+      {
+       "content": "好，先休息。",
+       "type": "chunk"
+      },
+      {
+       "has_error": false,
+       "msg_id": "msg#2",
+       "tools": [
+        "app_supervision:skipped"
+       ],
+       "type": "debug"
+      }
+     ],
+     "status": 200
+    }
+   ],
+   "unused_script": 0,
+   "ws": [
+    {
+     "data": {
+      "conv_id": "p",
+      "id": "msg#1"
+     },
+     "sync_seq": 1,
+     "type": "msg_deleted"
+    },
+    {
+     "data": {
+      "attachments": [],
+      "content": "好，先休息。",
+      "conv_id": "p",
+      "id": "msg#2",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "generation_surface": "private",
+     "generation_target": "p",
+     "sync_seq": 2,
+     "type": "msg_created"
+    },
+    {
+     "has_error": false,
+     "msg_id": "msg#2",
+     "tools": [
+      "app_supervision:skipped"
+     ],
+     "type": "debug"
     }
    ]
   },
@@ -16334,12 +16969,12 @@
     }
    ]
   },
-  "send-empty": {
+  "send-action-only": {
    "db": {
     "message_ingress_dedupe": {
      "+": [
       {
-       "dedupe_key": "msg-ingress-v1:c76e1827fd925eaf55d171e89226c6045d9bb8d213f86654ebb3649cbe9eb2a0",
+       "dedupe_key": "msg-ingress-v1:9ac6226a6e002400bc88281dec38f5655066222ae8d54889f7c50033bc6422e5",
        "message_id": "msg#2",
        "target_id": "p",
        "target_type": "private"
@@ -16347,8 +16982,8 @@
      ],
      "-": [
       {
-       "dedupe_key": "msg-ingress-v1:7dda6cf0faeeb6d2fc03bc7c323df0bfb4bec6aaa3fd345a082387a5743688d6",
-       "message_id": "msg#7",
+       "dedupe_key": "msg-ingress-v1:dba585a3118398f264eaca790ec7f84e51be0993e355cf990058e7bf14e90df3",
+       "message_id": "msg#9",
        "target_id": "p",
        "target_type": "private"
       }
@@ -16373,7 +17008,7 @@
        "attachments": {
         "json": []
        },
-       "content": "说点什么",
+       "content": "挥挥手",
        "conv_id": "p",
        "id": "msg#2",
        "reasoning_content": "",
@@ -16410,7 +17045,7 @@
        "payload": {
         "json": {
          "attachments": [],
-         "content": "说点什么",
+         "content": "挥挥手",
          "conv_id": "p",
          "id": "msg#2",
          "role": "user"
@@ -16446,7 +17081,7 @@
        "ai_feedback_rating": "",
        "ai_feedback_reason": "",
        "attachments": [],
-       "content": "说点什么",
+       "content": "挥挥手",
        "conv_id": "p",
        "id": "msg#2",
        "reasoning_content": "",
@@ -16493,9 +17128,11 @@
        "type": "start"
       },
       {
-       "has_error": true,
+       "has_error": false,
        "msg_id": "msg#1",
-       "tools": [],
+       "tools": [
+        "pet:success"
+       ],
        "type": "debug"
       }
      ],
@@ -16507,7 +17144,7 @@
     {
      "data": {
       "attachments": [],
-      "content": "说点什么",
+      "content": "挥挥手",
       "conv_id": "p",
       "id": "msg#2",
       "role": "user"
@@ -16534,10 +17171,219 @@
      "type": "msg_created"
     },
     {
-     "has_error": true,
+     "data": {
+      "action": "wave"
+     },
+     "generation_surface": "private",
+     "generation_target": "p",
+     "type": "pet_command"
+    },
+    {
+     "has_error": false,
      "msg_id": "msg#1",
-     "tools": [],
+     "tools": [
+      "pet:success"
+     ],
      "type": "debug"
+    }
+   ]
+  },
+  "send-empty": {
+   "db": {
+    "message_ingress_dedupe": {
+     "+": [
+      {
+       "dedupe_key": "msg-ingress-v1:c76e1827fd925eaf55d171e89226c6045d9bb8d213f86654ebb3649cbe9eb2a0",
+       "message_id": "msg#2",
+       "target_id": "p",
+       "target_type": "private"
+      }
+     ],
+     "-": [
+      {
+       "dedupe_key": "msg-ingress-v1:7dda6cf0faeeb6d2fc03bc7c323df0bfb4bec6aaa3fd345a082387a5743688d6",
+       "message_id": "msg#7",
+       "target_id": "p",
+       "target_type": "private"
+      }
+     ]
+    },
+    "messages": {
+     "+": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": {
+        "json": []
+       },
+       "content": "[本次没有成功返回回复，可重试。]",
+       "conv_id": "p",
+       "id": "msg#1",
+       "reasoning_content": "",
+       "role": "assistant",
+       "starred": 0
+      },
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": {
+        "json": []
+       },
+       "content": "说点什么",
+       "conv_id": "p",
+       "id": "msg#2",
+       "reasoning_content": "",
+       "role": "user",
+       "starred": 0
+      }
+     ],
+     "-": []
+    },
+    "sync_events": {
+     "+": [
+      {
+       "entity_id": "msg#1",
+       "entity_type": "message",
+       "event_type": "msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "[本次没有成功返回回复，可重试。]",
+         "conv_id": "p",
+         "id": "msg#1",
+         "role": "assistant",
+         "sender": "甲",
+         "sender_name": "甲"
+        }
+       },
+       "seq": 2
+      },
+      {
+       "entity_id": "msg#2",
+       "entity_type": "message",
+       "event_type": "msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "说点什么",
+         "conv_id": "p",
+         "id": "msg#2",
+         "role": "user"
+        }
+       },
+       "seq": 1
+      }
+     ],
+     "-": []
+    }
+   },
+   "effects": [
+    [
+     "active.private"
+    ],
+    [
+     "patrol.reset"
+    ]
+   ],
+   "history": {
+    "conv:p": {
+     "added": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": [],
+       "content": "说点什么",
+       "conv_id": "p",
+       "id": "msg#2",
+       "reasoning_content": "",
+       "role": "user",
+       "starred": 0
+      },
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": [],
+       "content": "[本次没有成功返回回复，可重试。]",
+       "conv_id": "p",
+       "id": "msg#1",
+       "reasoning_content": "",
+       "role": "assistant",
+       "starred": 0
+      }
+     ],
+     "removed": []
+    }
+   },
+   "lingering_tasks": [],
+   "model_calls": [
+    {
+     "model": "red",
+     "persistent": true,
+     "scope": "p",
+     "session_keys": [
+      "_conv_id"
+     ]
+    }
+   ],
+   "requests": [
+    {
+     "call": "POST /api/conversations/p/send",
+     "sse": [
+      {
+       "message_id": "msg#1",
+       "phase": "context_ready",
+       "type": "reply_timing"
+      },
+      {
+       "id": "msg#1",
+       "type": "start"
+      },
+      {
+       "content": "本次没有成功返回回复，可重试。",
+       "message": {
+        "attachments": [],
+        "content": "[本次没有成功返回回复，可重试。]",
+        "conv_id": "p",
+        "id": "msg#1",
+        "role": "assistant",
+        "sender": "甲",
+        "sender_name": "甲"
+       },
+       "type": "stream_error"
+      }
+     ],
+     "status": 200
+    }
+   ],
+   "unused_script": 0,
+   "ws": [
+    {
+     "data": {
+      "attachments": [],
+      "content": "说点什么",
+      "conv_id": "p",
+      "id": "msg#2",
+      "role": "user"
+     },
+     "generation_surface": "private",
+     "generation_target": "p",
+     "sync_seq": 1,
+     "type": "msg_created"
+    },
+    {
+     "data": {
+      "attachments": [],
+      "content": "[本次没有成功返回回复，可重试。]",
+      "conv_id": "p",
+      "id": "msg#1",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "generation_surface": "private",
+     "generation_target": "p",
+     "sync_seq": 2,
+     "type": "msg_created"
     }
    ]
   },
@@ -18382,6 +19228,263 @@
       "target": "p"
      },
      "type": "generation_stopped"
+    }
+   ]
+  },
+  "send-supervision": {
+   "db": {
+    "app_supervision_commands": {
+     "+": [
+      {
+       "ack_reason": "",
+       "ack_success": null,
+       "action": "lock",
+       "command_id": "uuid#1",
+       "group_id": "xhs",
+       "message": "先休息一下",
+       "minutes": 30,
+       "role_id": "aion",
+       "source_kind": "private",
+       "source_message_id": "msg#1",
+       "source_ref": "p",
+       "status": "pending"
+      }
+     ],
+     "-": []
+    },
+    "message_ingress_dedupe": {
+     "+": [
+      {
+       "dedupe_key": "msg-ingress-v1:dba585a3118398f264eaca790ec7f84e51be0993e355cf990058e7bf14e90df3",
+       "message_id": "msg#2",
+       "target_id": "p",
+       "target_type": "private"
+      }
+     ],
+     "-": [
+      {
+       "dedupe_key": "msg-ingress-v1:4011cf584c1557299fde513c407dfaa274e3516d09ad41882d5f9ccb26ba27a2",
+       "message_id": "msg#7",
+       "target_id": "p",
+       "target_type": "private"
+      }
+     ]
+    },
+    "messages": {
+     "+": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": "",
+       "content": "好，先休息。",
+       "conv_id": "p",
+       "id": "msg#1",
+       "reasoning_content": "",
+       "role": "assistant",
+       "starred": 0
+      },
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": {
+        "json": []
+       },
+       "content": "帮我管住小红书",
+       "conv_id": "p",
+       "id": "msg#2",
+       "reasoning_content": "",
+       "role": "user",
+       "starred": 0
+      }
+     ],
+     "-": []
+    },
+    "sync_events": {
+     "+": [
+      {
+       "entity_id": "msg#1",
+       "entity_type": "message",
+       "event_type": "msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "好，先休息。",
+         "conv_id": "p",
+         "id": "msg#1",
+         "reasoning_content": "",
+         "role": "assistant",
+         "sender": "甲",
+         "sender_name": "甲"
+        }
+       },
+       "seq": 2
+      },
+      {
+       "entity_id": "msg#2",
+       "entity_type": "message",
+       "event_type": "msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "帮我管住小红书",
+         "conv_id": "p",
+         "id": "msg#2",
+         "role": "user"
+        }
+       },
+       "seq": 1
+      }
+     ],
+     "-": []
+    }
+   },
+   "effects": [
+    [
+     "active.private"
+    ],
+    [
+     "export",
+     "p"
+    ],
+    [
+     "patrol.reset"
+    ],
+    [
+     "toc.check",
+     "private",
+     "p"
+    ]
+   ],
+   "history": {
+    "conv:p": {
+     "added": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": [],
+       "content": "帮我管住小红书",
+       "conv_id": "p",
+       "id": "msg#2",
+       "reasoning_content": "",
+       "role": "user",
+       "starred": 0
+      },
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": [],
+       "content": "好，先休息。",
+       "conv_id": "p",
+       "id": "msg#1",
+       "reasoning_content": "",
+       "role": "assistant",
+       "starred": 0
+      }
+     ],
+     "removed": []
+    }
+   },
+   "lingering_tasks": [],
+   "model_calls": [
+    {
+     "model": "red",
+     "persistent": true,
+     "scope": "p",
+     "session_keys": [
+      "_conv_id"
+     ]
+    }
+   ],
+   "requests": [
+    {
+     "call": "POST /api/conversations/p/send",
+     "sse": [
+      {
+       "message_id": "msg#1",
+       "phase": "context_ready",
+       "type": "reply_timing"
+      },
+      {
+       "id": "msg#1",
+       "type": "start"
+      },
+      {
+       "message_id": "msg#1",
+       "phase": "first_visible_text",
+       "type": "reply_timing"
+      },
+      {
+       "content": "好，先休息。",
+       "type": "chunk"
+      },
+      {
+       "has_error": false,
+       "msg_id": "msg#1",
+       "tools": [
+        "app_supervision:success"
+       ],
+       "type": "debug"
+      }
+     ],
+     "status": 200
+    }
+   ],
+   "unused_script": 0,
+   "ws": [
+    {
+     "data": {
+      "attachments": [],
+      "content": "帮我管住小红书",
+      "conv_id": "p",
+      "id": "msg#2",
+      "role": "user"
+     },
+     "generation_surface": "private",
+     "generation_target": "p",
+     "sync_seq": 1,
+     "type": "msg_created"
+    },
+    {
+     "data": {
+      "attachments": [],
+      "content": "好，先休息。",
+      "conv_id": "p",
+      "id": "msg#1",
+      "reasoning_content": "",
+      "role": "assistant",
+      "sender": "甲",
+      "sender_name": "甲"
+     },
+     "generation_surface": "private",
+     "generation_target": "p",
+     "sync_seq": 2,
+     "type": "msg_created"
+    },
+    {
+     "data": {
+      "action": "lock",
+      "commandId": "uuid#1",
+      "createdAt": "<ts>",
+      "expiresAt": "<ts>",
+      "groupId": "xhs",
+      "message": "先休息一下",
+      "minutes": 30,
+      "roleId": "aion",
+      "sourceKind": "private",
+      "sourceMessageId": "msg#1",
+      "sourceRef": "p"
+     },
+     "generation_surface": "private",
+     "generation_target": "p",
+     "type": "app_supervision_command"
+    },
+    {
+     "has_error": false,
+     "msg_id": "msg#1",
+     "tools": [
+      "app_supervision:success"
+     ],
+     "type": "debug"
     }
    ]
   },

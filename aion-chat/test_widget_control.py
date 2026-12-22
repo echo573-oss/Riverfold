@@ -124,10 +124,13 @@ class WidgetControlTests(unittest.IsolatedAsyncioTestCase):
         private_source = (base / "routes" / "chat.py").read_text(encoding="utf-8")
         room_source = (base / "routes" / "chatroom.py").read_text(encoding="utf-8")
         background_source = (base / "schedule.py").read_text(encoding="utf-8")
-        self.assertGreaterEqual(
-            private_source.count("process_widget_control_commands(full_text, \"aion\")"),
-            3,
-        )
+        # 私聊三个入口共用一个回复核心，小组件指令在核心里接一次（B1 之前三份副本各一次），
+        # 而且要在可见文本清洗之前；三个入口都真的走到这一步由 test_private_reply_entries 验证。
+        core_start = private_source.index("async def _run_private_reply(")
+        core = private_source[core_start:private_source.index("\nasync def ", core_start + 1)]
+        self.assertEqual(private_source.count("process_widget_control_commands(full_text, \"aion\")"), 1)
+        self.assertLess(core.index("process_widget_control_commands(full_text, \"aion\")"),
+                        core.index("full_text = _visible_ai_text(full_text)"))
         self.assertIn(
             "process_widget_control_commands(full_text, who_identity)", room_source
         )

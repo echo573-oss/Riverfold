@@ -6,7 +6,7 @@ from toy_profiles import allow_legacy as allow_legacy_toy, state as toy_selectio
 
 import json, time, asyncio, re, shutil
 from datetime import datetime
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -1915,655 +1915,27 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
     if toc_changed:
         await window_toc.notify_toc_updated("private", conv_id)
 
-    # 4. 重新构建上下文并调用 AI（复用 send_message 的逻辑）
-    model_key, include_group, include_peer_dm = await _load_conv_runtime_settings(conv_id)
+    # 编辑重发也是主人在发消息：与发送一样推迟哨兵巡逻
+    cam.reset_patrol_timer()
 
-    # ── 合并私聊 + 群聊消息为统一时间线 ──
-    merged = await fetch_merged_timeline(
-        "aion", body.context_limit, conv_id=conv_id, include_group=include_group, include_peer_dm=include_peer_dm
-    )
-    history = render_merged_timeline(merged, "aion", include_note=False)
-
+    # 4. 按改后的消息重新回复
+    model_key, merged, history = await _load_private_timeline(conv_id, body.context_limit)
     # 图片保留最近两轮用户上下文 + 语音消息处理
     _process_voice_attachments_in_history(history)
-
-    actual_recent = [m for m in history if m["role"] in ("user", "assistant")][-3:]
-
-    wb = load_worldbook()
-    ai_name = wb.get("ai_name") or "AI"
-    user_name = wb.get("user_name") or "用户"
-    prefix = build_persona_prefix(
-        wb,
-        persona_title=f"[系统设定 - {ai_name}人设]",
-        user_title=f"[系统设定 - {user_name}信息]",
-        codex_instructions=load_codex_custom_instructions(),
-    )
-    if prefix:
-        history = prefix + history
-
-    cap_idx = len(prefix) if prefix else 0
-
-    context_messages = await _build_private_context_messages(
-        user_name=user_name,
-        ai_name=ai_name,
-        model_key=model_key,
+    return await _reply_private(_PrivateTurn(
+        conv_id=conv_id,
+        context_limit=body.context_limit,
+        trigger_id=msg_id,
+        trigger_text=body.content,
+        request_text=body.content,
+        query_text=body.content,
         whisper_mode=body.whisper_mode,
-        conv_id=conv_id,
-        query_text=body.content,
-        merged_timeline=merged,
-    )
-    history[cap_idx:cap_idx] = context_messages
-    inject_offset = len(context_messages)
-
-    # 时间线读法说明：紧挨着它描述的对话记录，不要隔着状态和资料两整块。
-    transcript_note = render_transcript_note()
-    if transcript_note is not None:
-        history.insert(cap_idx + inject_offset, transcript_note)
-        inject_offset += 1
-
-    # RAG 记忆召回
-    recall_keywords_str = ""
-    recalled = []
-    detail_text = ""
-    topic = ""
-    is_search_needed = False
-    recall_query = ""
-    debug_top6 = []
-    debug_top6_data = []
-    debug_recalled = []
-    recall_trace = None
-
-    digest_result = await instant_digest(actual_recent)
-    recall_keywords = digest_result.get("keywords", [])
-    recall_keywords_str = "、".join(recall_keywords) if recall_keywords else ""
-    topic = digest_result.get("topic", "")
-    is_search_needed = digest_result.get("is_search_needed", False)
-
-    recall_query = _build_recall_query(
-        topic,
-        recall_keywords,
-        query_text=body.content,
-        recent_messages=actual_recent,
-        status=digest_result.get("status", ""),
-    )
-
-    surfacing_topic = "" if recall_query else topic
-    recall_trace = RecallTrace("main") if recall_query else None
-    async def _do_surfacing():
-        return await build_surfacing_memories(surfacing_topic, recall_keywords, worldbook_persona=wb.get("ai_persona"))
-    async def _do_recall():
-        if recall_query:
-            return await recall_memories(recall_query, query_keywords=recall_keywords, top_k=10, worldbook_persona=wb.get("ai_persona"), recall_trace=recall_trace)
-        return [], []
-
-    (surfaced, surfaced_ids), (matched_mems, debug_top6) = await asyncio.gather(
-        _do_surfacing(), _do_recall()
-    )
-
-    if recall_query:
-        recalled = select_recalled_memories(
-            matched_mems, None, surfaced=surfaced, surfaced_ids=surfaced_ids, recall_trace=recall_trace,
-        )
-        if (is_search_needed or digest_result.get("require_detail")) and recalled:
-                            # 原文只挂最相关的那一条，避免把无关召回的长回复一起塞进 prompt。
-                            # 取「第一条有来源的」而非固定 recalled[0]——最相关的可能是无来源的旧记忆。
-                            top_source = next((r for r in recalled if r.get("source_start_ts")), None)
-                            detail_text = await fetch_source_details([top_source], recall_keywords) if top_source else ""
-
-    bg_insert_idx = cap_idx + inject_offset
-    toc_meta: dict = {}
-    bg_count = await _inject_private_background_and_toc(
-        history,
-        bg_insert_idx,
-        conv_id=conv_id,
-        merged=merged,
-        surfaced=surfaced,
-        recalled=recalled,
-        toc_meta=toc_meta,
-    )
-    inject_offset += bg_count
-
-    debug_recalled = [{"content": m["content"], "type": m["type"], "score": m["score"],
-                       "vec_sim": m.get("vec_sim"), "kw_score": m.get("kw_score"),
-                       "importance": m.get("importance")} for m in recalled] if recalled else []
-    debug_top6_data = [{"content": m["content"], "score": m["score"],
-                        "vec_sim": m.get("vec_sim"), "kw_score": m.get("kw_score"),
-                        "importance": m.get("importance")} for m in debug_top6] if debug_top6 else []
-    if recalled:
-        mem_lines = format_recalled_memories_for_prompt(recalled)
-        mem_block = f"[相关记忆]\n你脑海中与当前话题相关的记忆：\n{mem_lines}"
-        if detail_text:
-            mem_block += f"\n\n[记忆来源原文]\n以下是相关记忆挂载的来源原文；旧记忆没有精确来源时才会按时间范围回退筛选原文：\n{detail_text}"
-        inject_offset += _insert_private_recalled_memory(
-            history,
-            cap_idx + inject_offset,
-            mem_block,
-            matched_mems=matched_mems,
-            surfaced=surfaced,
-            surfaced_ids=surfaced_ids,
-            recalled=recalled,
-            detail_text=detail_text,
-            recall_trace=recall_trace,
-        )
-
-
-    ai_msg_id = f"msg_{int(time.time()*1000)}"
-    turn_id = f"turn_{ai_msg_id}"
-    usage_meta: dict = {"_msg_id": ai_msg_id, "_turn_id": turn_id, "_conv_id": conv_id}
-    native_working_memory.begin(usage_meta, model_key, merged, recalled, surfaced,
-                                whisper=body.whisper_mode, reset=True)
-    if recall_trace is not None:
-        usage_meta["_recall_trace"] = recall_trace
-
-    _q: asyncio.Queue = GenerationQueue()
-
-    # 取消事件
-    cancel_event = asyncio.Event()
-    active_generations[conv_id] = cancel_event
-
-    tts_streamer = None
-    if body.tts_enabled and body.tts_voice:
-        tts_streamer = TTSStreamer(
-            ai_msg_id,
-            body.tts_voice,
-            manager,
-            low_latency_first_chunk=resolve_model_transport_mode(model_key) == "safe_live",
-        )
-    manager.set_tts_fallback(body.tts_enabled, body.tts_voice)
-
-    async def _bg_generate():
-        full_text = ""
-        visible_text = ""
-        has_error = False
-        error_text = None
-        turn_tools: list[dict] = []
-        _tool_collector = collect_turn_tools(turn_tools)
-        _tool_collector.__enter__()
-        try:
-            await _q.put({"id": ai_msg_id, "type": "start"})
-            await cacl.turn(history, usage_meta, msg_id, body.content, recalled, body.whisper_mode)
-            await add_shared_post(history, body.content, meta=usage_meta)
-            try:
-                await inject_private_mcp_context(history, body.content, model_key, conv_id=conv_id)
-            except Exception:
-                # MCP 出现任何意外时，普通聊天仍照常生成。
-                pass
-            kitchen_state = {}
-
-            async def content_stream():
-                from window_toc import stream_with_fresh_toc
-                from study.chat_context import stream_with_study_reference
-
-                async def refresh(dispatch, *, toc_meta):
-                    await _refresh_private_toc_before_model(
-                        dispatch, conv_id=conv_id, merged=merged, surfaced=surfaced,
-                        recalled=recalled, toc_meta=toc_meta,
-                    )
-
-                _mark_first_text = model_started()
-                async for chunk in kitchen_stream(history,
-                        lambda prompts: stream_with_fresh_toc(
-                            prompts, toc_meta, refresh,
-                            lambda ready: stream_with_study_reference(
-                                ready, body.content, ("aion",), usage_meta,
-                                lambda materials: stream_ai(materials, model_key, usage_meta, temperature=getattr(body, "temperature", None), max_tokens=body.max_tokens, cancel_event=cancel_event),
-                            ),
-                        ),
-                        actor='aion', scope='private', parent_id=conv_id, query=body.content, queue=_q, state=kitchen_state):
-                    if chunk.startswith(CLI_STATUS_PREFIX):
-                        await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
-                        yield StreamActivity()
-                        continue
-                    _mark_first_text(chunk)
-                    yield chunk
-
-            stream_result, visible_text, _used_fallback, manual_retry = await _consume_chat_realtime_stream(
-                content_stream,
-                _q,
-                model_key=model_key,
-                tts_streamer=tts_streamer,
-            )
-            if manual_retry:
-                await _save_stopped_chat_reply(conv_id, ai_msg_id, visible_text, stream_result, _q)
-                return
-            full_text = stream_result.committed_text
-            safety_notice = stream_result.notice
-            has_error = stream_result.stop_reason is not None
-            error_text = stream_result.diagnostic_error or stream_result.stop_reason
-
-            stripped = full_text.strip()
-            if not has_error and _is_ai_error_text(stripped):
-                has_error = True
-                error_text = stripped
-            if safety_notice:
-                full_text = f"{full_text}\n\n[{safety_notice}]".strip()
-            raw_model_output = full_text
-
-            if not has_error and await _start_private_memory_search_if_requested(
-                full_text, conv_id=conv_id, model_key=model_key,
-                original_question=body.content, queue=_q, ai_msg_id=ai_msg_id,
-                system_log_id=usage_meta.get("system_log_id"),
-                turn_id=turn_id,
-                turn_tools=turn_tools,
-                whisper_mode=body.whisper_mode,
-                profile_query=body.content,
-            ):
-                return
-
-            music_matches = MUSIC_CMD_PATTERN.findall(full_text)
-            music_cards = []
-            if music_matches:
-                for keyword in music_matches:
-                    keyword = keyword.strip()
-                    try:
-                        results = await asyncio.to_thread(search_songs, keyword, limit=5)
-                        if results:
-                            song = results[0]
-                            song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
-                            song["candidates"] = results[1:4]
-                            music_cards.append(song)
-                    except Exception:
-                        pass
-                full_text = MUSIC_CMD_PATTERN.sub("", full_text).strip()
-
-            full_text = await process_pat_commands(
-                full_text, source_type="private", source_id=conv_id,
-                sender="aion", source_msg_id=ai_msg_id,
-            )
-            full_text = await process_rps_commands(
-                full_text, source_type="private", source_id=conv_id,
-                sender="aion", source_msg_id=ai_msg_id,
-            )
-            full_text = await process_game_invites(
-                full_text, source_type="private", source_id=conv_id,
-                sender="aion", source_msg_id=ai_msg_id,
-            )
-            full_text = await process_compositions(
-                full_text, source_type="private", source_id=conv_id,
-                sender="aion", source_msg_id=ai_msg_id,
-            )
-            full_text = await process_delegation_commands(
-                full_text, source_type="private", source_id=conv_id,
-                sender="aion", source_msg_id=ai_msg_id,
-            )
-            full_text = await process_band_vibration(
-                full_text,
-                source_type="private",
-                source_id=conv_id,
-                source_msg_id=ai_msg_id,
-            )
-            full_text = await process_hug_pillow_commands(
-                full_text,
-                source_type="private",
-                source_id=conv_id,
-                source_msg_id=ai_msg_id,
-                sender="aion",
-                save_system_message=lambda text: _hug_pillow_sys_msg(
-                    conv_id, text, after_msg_id=ai_msg_id
-                ),
-            )
-
-            from svakom_ai import process_commands as process_svakom_commands
-            full_text = await process_svakom_commands(full_text, ai_msg_id, conv_id=conv_id)
-            from ankni_ai import process_commands as process_ankni_commands
-            full_text = await process_ankni_commands(full_text, ai_msg_id, conv_id=conv_id)
-            toy_matches = TOY_CMD_PATTERN.findall(full_text) if allow_legacy_toy() else []
-            full_text = TOY_CMD_PATTERN.sub("", full_text)
-            if toy_matches and allow_legacy_toy():
-                full_text = TOY_CMD_PATTERN.sub("", full_text).strip()
-
-            pet_matches = PET_CMD_PATTERN.findall(full_text)
-            if pet_matches:
-                full_text = PET_CMD_PATTERN.sub("", full_text).strip()
-
-            cam_triggered = CAM_CHECK_CMD in full_text
-            if cam_triggered:
-                full_text = full_text.replace(CAM_CHECK_CMD, "").strip()
-
-            activity_match = ACTIVITY_CHECK_PATTERN.search(full_text)
-            activity_n = 0
-            if activity_match:
-                try:
-                    activity_n = int(activity_match.group(1))
-                except (ValueError, IndexError):
-                    activity_n = 6
-                activity_n = max(1, min(12, activity_n)) if activity_n > 0 else 6
-                full_text = ACTIVITY_CHECK_PATTERN.sub("", full_text).strip()
-
-            web_search_matches = WEB_SEARCH_CMD_PATTERN.findall(full_text)
-            web_extract_matches = WEB_EXTRACT_CMD_PATTERN.findall(full_text)
-            if web_search_matches or web_extract_matches:
-                full_text = clean_web_command_text(full_text)
-            from document_attachments import parse_doc_read_commands, strip_doc_read_commands
-            doc_read_commands = parse_doc_read_commands(full_text)
-            if doc_read_commands:
-                full_text = strip_doc_read_commands(full_text).strip()
-            weather_matches = WEATHER_CMD_PATTERN.findall(full_text)
-            if weather_matches:
-                full_text = WEATHER_CMD_PATTERN.sub("", full_text).strip()
-
-            poi_matches = POI_SEARCH_PATTERN.findall(full_text)
-            if poi_matches:
-                full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
-
-            video_call_triggered = VIDEO_CALL_CMD in full_text
-            if video_call_triggered:
-                full_text = full_text.replace(VIDEO_CALL_CMD, "").strip()
-
-            selfie_match = SELFIE_CMD_PATTERN.search(full_text)
-            draw_match = DRAW_CMD_PATTERN.search(full_text)
-            image_gen_prompt = None
-            image_gen_is_selfie = False
-            if selfie_match:
-                image_gen_prompt = selfie_match.group(1).strip()
-                image_gen_is_selfie = True
-                full_text = SELFIE_CMD_PATTERN.sub("", full_text).strip()
-            elif draw_match:
-                image_gen_prompt = draw_match.group(1).strip()
-                full_text = DRAW_CMD_PATTERN.sub("", full_text).strip()
-
-            full_text, song_gen_prompt = _extract_song_gen_prompt(full_text)
-            if song_gen_prompt:
-                full_text = clean_song_visible_reply(full_text)
-
-            full_text = await process_schedule_commands(full_text, conv_id, after_msg_id=ai_msg_id)
-            full_text = await _process_home_commands(full_text)
-            full_text, luckin_results = await handle_luckin_commands(full_text)
-            full_text = await _process_private_wechat_commands(full_text, conv_id, ai_msg_id)
-            full_text, _lounge_visits = await handle_lounge_visit_commands(
-                full_text,
-                actor_id="aion",
-                user_text=body.content,
-                start_visit=lambda actor_id, friend_id, topic: _start_private_lounge_visit(
-                    actor_id, friend_id, topic, conv_id=conv_id, ai_msg_id=ai_msg_id
-                ),
-            )
-
-            full_text, _ = await process_chat_room_note_commands(
-                full_text, actor="aion", source_type="private_chat", source_ref=f"{conv_id or ''}:{ai_msg_id}"
-            )
-            try:
-                from future_letters.aionshome_adapter import process_formal_chat_letter_requests
-                full_text, _ = await process_formal_chat_letter_requests(
-                    full_text,
-                    actor="aion",
-                    source_window_id=str(conv_id or ""),
-                    notify_channel="private",
-                    auto_run=True,
-                )
-            except ImportError:
-                pass
-            moment_matches = MOMENT_CMD_PATTERN.findall(full_text)
-            if moment_matches:
-                full_text = MOMENT_CMD_PATTERN.sub("", full_text).strip()
-                for mt_content, mt_reply in moment_matches:
-                    mt_content = mt_content.strip()
-                    if mt_content:
-                        mt_now = time.time()
-                        mt_id = f"mt_{int(mt_now*1000)}"
-                        expect = 1 if mt_reply == "true" else 0
-                        async with get_db() as mt_db:
-                            await mt_db.execute(
-                                "INSERT INTO moments (id, author, content, source_conv, source_msg_id, expect_reply, created_at) VALUES (?,?,?,?,?,?,?)",
-                                (mt_id, "aion", mt_content, conv_id, ai_msg_id, expect, mt_now)
-                            )
-                            await mt_db.commit()
-                        mt_data = {"type": "moment_new", "data": {
-                            "id": mt_id, "author": "aion", "content": mt_content,
-                            "expect_reply": expect, "created_at": mt_now,
-                            "comments": [], "reactions": [],
-                        }}
-                        await _q.put(mt_data)
-                        await manager.broadcast(mt_data)
-                        if expect:
-                            from routes.moments import _trigger_ai_replies
-                            spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author="aion"))
-
-            full_text, pending_memories = await _prepare_private_memory_records(
-                full_text, user_text=body.content,
-            )
-
-            full_text = await _process_wish_commands(
-                full_text,
-                author="aion",
-                source_type="chat_command",
-                source_ref=f"{conv_id}:{ai_msg_id}",
-            )
-
-            full_text, supervision_command = await queue_app_supervision_reply_command(
-                full_text,
-                source_message_id=ai_msg_id,
-                role_id="aion",
-                source_kind="private",
-                source_ref=conv_id,
-            )
-
-            full_text, kitchen_atts = await finish_kitchen_reply(full_text, actor='aion', state=kitchen_state)
-            full_text = await process_widget_control_commands(full_text, "aion")
-            full_text = _visible_ai_text(full_text)
-
-            # 检测 [转账：N元] 指令 — AI 转账入账（不从 full_text 中剥离，前端渲染卡片需要）
-            transfer_matches = TRANSFER_CMD_PATTERN.findall(full_text)
-            for t_amount_str in transfer_matches:
-                try:
-                    t_val = float(t_amount_str)
-                    if t_val > 0:
-                        _a_n = wb.get('ai_name', 'AI')
-                        _u_n = wb.get('user_name', '用户')
-                        async with get_db() as t_db:
-                            t_now = time.time()
-                            t_id = f"wt_{int(t_now*1000)}"
-                            await t_db.execute(
-                                "INSERT INTO bookkeeping (id, record_type, amount, description, created_at) VALUES (?,?,?,?,?)",
-                                (t_id, 'wallet_ai', -t_val, f'{_a_n}转账给{_u_n} {t_val}元', t_now)
-                            )
-                            await t_db.commit()
-                        await manager.broadcast({"type": "wallet_update"})
-                        print(f"[WALLET] AI 转账: -{t_val}元")
-                except (ValueError, Exception):
-                    pass
-
-            music_atts = [{"type": "music", "name": s["name"], "artist": s["artist"], "id": s["id"]} for s in music_cards] if music_cards else []
-            full_text, image_atts = _extract_reply_image_attachments(full_text)
-            reply_atts = _dedupe_attachments(music_atts + luckin_payment_attachments(luckin_results) + image_atts + kitchen_atts)
-            reply_atts = await _with_link_previews(full_text, reply_atts)
-            full_text = strip_urls_for_message(full_text)
-            reply_atts = await with_band_vibration_attachment(ai_msg_id, reply_atts)
-            event, saved_memories, next_chat = await _commit_private_reply(
-                conv_id, msg_id, ai_msg_id, full_text, reply_atts,
-                usage_meta.get("reasoning_content", "").strip(), pending_memories,
-            )
-            full_text = event["data"]["content"]
-            if not has_error and not cancel_event.is_set():
-                native_working_memory.commit(usage_meta, full_text)
-            await manager.broadcast(event, next_chat=next_chat)
-            saved_memories.extend(await _remember_song_turn(body.content, full_text, conv_id, msg_id, ai_msg_id))
-            await _publish_private_memory_records(saved_memories, ai_msg_id, _q)
-            await broadcast_app_supervision_command(supervision_command)
-            await export_conversation(conv_id)
-            try:
-                import window_toc
-                window_toc.schedule_check("private", conv_id, context_limit=body.context_limit)
-            except Exception:
-                pass
-
-            if toy_matches and allow_legacy_toy():
-                toy_data = {'type': 'toy_command', 'commands': toy_matches, 'msg_id': ai_msg_id, 'epoch': toy_selection_state()['epoch']}
-                await _q.put(toy_data)
-                await manager.broadcast({"type": "toy_command", "data": toy_data})
-                await _toy_sys_msg(conv_id, toy_matches)
-
-            if pet_matches and _is_pet_available():
-                await manager.broadcast({"type": "pet_command", "data": {"action": pet_matches[-1].lower()}})
-
-            _tool_recs, _call_map = await _finalize_private_turn_tools(
-                raw_model_output=raw_model_output,
-                usage_meta=usage_meta,
-                ai_msg_id=ai_msg_id,
-                turn_id=turn_id,
-                turn_tools=turn_tools,
-                kitchen_state=kitchen_state,
-                music_cards=music_cards,
-                luckin_results=luckin_results,
-                lounge_visits=_lounge_visits,
-                saved_memories=saved_memories,
-                supervision_command=None,
-                has_error=has_error,
-            )
-            _src_log_id = usage_meta.get("system_log_id")
-
-            if cam_triggered:
-                cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
-                await _q.put(cam_data)
-                await manager.broadcast({"type": "cam_check", "data": cam_data})
-                spawn_generation_task(_delayed_cam_check(
-                    conv_id, model_key,
-                    source_log_id=_src_log_id, call_id=_call_map.get("cam_check"), turn_id=turn_id,
-                ))
-
-            if poi_matches:
-                poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
-                await _q.put(poi_data)
-                await manager.broadcast({"type": "poi_search", "data": poi_data})
-                spawn_generation_task(perform_poi_check(
-                    conv_id, model_key, poi_matches,
-                    source_log_id=_src_log_id, call_id=_call_map.get("poi_search"), turn_id=turn_id,
-                    whisper_mode=body.whisper_mode, profile_query=body.content,
-                ))
-
-            if web_search_matches or web_extract_matches:
-                web_data = {
-                    'type': 'web_search',
-                    'conv_id': conv_id,
-                    'searches': web_search_matches,
-                    'extracts': web_extract_matches,
-                    'msg_id': ai_msg_id,
-                }
-                await _q.put(web_data)
-                await manager.broadcast({"type": "web_search", "data": web_data})
-                await _web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(perform_web_search_check(
-                    conv_id, model_key, web_search_matches, web_extract_matches,
-                    source_log_id=_src_log_id,
-                    call_id=_call_map.get("web_search") or _call_map.get("web_extract"),
-                    turn_id=turn_id,
-                    whisper_mode=body.whisper_mode,
-                    profile_query=body.content,
-                ))
-
-            if doc_read_commands:
-                spawn_generation_task(perform_document_read_check(
-                    conv_id, model_key, doc_read_commands,
-                    source_log_id=_src_log_id,
-                    turn_id=turn_id,
-                    whisper_mode=body.whisper_mode,
-                    profile_query=body.content,
-                ))
-
-            if weather_matches:
-                weather_data = {'type': 'weather_search', 'conv_id': conv_id, 'cities': weather_matches, 'msg_id': ai_msg_id}
-                await _q.put(weather_data)
-                await manager.broadcast({"type": "weather_search", "data": weather_data})
-                await _weather_sys_msg(conv_id, weather_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(perform_weather_check(
-                    conv_id, model_key, weather_matches,
-                    source_log_id=_src_log_id, call_id=_call_map.get("weather"), turn_id=turn_id,
-                    whisper_mode=body.whisper_mode, profile_query=body.content,
-                ))
-
-            if activity_n > 0:
-                activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
-                await _q.put(activity_data)
-                await manager.broadcast({"type": "activity_check", "data": activity_data})
-                spawn_generation_task(perform_activity_check(
-                    conv_id, model_key, activity_n,
-                    source_log_id=_src_log_id, call_id=_call_map.get("activity_check"), turn_id=turn_id,
-                    whisper_mode=body.whisper_mode, profile_query=body.content,
-                ))
-
-            if video_call_triggered:
-                vc_data = {'type': 'video_call_incoming', 'conv_id': conv_id, 'msg_id': ai_msg_id}
-                await _q.put(vc_data)
-                await _video_call_incoming_sys_msg(conv_id)
-                spawn_generation_task(_delayed_video_call(vc_data))
-
-            if music_cards:
-                music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards}
-                await _q.put(music_data)
-                await manager.broadcast({"type": "music", "data": music_data})
-                await _music_sys_msg(conv_id, music_cards)
-
-            if image_gen_prompt:
-                ig_data = {'type': 'image_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id, 'is_selfie': image_gen_is_selfie}
-                await _q.put(ig_data)
-                await manager.broadcast({"type": "image_gen_start", "data": ig_data})
-                spawn_generation_task(_do_image_gen(
-                    conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie,
-                    source_log_id=_src_log_id,
-                    call_id=_call_map.get("selfie" if image_gen_is_selfie else "draw"),
-                    turn_id=turn_id,
-                ))
-
-            if song_gen_prompt:
-                sg_data = {'type': 'song_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id}
-                await _q.put(sg_data)
-                await manager.broadcast({"type": "song_gen_start", "data": sg_data})
-                spawn_generation_task(_do_song_gen(
-                    conv_id, ai_msg_id, song_gen_prompt,
-                    source_log_id=_src_log_id, call_id=_call_map.get("song_gen"), turn_id=turn_id,
-                ))
-
-            debug_data = {
-                "type": "debug",
-                "model": model_key,
-                "conv_id": conv_id,
-                "msg_id": ai_msg_id,
-                "turn_id": turn_id,
-                "final_output": full_text,
-                "recall_keywords": recall_keywords_str,
-                "recall_query": recall_query,
-                "recall_topic": topic,
-                "is_search_needed": is_search_needed,
-                "recalled_memories": debug_recalled,
-                "debug_top6": debug_top6_data,
-                "usage": {k: v for k, v in usage_meta.items() if k != "_recall_trace"} or None,
-                "tool_executions": _tool_recs,
-                "has_error": has_error,
-                "error_text": error_text if has_error else None,
-            }
-            await emit_chat_debug(_q, debug_data, manager, recall_meta=usage_meta)
-        except Exception:
-            import traceback
-            traceback.print_exc()
-            # 后处理任一步出错都不能让已生成的回复丢失
-            try:
-                await _save_reply_after_postprocess_error(
-                    conv_id, ai_msg_id, full_text,
-                    (usage_meta.get("reasoning_content") or "").strip(),
-                )
-            except Exception:
-                traceback.print_exc()
-        finally:
-            _tool_collector.__exit__(None, None, None)
-            if active_generations.get(conv_id) is cancel_event:
-                active_generations.pop(conv_id, None)
-            if tts_streamer:
-                try:
-                    await tts_streamer.flush()
-                except Exception:
-                    pass
-            await _q.put({"type": "done"})
-
-    spawn_generation_task(_bg_generate())
-
-    async def generate():
-        while True:
-            data = await _q.get()
-            if data.get("type") == "done":
-                break
-            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(generate(), media_type="text/event-stream")
+        temperature=body.temperature,
+        max_tokens=body.max_tokens,
+        tts_enabled=body.tts_enabled,
+        tts_voice=body.tts_voice,
+        reset_working_memory=True,
+    ), model_key, merged, history)
 
 # ── 发送消息 + AI 回复（SSE 流式） ────────────────
 @router.post("/api/conversations/{conv_id}/send")
@@ -2659,45 +2031,139 @@ async def send_message(conv_id: str, body: MsgCreate):
         except (ValueError, Exception):
             pass
 
+    model_key, merged, history = await _load_private_timeline(conv_id, body.context_limit)
+    # 图片保留发图当轮和后续一轮用户上下文
+    # 语音消息处理：历史语音消息用转写文本替代音频文件，当前消息保留音频原件
+    _process_voice_attachments_in_history(history)
+    return await _reply_private(_PrivateTurn(
+        conv_id=conv_id,
+        context_limit=body.context_limit,
+        trigger_id=msg_id,
+        trigger_text=body.content,
+        request_text=body.content,
+        query_text=body.content,
+        whisper_mode=body.whisper_mode,
+        fast_mode=body.fast_mode,
+        temperature=body.temperature,
+        max_tokens=body.max_tokens,
+        tts_enabled=body.tts_enabled,
+        tts_voice=body.tts_voice,
+        tts_paced=bool(body.voice_call),
+        theater=_load_theater_assist(body.theater_session_id),
+        voice_runtime_text=consume_voice_call_runtime_block("private", conv_id, prosody=body.voice_prosody),
+        rps_round_id=body.rps_round_id,
+    ), model_key, merged, history)
+
+# ── 私聊回复核心（发送、编辑重发、重新生成共用） ──────────
+#
+# 三个入口只做各自的前置处理（写用户消息、改消息删后续、找回应哪条消息），把本轮参数填进 _PrivateTurn，
+# 再交给 _reply_private。拼上下文、流式生成、标签与工具、落库、跨设备同步和后续副作用都只有这一份；
+# 回复核心不判断“是哪个入口”，入口之间的差别只通过 _PrivateTurn 的字段进来。
+
+
+@dataclass(frozen=True)
+class _TheaterAssist:
+    """剧场·场外求助：剧场页带着游戏会话来私聊求助（只走发送）。"""
+    session_id: str
+    prompt: str
+
+
+@dataclass(frozen=True)
+class _PrivateTurn:
+    """一轮私聊回复的入口参数。发送、编辑重发、重新生成各自填写，回复核心只读。"""
+    conv_id: str
+    context_limit: int
+    # 本轮回应的私聊用户消息。重新生成时最近一条主人消息若在群聊里则为 None，
+    # 上下文缓存、分享帖子与 MCP 预读都按私聊消息登记，这时都不做。
+    trigger_id: str | None
+    # 那条消息的原文：上下文缓存、分享帖子、MCP 预读与书房引用。
+    trigger_text: str
+    # 主人这轮的请求：厨房、会客厅、记忆分类、听歌笔记与主动记忆检索的原问题。
+    request_text: str
+    # 画像、文档、召回查询与工具二次回复用的检索文本。
+    query_text: str
+    whisper_mode: bool = False
+    # 快速模式跳过记忆召回；来自通话（发送）或重新生成的查询参数，编辑重发没有（场景差异 S1）。
+    fast_mode: bool = False
+    temperature: float | None = None
+    max_tokens: int | None = None
+    tts_enabled: bool = False
+    tts_voice: str = ""
+    # 视频/语音通话按播放节奏推流；通话只走发送。
+    tts_paced: bool = False
+    # 通话运行时状态（发送时一次性取走）。
+    voice_runtime_text: str = ""
+    # 编辑重发与重新生成改写了历史，原生工作记忆从头记。
+    reset_working_memory: bool = False
+    # 剧场·场外求助（只从剧场页走发送）。
+    theater: _TheaterAssist | None = None
+    # 猜拳回合号：只在发送里带。
+    rps_round_id: str = ""
+    # 应用监督（锁应用、锁设备、回家提醒）是直接作用在手机上的设备控制，没有确认环节。
+    # 重新生成时旧回复的指令已经下发过，照发就是重复执行，所以不下发（待裁决 P4）。
+    issue_app_supervision: bool = True
+
+
+@dataclass
+class _PrivatePrompt:
+    """拼好的模型输入与召回结果；后台生成、目录刷新与调试日志要用。"""
+    history: list
+    merged: list
+    worldbook: dict
+    surfaced: list
+    recalled: list
+    toc_meta: dict
+    recall_trace: RecallTrace | None
+    debug: dict
+
+
+def _recent_dialogue(history: list) -> list:
+    """最近三条真实对话：本地前置路由和召回查询用。"""
+    return [m for m in history if m["role"] in ("user", "assistant")][-3:]
+
+
+_REPLY_NOT_SAVED_NOTICE = "回复没有保存成功，可重试。"
+_EMPTY_REPLY_NOTICE = "本次没有成功返回回复，可重试。"
+
+
+def _is_empty_private_reply(text: str, turn_tools: list, kitchen_state: dict) -> bool:
+    """模型什么都没说，这一轮也没做任何事。
+
+    动作标签算正文（只发了 [PET:wave] 的回复不是空回复）；厨房的菜单与库存查询协议在流里就被剥掉了，
+    所以另看厨房状态；模型在这一轮执行过的工具也算做了事。
+    """
+    if (text or "").strip() or turn_tools:
+        return False
+    return not any(kitchen_state.get(key) for key in ("payloads", "cards", "lookup", "tool_records", "protocol_error"))
+
+
+async def _private_message_exists(msg_id: str) -> bool:
+    """回复是否已经落库；库本身读不了时按没存上处理，宁可多提示一次。"""
+    try:
+        async with get_db() as db:
+            cur = await db.execute("SELECT 1 FROM messages WHERE id=?", (msg_id,))
+            return await cur.fetchone() is not None
+    except Exception:
+        return False
+
+
+async def _load_private_timeline(conv_id: str, context_limit: int) -> tuple[str, list, list]:
+    """会话线路与合流时间线（私聊 + 群聊 + 开门聊天，按会话开关），渲染成岚视角的对话记录。"""
     model_key, include_group, include_peer_dm = await _load_conv_runtime_settings(conv_id)
 
     # ── 合并私聊 + 群聊消息为统一时间线 ──
     merged = await fetch_merged_timeline(
-        "aion", body.context_limit, conv_id=conv_id, include_group=include_group, include_peer_dm=include_peer_dm
+        "aion", context_limit, conv_id=conv_id, include_group=include_group, include_peer_dm=include_peer_dm
     )
-    history = render_merged_timeline(merged, "aion", include_note=False)
+    return model_key, merged, render_merged_timeline(merged, "aion", include_note=False)
 
-    # 图片保留发图当轮和后续一轮用户上下文
-    # 语音消息处理：历史语音消息用转写文本替代音频文件，当前消息保留音频原件
-    _process_voice_attachments_in_history(history)
 
-    # 本地前置路由：取最近实际对话用于记忆查询
-    # 语音消息此时 content 已包含转写文本，哨兵直接分析文本
-    actual_recent = [m for m in history if m["role"] in ("user", "assistant")][-3:]
-
-    wb = load_worldbook()
-    ai_name = wb.get("ai_name") or "AI"
-    user_name = wb.get("user_name") or "用户"
-    prefix = build_persona_prefix(
-        wb,
-        persona_title=f"[系统设定 - {ai_name}人设]",
-        user_title=f"[系统设定 - {user_name}信息]",
-        codex_instructions=load_codex_custom_instructions(),
-    )
-    if prefix:
-        history = prefix + history
-
-    # ── 构建注入块（顺序：prefix → 系统能力 → 当前时间 → 背景记忆 → 相关记忆 → 上下文）──
-    # 人设+系统能力 内容稳定可命中缓存，当前时间为缓存分界点，之后全是动态内容
-
-    cap_idx = len(prefix) if prefix else 0
-
-    # 1.5 剧场·场外求助上下文（如果有）：属于运行时状态，进指令通道
-    theater_session = None
+def _load_theater_assist(session_id: str) -> _TheaterAssist | None:
+    """剧场·场外求助：读出这局游戏的状态，拼成给模型的玩法说明（属于运行时规则，进指令通道）。"""
     theater_block = ""
-    if body.theater_session_id:
-        from ghost_forest import load_session as gf_load_session, build_game_state_summary, save_session as gf_save_session, STAT_LABELS
-        theater_session = gf_load_session(body.theater_session_id)
+    if session_id:
+        from ghost_forest import load_session as gf_load_session, build_game_state_summary, STAT_LABELS
+        theater_session = gf_load_session(session_id)
         if theater_session:
             state_summary = build_game_state_summary(theater_session)
             # 最近 1-2 轮剧情
@@ -2729,17 +2195,84 @@ async def send_message(conv_id: str, body: MsgCreate):
 如果你愿意帮助，可以在回复中使用以下指令（可多个）：
 - [剧场属性：属性名 +N] 或 [剧场属性：属性名 -N]  修改属性（属性名可以是：hp、力量、敏捷、智力、魅力、幸运）
 - [剧场道具：道具名]  赠送道具"""
+    return _TheaterAssist(session_id=session_id, prompt=theater_block) if theater_block else None
 
-    voice_runtime_text = consume_voice_call_runtime_block("private", conv_id, prosody=body.voice_prosody)
+
+def _apply_theater_assist_commands(full_text: str, session_id: str) -> list[dict]:
+    """执行回复里的 [剧场属性：xxx ±N] / [剧场道具：xxx]，返回推给剧场页的变更；指令文字由可见文本清洗统一去掉。"""
+    from ghost_forest import load_session as gf_load_session, save_session as gf_save_session
+    theater_updates = []
+    stat_name_map = {"hp": "hp", "HP": "hp", "力量": "str", "敏捷": "dex", "智力": "int", "魅力": "cha", "幸运": "lck"}
+    theater_stat_matches = THEATER_STAT_PATTERN.findall(full_text)
+    for stat_name, val_str in theater_stat_matches:
+        stat_name = stat_name.strip()
+        val = int(val_str.replace('＋', '+').replace('－', '-'))
+        stat_key = stat_name_map.get(stat_name)
+        if stat_key and val != 0:
+            ts = gf_load_session(session_id)
+            if ts:
+                if stat_key == "hp":
+                    ts["player"]["hp"] = max(0, min(ts["player"]["max_hp"], ts["player"]["hp"] + val))
+                else:
+                    ts["player"]["stats"][stat_key] = max(1, ts["player"]["stats"].get(stat_key, 0) + val)
+                gf_save_session(ts)
+                label = stat_name if stat_name != "hp" else "HP"
+                theater_updates.append({"type": "stat", "name": label, "value": val})
+                print(f"[剧场] 属性变更: {label} {'+' if val > 0 else ''}{val}")
+
+    theater_item_matches = THEATER_ITEM_PATTERN.findall(full_text)
+    for item_name in theater_item_matches:
+        item_name = item_name.strip()
+        if item_name:
+            ts = gf_load_session(session_id)
+            if ts:
+                found = False
+                for inv_item in ts.get("inventory", []):
+                    if inv_item["name"] == item_name:
+                        inv_item["count"] += 1
+                        found = True
+                        break
+                if not found:
+                    ts.setdefault("inventory", []).append({"name": item_name, "count": 1, "description": "场外援助获得"})
+                gf_save_session(ts)
+                theater_updates.append({"type": "item", "name": item_name})
+                print(f"[剧场] 道具赠送: {item_name}")
+    return theater_updates
+
+
+async def _build_private_reply_prompt(turn: _PrivateTurn, model_key: str, merged: list,
+                                      history: list) -> _PrivatePrompt:
+    """拼模型输入：人设、上下文段、时间线读法、记忆召回、背景记忆与窗口目录、相关记忆，再接对话记录。"""
+    conv_id = turn.conv_id
+    # 本地前置路由：取最近实际对话用于记忆查询（语音消息此时 content 已包含转写文本）
+    actual_recent = _recent_dialogue(history)
+
+    wb = load_worldbook()
+    ai_name = wb.get("ai_name") or "AI"
+    user_name = wb.get("user_name") or "用户"
+    prefix = build_persona_prefix(
+        wb,
+        persona_title=f"[系统设定 - {ai_name}人设]",
+        user_title=f"[系统设定 - {user_name}信息]",
+        codex_instructions=load_codex_custom_instructions(),
+    )
+    if prefix:
+        history = prefix + history
+
+    # ── 构建注入块（顺序：prefix → 系统能力 → 当前时间 → 背景记忆 → 相关记忆 → 上下文）──
+    # 人设+系统能力 内容稳定可命中缓存，当前时间为缓存分界点，之后全是动态内容
+
+    cap_idx = len(prefix) if prefix else 0
+
     context_messages = await _build_private_context_messages(
         user_name=user_name,
         ai_name=ai_name,
         model_key=model_key,
-        whisper_mode=body.whisper_mode,
+        whisper_mode=turn.whisper_mode,
         conv_id=conv_id,
-        query_text=body.content,
-        extra_rules=(theater_block,) if theater_block else (),
-        voice_runtime_text=voice_runtime_text,
+        query_text=turn.query_text,
+        extra_rules=(turn.theater.prompt,) if turn.theater else (),
+        voice_runtime_text=turn.voice_runtime_text,
         merged_timeline=merged,
     )
     history[cap_idx:cap_idx] = context_messages
@@ -2764,7 +2297,7 @@ async def send_message(conv_id: str, body: MsgCreate):
     debug_recalled = []
     recall_trace = None
 
-    if body.fast_mode:
+    if turn.fast_mode:
         # ── 快速模式：当前时间已在上下文构建里注入，跳过哨兵和记忆 ──
         pass
     else:
@@ -2779,7 +2312,7 @@ async def send_message(conv_id: str, body: MsgCreate):
         recall_query = _build_recall_query(
             topic,
             recall_keywords,
-            query_text=body.content,
+            query_text=turn.query_text,
             recent_messages=actual_recent,
             status=digest_result.get("status", ""),
         )
@@ -2806,10 +2339,10 @@ async def send_message(conv_id: str, body: MsgCreate):
             )
             # 如果需要补充记忆证据
             if (is_search_needed or digest_result.get("require_detail")) and recalled:
-                                # 原文只挂最相关的那一条，避免把无关召回的长回复一起塞进 prompt。
-                                # 取「第一条有来源的」而非固定 recalled[0]——最相关的可能是无来源的旧记忆。
-                                top_source = next((r for r in recalled if r.get("source_start_ts")), None)
-                                detail_text = await fetch_source_details([top_source], recall_keywords) if top_source else ""
+                # 原文只挂最相关的那一条，避免把无关召回的长回复一起塞进 prompt。
+                # 取「第一条有来源的」而非固定 recalled[0]——最相关的可能是无来源的旧记忆。
+                top_source = next((r for r in recalled if r.get("source_start_ts")), None)
+                detail_text = await fetch_source_details([top_source], recall_keywords) if top_source else ""
 
         debug_recalled = [{"content": m["content"], "type": m["type"], "score": m["score"],
                            "vec_sim": m.get("vec_sim"), "kw_score": m.get("kw_score"),
@@ -2848,586 +2381,62 @@ async def send_message(conv_id: str, body: MsgCreate):
             recall_trace=recall_trace,
         )
 
+    return _PrivatePrompt(
+        history=history, merged=merged, worldbook=wb, surfaced=surfaced, recalled=recalled,
+        toc_meta=toc_meta, recall_trace=recall_trace,
+        debug={
+            "recall_keywords": recall_keywords_str,
+            "recall_query": recall_query,
+            "recall_topic": topic,
+            "is_search_needed": is_search_needed,
+            "recalled_memories": debug_recalled,
+            "debug_top6": debug_top6_data,
+        },
+    )
+
+
+async def _reply_private(turn: _PrivateTurn, model_key: str, merged: list, history: list) -> StreamingResponse:
+    """私聊回复核心：拼上下文 → 后台生成并收尾 → SSE 转发。
+
+    history 是入口已渲染并处理过语音附件的对话记录；AI 生成和保存在后台任务中完成，即使客户端断开也不丢失。
+    """
+    conv_id = turn.conv_id
+    prompt = await _build_private_reply_prompt(turn, model_key, merged, history)
+
     ai_msg_id = f"msg_{int(time.time()*1000)}"
     turn_id = f"turn_{ai_msg_id}"
     usage_meta: dict = {"_msg_id": ai_msg_id, "_turn_id": turn_id, "_conv_id": conv_id}
-    native_working_memory.begin(usage_meta, model_key, merged if not body.fast_mode else [], recalled, surfaced,
-                                whisper=body.whisper_mode)
-    if recall_trace is not None:
-        usage_meta["_recall_trace"] = recall_trace
+    native_working_memory.begin(usage_meta, model_key, merged if not turn.fast_mode else [], prompt.recalled,
+                                prompt.surfaced, whisper=turn.whisper_mode, reset=turn.reset_working_memory)
+    if prompt.recall_trace is not None:
+        usage_meta["_recall_trace"] = prompt.recall_trace
 
-    # ── 后台任务 + SSE 转发：AI 生成和保存在后台任务中完成，即使客户端断开也不丢失 ──
     _q: asyncio.Queue = GenerationQueue()
 
-    # 取消事件
+    # 取消事件（兼容不带生成号的旧停止请求）
     cancel_event = asyncio.Event()
     active_generations[conv_id] = cancel_event
 
     # 创建 TTS streamer（如果请求方开了 TTS）
     tts_streamer = None
-    if body.tts_enabled and body.tts_voice:
+    if turn.tts_enabled and turn.tts_voice:
         tts_streamer = TTSStreamer(
             ai_msg_id,
-            body.tts_voice,
+            turn.tts_voice,
             manager,
             low_latency_first_chunk=resolve_model_transport_mode(model_key) == "safe_live",
-            paced_by_playback=bool(body.voice_call),
+            paced_by_playback=turn.tts_paced,
         )
     # 同步备用 TTS 状态，供 cam_check / schedule 等服务端触发场景使用
-    manager.set_tts_fallback(body.tts_enabled, body.tts_voice)
+    manager.set_tts_fallback(turn.tts_enabled, turn.tts_voice)
 
-    async def _bg_generate():
-        """后台任务：AI 流式生成 → 后处理 → 存 DB → WS 广播。始终运行到结束。"""
-        full_text = ""
-        visible_text = ""
-        has_error = False
-        error_text = None
-        turn_tools: list[dict] = []
-        _tool_collector = collect_turn_tools(turn_tools)
-        _tool_collector.__enter__()
-        try:
-            await _q.put({"id": ai_msg_id, "type": "start"})
-            await cacl.turn(history, usage_meta, msg_id, body.content, recalled, body.whisper_mode or body.fast_mode)
-            await add_shared_post(history, body.content, meta=usage_meta)
-            try:
-                await inject_private_mcp_context(history, body.content, model_key, conv_id=conv_id)
-            except Exception:
-                # MCP 出现任何意外时，普通聊天仍照常生成。
-                pass
-            kitchen_state = {}
-
-            async def content_stream():
-                from window_toc import stream_with_fresh_toc
-                from study.chat_context import stream_with_study_reference
-
-                async def refresh(dispatch, *, toc_meta):
-                    await _refresh_private_toc_before_model(
-                        dispatch, conv_id=conv_id, merged=merged, surfaced=surfaced,
-                        recalled=recalled, toc_meta=toc_meta,
-                    )
-
-                _mark_first_text = model_started()
-                async for chunk in kitchen_stream(history,
-                        lambda prompts: stream_with_fresh_toc(
-                            prompts, toc_meta, refresh,
-                            lambda ready: stream_with_study_reference(
-                                ready, body.content, ("aion",), usage_meta,
-                                lambda materials: stream_ai(materials, model_key, usage_meta, temperature=getattr(body, "temperature", None), max_tokens=body.max_tokens, cancel_event=cancel_event),
-                            ),
-                        ),
-                        actor='aion', scope='private', parent_id=conv_id, query=body.content, queue=_q, state=kitchen_state):
-                    if chunk.startswith(CLI_STATUS_PREFIX):
-                        await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
-                        yield StreamActivity()
-                        continue
-                    _mark_first_text(chunk)
-                    yield chunk
-
-            stream_result, visible_text, _used_fallback, manual_retry = await _consume_chat_realtime_stream(
-                content_stream,
-                _q,
-                model_key=model_key,
-                tts_streamer=tts_streamer,
-            )
-            if manual_retry:
-                await _save_stopped_chat_reply(conv_id, ai_msg_id, visible_text, stream_result, _q)
-                return
-            full_text = stream_result.committed_text
-            safety_notice = stream_result.notice
-            has_error = stream_result.stop_reason is not None
-            error_text = stream_result.diagnostic_error or stream_result.stop_reason
-
-            # 检查 AI 返回的错误文本
-            stripped = full_text.strip()
-            if not has_error and _is_ai_error_text(stripped):
-                has_error = True
-                error_text = stripped
-            if safety_notice:
-                full_text = f"{full_text}\n\n[{safety_notice}]".strip()
-            raw_model_output = full_text
-
-            if not has_error and await _start_private_memory_search_if_requested(
-                full_text, conv_id=conv_id, model_key=model_key,
-                original_question=body.content, queue=_q, ai_msg_id=ai_msg_id,
-                system_log_id=usage_meta.get("system_log_id"),
-                turn_id=turn_id,
-                turn_tools=turn_tools,
-                whisper_mode=body.whisper_mode,
-                profile_query=body.content,
-            ):
-                return
-
-            # 检测 [MUSIC:xxx] 指令 → 搜索歌曲并推送卡片数据
-            music_matches = MUSIC_CMD_PATTERN.findall(full_text)
-            music_cards = []
-            if music_matches:
-                for keyword in music_matches:
-                    keyword = keyword.strip()
-                    try:
-                        results = await asyncio.to_thread(search_songs, keyword, limit=5)
-                        if results:
-                            song = results[0]
-                            song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
-                            song["candidates"] = results[1:4]
-                            music_cards.append(song)
-                    except Exception:
-                        pass
-                full_text = MUSIC_CMD_PATTERN.sub("", full_text).strip()
-
-            full_text = await process_pat_commands(
-                full_text, source_type="private", source_id=conv_id,
-                sender="aion", source_msg_id=ai_msg_id,
-            )
-            full_text = await process_rps_commands(
-                full_text, source_type="private", source_id=conv_id,
-                sender="aion", source_msg_id=ai_msg_id,
-            )
-            full_text = await process_game_invites(
-                full_text, source_type="private", source_id=conv_id,
-                sender="aion", source_msg_id=ai_msg_id,
-            )
-            full_text = await process_compositions(
-                full_text, source_type="private", source_id=conv_id,
-                sender="aion", source_msg_id=ai_msg_id,
-            )
-            full_text = await process_delegation_commands(
-                full_text, source_type="private", source_id=conv_id,
-                sender="aion", source_msg_id=ai_msg_id,
-            )
-            full_text = await process_band_vibration(
-                full_text,
-                source_type="private",
-                source_id=conv_id,
-                source_msg_id=ai_msg_id,
-            )
-            full_text = await process_hug_pillow_commands(
-                full_text,
-                source_type="private",
-                source_id=conv_id,
-                source_msg_id=ai_msg_id,
-                sender="aion",
-                save_system_message=lambda text: _hug_pillow_sys_msg(
-                    conv_id, text, after_msg_id=ai_msg_id
-                ),
-            )
-
-            # 检测 [TOY:x] 指令
-            from svakom_ai import process_commands as process_svakom_commands
-            full_text = await process_svakom_commands(full_text, ai_msg_id, conv_id=conv_id)
-            from ankni_ai import process_commands as process_ankni_commands
-            full_text = await process_ankni_commands(full_text, ai_msg_id, conv_id=conv_id)
-            toy_matches = TOY_CMD_PATTERN.findall(full_text) if allow_legacy_toy() else []
-            full_text = TOY_CMD_PATTERN.sub("", full_text)
-            if toy_matches and allow_legacy_toy():
-                full_text = TOY_CMD_PATTERN.sub("", full_text).strip()
-
-            # 检测 [PET:xxx] 桌宠指令
-            pet_matches = PET_CMD_PATTERN.findall(full_text)
-            if pet_matches:
-                full_text = PET_CMD_PATTERN.sub("", full_text).strip()
-
-            # 检测 [CAM_CHECK] 指令
-            cam_triggered = CAM_CHECK_CMD in full_text
-            if cam_triggered:
-                full_text = full_text.replace(CAM_CHECK_CMD, "").strip()
-
-            # 检测 [查看动态:n] 指令
-            activity_match = ACTIVITY_CHECK_PATTERN.search(full_text)
-            activity_n = 0
-            if activity_match:
-                try:
-                    activity_n = int(activity_match.group(1))
-                except (ValueError, IndexError):
-                    activity_n = 6
-                activity_n = max(1, min(12, activity_n)) if activity_n > 0 else 6
-                full_text = ACTIVITY_CHECK_PATTERN.sub("", full_text).strip()
-
-            web_search_matches = WEB_SEARCH_CMD_PATTERN.findall(full_text)
-            web_extract_matches = WEB_EXTRACT_CMD_PATTERN.findall(full_text)
-            if web_search_matches or web_extract_matches:
-                full_text = clean_web_command_text(full_text)
-            from document_attachments import parse_doc_read_commands, strip_doc_read_commands
-            doc_read_commands = parse_doc_read_commands(full_text)
-            if doc_read_commands:
-                full_text = strip_doc_read_commands(full_text).strip()
-            weather_matches = WEATHER_CMD_PATTERN.findall(full_text)
-            if weather_matches:
-                full_text = WEATHER_CMD_PATTERN.sub("", full_text).strip()
-
-            # 检测 [POI_SEARCH:xxx] 指令 → 标记，后续触发自动搜索+追加回复
-            poi_matches = POI_SEARCH_PATTERN.findall(full_text)
-            if poi_matches:
-                full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
-
-            # 检测 [视频电话] 指令
-            video_call_triggered = VIDEO_CALL_CMD in full_text
-            if video_call_triggered:
-                full_text = full_text.replace(VIDEO_CALL_CMD, "").strip()
-
-            # 检测 [SELFIE:xxx] / [DRAW:xxx] 生图指令
-            selfie_match = SELFIE_CMD_PATTERN.search(full_text)
-            draw_match = DRAW_CMD_PATTERN.search(full_text)
-            image_gen_prompt = None
-            image_gen_is_selfie = False
-            if selfie_match:
-                image_gen_prompt = selfie_match.group(1).strip()
-                image_gen_is_selfie = True
-                full_text = SELFIE_CMD_PATTERN.sub("", full_text).strip()
-            elif draw_match:
-                image_gen_prompt = draw_match.group(1).strip()
-                full_text = DRAW_CMD_PATTERN.sub("", full_text).strip()
-
-            # 检测日程指令（[ALARM:...], [REMINDER:...], [Monitor:...], [SCHEDULE_DEL:...], [SCHEDULE_LIST]）
-            full_text, song_gen_prompt = _extract_song_gen_prompt(full_text)
-            if song_gen_prompt:
-                full_text = clean_song_visible_reply(full_text)
-            full_text = await process_schedule_commands(full_text, conv_id, after_msg_id=ai_msg_id)
-            full_text = await _process_home_commands(full_text)
-            full_text, luckin_results = await handle_luckin_commands(full_text)
-            full_text = await _process_private_wechat_commands(full_text, conv_id, ai_msg_id)
-            full_text, _lounge_visits = await handle_lounge_visit_commands(
-                full_text,
-                actor_id="aion",
-                user_text=body.content,
-                start_visit=lambda actor_id, friend_id, topic: _start_private_lounge_visit(
-                    actor_id, friend_id, topic, conv_id=conv_id, ai_msg_id=ai_msg_id
-                ),
-            )
-
-            full_text, _ = await process_chat_room_note_commands(
-                full_text, actor="aion", source_type="private_chat", source_ref=f"{conv_id or ''}:{ai_msg_id}"
-            )
-            try:
-                from future_letters.aionshome_adapter import process_formal_chat_letter_requests
-                full_text, _ = await process_formal_chat_letter_requests(
-                    full_text,
-                    actor="aion",
-                    source_window_id=str(conv_id or ""),
-                    notify_channel="private",
-                    auto_run=True,
-                )
-            except ImportError:
-                pass
-            # 检测 [MOMENT:...] 朋友圈指令
-            moment_matches = MOMENT_CMD_PATTERN.findall(full_text)
-            if moment_matches:
-                full_text = MOMENT_CMD_PATTERN.sub("", full_text).strip()
-                for mt_content, mt_reply in moment_matches:
-                    mt_content = mt_content.strip()
-                    if mt_content:
-                        mt_now = time.time()
-                        mt_id = f"mt_{int(mt_now*1000)}"
-                        expect = 1 if mt_reply == "true" else 0
-                        async with get_db() as mt_db:
-                            await mt_db.execute(
-                                "INSERT INTO moments (id, author, content, source_conv, source_msg_id, expect_reply, created_at) VALUES (?,?,?,?,?,?,?)",
-                                (mt_id, "aion", mt_content, conv_id, ai_msg_id, expect, mt_now)
-                            )
-                            await mt_db.commit()
-                        mt_data = {"type": "moment_new", "data": {
-                            "id": mt_id, "author": "aion", "content": mt_content,
-                            "expect_reply": expect, "created_at": mt_now,
-                            "comments": [], "reactions": [],
-                        }}
-                        await _q.put(mt_data)
-                        await manager.broadcast(mt_data)
-                        if expect:
-                            from routes.moments import _trigger_ai_replies
-                            spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author="aion"))
-
-            # 检测 [MEMORY:xxx] 记忆录入指令
-            full_text, pending_memories = await _prepare_private_memory_records(
-                full_text, user_text=body.content,
-            )
-
-            full_text = await _process_wish_commands(
-                full_text,
-                author="aion",
-                source_type="chat_command",
-                source_ref=f"{conv_id}:{ai_msg_id}",
-            )
-
-            full_text, supervision_command = await queue_app_supervision_reply_command(
-                full_text,
-                source_message_id=ai_msg_id,
-                role_id="aion",
-                source_kind="private",
-                source_ref=conv_id,
-            )
-
-            # 检测 [转账：N元] 指令 — AI 转账入账
-            transfer_matches = TRANSFER_CMD_PATTERN.findall(full_text)
-            for t_amount_str in transfer_matches:
-                try:
-                    t_val = float(t_amount_str)
-                    if t_val > 0:
-                        _a_n = wb.get('ai_name', 'AI')
-                        _u_n = wb.get('user_name', '用户')
-                        async with get_db() as t_db:
-                            t_now = time.time()
-                            t_id = f"wt_{int(t_now*1000)}"
-                            await t_db.execute(
-                                "INSERT INTO bookkeeping (id, record_type, amount, description, created_at) VALUES (?,?,?,?,?)",
-                                (t_id, 'wallet_ai', -t_val, f'{_a_n}转账给{_u_n} {t_val}元', t_now)
-                            )
-                            await t_db.commit()
-                        await manager.broadcast({"type": "wallet_update"})
-                        print(f"[WALLET] AI 转账: -{t_val}元")
-                except (ValueError, Exception):
-                    pass
-
-            # 检测剧场指令 [剧场属性：xxx ±N] / [剧场道具：xxx]
-            theater_updates = []
-            if theater_session:
-                stat_name_map = {"hp": "hp", "HP": "hp", "力量": "str", "敏捷": "dex", "智力": "int", "魅力": "cha", "幸运": "lck"}
-                theater_stat_matches = THEATER_STAT_PATTERN.findall(full_text)
-                for stat_name, val_str in theater_stat_matches:
-                    stat_name = stat_name.strip()
-                    val = int(val_str.replace('＋', '+').replace('－', '-'))
-                    stat_key = stat_name_map.get(stat_name)
-                    if stat_key and val != 0:
-                        ts = gf_load_session(body.theater_session_id)
-                        if ts:
-                            if stat_key == "hp":
-                                ts["player"]["hp"] = max(0, min(ts["player"]["max_hp"], ts["player"]["hp"] + val))
-                            else:
-                                ts["player"]["stats"][stat_key] = max(1, ts["player"]["stats"].get(stat_key, 0) + val)
-                            gf_save_session(ts)
-                            label = stat_name if stat_name != "hp" else "HP"
-                            theater_updates.append({"type": "stat", "name": label, "value": val})
-                            print(f"[剧场] 属性变更: {label} {'+' if val > 0 else ''}{val}")
-
-                theater_item_matches = THEATER_ITEM_PATTERN.findall(full_text)
-                for item_name in theater_item_matches:
-                    item_name = item_name.strip()
-                    if item_name:
-                        ts = gf_load_session(body.theater_session_id)
-                        if ts:
-                            found = False
-                            for inv_item in ts.get("inventory", []):
-                                if inv_item["name"] == item_name:
-                                    inv_item["count"] += 1
-                                    found = True
-                                    break
-                            if not found:
-                                ts.setdefault("inventory", []).append({"name": item_name, "count": 1, "description": "场外援助获得"})
-                            gf_save_session(ts)
-                            theater_updates.append({"type": "item", "name": item_name})
-                            print(f"[剧场] 道具赠送: {item_name}")
-
-            # 清洗 AI 回复中模仿产生的 <meta> 标签
-            full_text, kitchen_atts = await finish_kitchen_reply(full_text, actor='aion', state=kitchen_state)
-            full_text = await process_widget_control_commands(full_text, "aion")
-            full_text = _visible_ai_text(full_text)
-
-            # 将音乐点歌信息存入 attachments，刷新后可显示胶囊
-            music_atts = [{"type": "music", "name": s["name"], "artist": s["artist"], "id": s["id"]} for s in music_cards] if music_cards else []
-            full_text, image_atts = _extract_reply_image_attachments(full_text)
-            reply_atts = _dedupe_attachments(music_atts + luckin_payment_attachments(luckin_results) + image_atts + kitchen_atts)
-            reply_atts = await _with_link_previews(full_text, reply_atts)
-            full_text = strip_urls_for_message(full_text)
-            reply_atts = await with_band_vibration_attachment(ai_msg_id, reply_atts)
-            event, saved_memories, next_chat = await _commit_private_reply(
-                conv_id, msg_id, ai_msg_id, full_text, reply_atts,
-                usage_meta.get("reasoning_content", "").strip(), pending_memories,
-            )
-            full_text = event["data"]["content"]
-            if not has_error and not cancel_event.is_set():
-                native_working_memory.commit(usage_meta, full_text)
-            await manager.broadcast(event, next_chat=next_chat)
-            saved_memories.extend(await _remember_song_turn(body.content, full_text, conv_id, msg_id, ai_msg_id))
-            await _publish_private_memory_records(saved_memories, ai_msg_id, _q)
-            await broadcast_app_supervision_command(supervision_command)
-            await export_conversation(conv_id)
-            try:
-                import window_toc
-                window_toc.schedule_check("private", conv_id, context_limit=body.context_limit)
-            except Exception:
-                pass
-
-            # 推送 [TOY:x] 指令到前端
-            if toy_matches and allow_legacy_toy():
-                toy_data = {'type': 'toy_command', 'commands': toy_matches, 'msg_id': ai_msg_id, 'epoch': __import__('toy_profiles').state()['epoch']}
-                await _q.put(toy_data)
-                await manager.broadcast({"type": "toy_command", "data": toy_data})
-                await _toy_sys_msg(conv_id, toy_matches)
-
-            # 推送 [PET:xxx] 桌宠指令到前端
-            if pet_matches and _is_pet_available():
-                await manager.broadcast({"type": "pet_command", "data": {"action": pet_matches[-1].lower()}})
-
-            _tool_recs, _call_map = await _finalize_private_turn_tools(
-                raw_model_output=raw_model_output,
-                usage_meta=usage_meta,
-                ai_msg_id=ai_msg_id,
-                turn_id=turn_id,
-                turn_tools=turn_tools,
-                kitchen_state=kitchen_state,
-                music_cards=music_cards,
-                luckin_results=luckin_results,
-                lounge_visits=_lounge_visits,
-                saved_memories=saved_memories,
-                supervision_command=supervision_command,
-                has_error=has_error,
-            )
-            _src_log_id = usage_meta.get("system_log_id")
-
-            # [CAM_CHECK] 服务端直接触发，前端只显示 UI 指示器
-            if cam_triggered:
-                cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
-                await _q.put(cam_data)
-                await manager.broadcast({"type": "cam_check", "data": cam_data})
-                spawn_generation_task(_delayed_cam_check(
-                    conv_id, model_key,
-                    source_log_id=_src_log_id, call_id=_call_map.get("cam_check"), turn_id=turn_id,
-                ))
-
-            # [POI_SEARCH] 搜索周边 → 携带结果自动追加一轮 Core 回复
-            if poi_matches:
-                poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
-                await _q.put(poi_data)
-                await manager.broadcast({"type": "poi_search", "data": poi_data})
-                spawn_generation_task(perform_poi_check(
-                    conv_id, model_key, poi_matches,
-                    source_log_id=_src_log_id, call_id=_call_map.get("poi_search"), turn_id=turn_id,
-                    whisper_mode=body.whisper_mode, profile_query=body.content,
-                ))
-
-            if web_search_matches or web_extract_matches:
-                web_data = {
-                    'type': 'web_search',
-                    'conv_id': conv_id,
-                    'searches': web_search_matches,
-                    'extracts': web_extract_matches,
-                    'msg_id': ai_msg_id,
-                }
-                await _q.put(web_data)
-                await manager.broadcast({"type": "web_search", "data": web_data})
-                await _web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(perform_web_search_check(
-                    conv_id, model_key, web_search_matches, web_extract_matches,
-                    source_log_id=_src_log_id,
-                    call_id=_call_map.get("web_search") or _call_map.get("web_extract"),
-                    turn_id=turn_id,
-                    whisper_mode=body.whisper_mode,
-                    profile_query=body.content,
-                ))
-
-            if doc_read_commands:
-                spawn_generation_task(perform_document_read_check(
-                    conv_id, model_key, doc_read_commands,
-                    source_log_id=_src_log_id,
-                    turn_id=turn_id,
-                    whisper_mode=body.whisper_mode,
-                    profile_query=body.content,
-                ))
-
-            if weather_matches:
-                weather_data = {'type': 'weather_search', 'conv_id': conv_id, 'cities': weather_matches, 'msg_id': ai_msg_id}
-                await _q.put(weather_data)
-                await manager.broadcast({"type": "weather_search", "data": weather_data})
-                await _weather_sys_msg(conv_id, weather_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(perform_weather_check(
-                    conv_id, model_key, weather_matches,
-                    source_log_id=_src_log_id, call_id=_call_map.get("weather"), turn_id=turn_id,
-                    whisper_mode=body.whisper_mode, profile_query=body.content,
-                ))
-
-            # [查看动态:n] 查看设备活动摘要 → 携带摘要自动追加一轮 Core 回复
-            if activity_n > 0:
-                activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
-                await _q.put(activity_data)
-                await manager.broadcast({"type": "activity_check", "data": activity_data})
-                spawn_generation_task(perform_activity_check(
-                    conv_id, model_key, activity_n,
-                    source_log_id=_src_log_id, call_id=_call_map.get("activity_check"), turn_id=turn_id,
-                    whisper_mode=body.whisper_mode, profile_query=body.content,
-                ))
-
-            # [视频电话] 延迟 10 秒后定向推送到最后发消息的客户端
-            if video_call_triggered:
-                vc_data = {'type': 'video_call_incoming', 'conv_id': conv_id, 'msg_id': ai_msg_id}
-                await _q.put(vc_data)
-                await _video_call_incoming_sys_msg(conv_id)
-                spawn_generation_task(_delayed_video_call(vc_data))
-
-            # 推送音乐卡片
-            if music_cards:
-                music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards}
-                await _q.put(music_data)
-                await manager.broadcast({"type": "music", "data": music_data})
-                await _music_sys_msg(conv_id, music_cards)
-
-            if image_gen_prompt:
-                ig_data = {'type': 'image_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id, 'is_selfie': image_gen_is_selfie}
-                await _q.put(ig_data)
-                await manager.broadcast({"type": "image_gen_start", "data": ig_data})
-                spawn_generation_task(_do_image_gen(
-                    conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie,
-                    source_log_id=_src_log_id,
-                    call_id=_call_map.get("selfie" if image_gen_is_selfie else "draw"),
-                    turn_id=turn_id,
-                ))
-
-            if song_gen_prompt:
-                sg_data = {'type': 'song_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id}
-                await _q.put(sg_data)
-                await manager.broadcast({"type": "song_gen_start", "data": sg_data})
-                spawn_generation_task(_do_song_gen(
-                    conv_id, ai_msg_id, song_gen_prompt,
-                    source_log_id=_src_log_id, call_id=_call_map.get("song_gen"), turn_id=turn_id,
-                ))
-
-            debug_data = {
-                "type": "debug",
-                "model": model_key,
-                "conv_id": conv_id,
-                "msg_id": ai_msg_id,
-                "turn_id": turn_id,
-                "final_output": full_text,
-                "recall_keywords": recall_keywords_str,
-                "recall_query": recall_query,
-                "recall_topic": topic,
-                "is_search_needed": is_search_needed,
-                "recalled_memories": debug_recalled,
-                "debug_top6": debug_top6_data,
-                "usage": {k: v for k, v in usage_meta.items() if k != "_recall_trace"} or None,
-                "tool_executions": _tool_recs,
-                "has_error": has_error,
-                "error_text": error_text if has_error else None,
-            }
-
-            # 推送剧场指令结果到前端
-            if theater_updates:
-                tu_data = {'type': 'theater_update', 'updates': theater_updates, 'session_id': body.theater_session_id, 'msg_id': ai_msg_id}
-                await _q.put(tu_data)
-
-            await emit_chat_debug(_q, debug_data, manager, recall_meta=usage_meta)
-        except Exception:
-            import traceback
-            traceback.print_exc()
-            # 后处理任一步出错都不能让已生成的回复丢失
-            try:
-                await _save_reply_after_postprocess_error(
-                    conv_id, ai_msg_id, full_text,
-                    (usage_meta.get("reasoning_content") or "").strip(),
-                )
-            except Exception:
-                traceback.print_exc()
-        finally:
-            _tool_collector.__exit__(None, None, None)
-            if active_generations.get(conv_id) is cancel_event:
-                active_generations.pop(conv_id, None)
-            if tts_streamer:
-                try:
-                    await tts_streamer.flush()
-                except Exception:
-                    pass
-            await _q.put({"type": "done"})
-
-    token = reply_round_id.set(body.rps_round_id or reply_round_id.get())
+    # 猜拳回合号随后台任务的上下文带进去，回复里的出拳记到这一回合；其余入口设回原值。
+    token = reply_round_id.set(turn.rps_round_id or reply_round_id.get())
     try:
-        spawn_generation_task(_bg_generate())
+        spawn_generation_task(_run_private_reply(
+            turn, prompt, model_key=model_key, ai_msg_id=ai_msg_id, turn_id=turn_id, usage_meta=usage_meta,
+            queue=_q, cancel_event=cancel_event, tts_streamer=tts_streamer,
+        ))
     finally:
         reply_round_id.reset(token)
 
@@ -3440,6 +2449,547 @@ async def send_message(conv_id: str, body: MsgCreate):
             yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(generate(), media_type="text/event-stream")
+
+
+async def _run_private_reply(
+    turn: _PrivateTurn,
+    prompt: _PrivatePrompt,
+    *,
+    model_key: str,
+    ai_msg_id: str,
+    turn_id: str,
+    usage_meta: dict,
+    queue: asyncio.Queue,
+    cancel_event: asyncio.Event,
+    tts_streamer: TTSStreamer | None,
+) -> None:
+    """后台任务：AI 流式生成 → 后处理 → 存 DB → WS 广播。始终运行到结束，客户端断开也不丢回复。"""
+    conv_id = turn.conv_id
+    _q = queue
+    history, merged, wb = prompt.history, prompt.merged, prompt.worldbook
+    surfaced, recalled, toc_meta = prompt.surfaced, prompt.recalled, prompt.toc_meta
+    full_text = ""
+    visible_text = ""
+    has_error = False
+    error_text = None
+    turn_tools: list[dict] = []
+    _tool_collector = collect_turn_tools(turn_tools)
+    _tool_collector.__enter__()
+    try:
+        await _q.put({"id": ai_msg_id, "type": "start"})
+        # 上下文缓存、分享帖子与 MCP 预读都按本轮所回应的私聊消息登记；重新生成时最近一条主人消息
+        # 在群聊里就没有这条消息，三样都不做。
+        if turn.trigger_id:
+            await cacl.turn(history, usage_meta, turn.trigger_id, turn.trigger_text, recalled,
+                            turn.whisper_mode or turn.fast_mode)
+            await add_shared_post(history, turn.trigger_text, meta=usage_meta)
+            try:
+                await inject_private_mcp_context(history, turn.trigger_text, model_key, conv_id=conv_id)
+            except Exception:
+                # MCP 出现任何意外时，普通聊天仍照常生成。
+                pass
+        kitchen_state = {}
+
+        async def content_stream():
+            from window_toc import stream_with_fresh_toc
+            from study.chat_context import stream_with_study_reference
+
+            async def refresh(dispatch, *, toc_meta):
+                await _refresh_private_toc_before_model(
+                    dispatch, conv_id=conv_id, merged=merged, surfaced=surfaced,
+                    recalled=recalled, toc_meta=toc_meta,
+                )
+
+            _mark_first_text = model_started()
+            async for chunk in kitchen_stream(history,
+                    lambda prompts: stream_with_fresh_toc(
+                        prompts, toc_meta, refresh,
+                        lambda ready: stream_with_study_reference(
+                            ready, turn.trigger_text, ("aion",), usage_meta,
+                            lambda materials: stream_ai(materials, model_key, usage_meta, temperature=turn.temperature, max_tokens=turn.max_tokens, cancel_event=cancel_event),
+                        ),
+                    ),
+                    actor='aion', scope='private', parent_id=conv_id, query=turn.request_text, queue=_q, state=kitchen_state):
+                if chunk.startswith(CLI_STATUS_PREFIX):
+                    await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
+                    yield StreamActivity()
+                    continue
+                _mark_first_text(chunk)
+                yield chunk
+
+        stream_result, visible_text, _used_fallback, manual_retry = await _consume_chat_realtime_stream(
+            content_stream,
+            _q,
+            model_key=model_key,
+            tts_streamer=tts_streamer,
+        )
+        if manual_retry:
+            await _save_stopped_chat_reply(conv_id, ai_msg_id, visible_text, stream_result, _q)
+            return
+        full_text = stream_result.committed_text
+        if _is_empty_private_reply(full_text, turn_tools, kitchen_state):
+            # 完全空的回复按失败处理：与连接中断一样存下失败提示，客户端照常显示并可以重新生成。
+            # 这里什么动作都没执行过，重新生成不会重复执行任何东西。
+            await _save_stopped_chat_reply(conv_id, ai_msg_id, visible_text,
+                                           StreamSafetyResult("", notice=_EMPTY_REPLY_NOTICE), _q)
+            return
+        safety_notice = stream_result.notice
+        has_error = stream_result.stop_reason is not None
+        error_text = stream_result.diagnostic_error or stream_result.stop_reason
+
+        # 检查 AI 返回的错误文本
+        stripped = full_text.strip()
+        if not has_error and _is_ai_error_text(stripped):
+            has_error = True
+            error_text = stripped
+        if safety_notice:
+            full_text = f"{full_text}\n\n[{safety_notice}]".strip()
+        raw_model_output = full_text
+
+        if not has_error and await _start_private_memory_search_if_requested(
+            full_text, conv_id=conv_id, model_key=model_key,
+            original_question=turn.request_text, queue=_q, ai_msg_id=ai_msg_id,
+            system_log_id=usage_meta.get("system_log_id"),
+            turn_id=turn_id,
+            turn_tools=turn_tools,
+            whisper_mode=turn.whisper_mode,
+            profile_query=turn.query_text,
+        ):
+            return
+
+        # 检测 [MUSIC:xxx] 指令 → 搜索歌曲并推送卡片数据
+        music_matches = MUSIC_CMD_PATTERN.findall(full_text)
+        music_cards = []
+        if music_matches:
+            for keyword in music_matches:
+                keyword = keyword.strip()
+                try:
+                    results = await asyncio.to_thread(search_songs, keyword, limit=5)
+                    if results:
+                        song = results[0]
+                        song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
+                        song["candidates"] = results[1:4]
+                        music_cards.append(song)
+                except Exception:
+                    pass
+            full_text = MUSIC_CMD_PATTERN.sub("", full_text).strip()
+
+        full_text = await process_pat_commands(
+            full_text, source_type="private", source_id=conv_id,
+            sender="aion", source_msg_id=ai_msg_id,
+        )
+        full_text = await process_rps_commands(
+            full_text, source_type="private", source_id=conv_id,
+            sender="aion", source_msg_id=ai_msg_id,
+        )
+        full_text = await process_game_invites(
+            full_text, source_type="private", source_id=conv_id,
+            sender="aion", source_msg_id=ai_msg_id,
+        )
+        full_text = await process_compositions(
+            full_text, source_type="private", source_id=conv_id,
+            sender="aion", source_msg_id=ai_msg_id,
+        )
+        full_text = await process_delegation_commands(
+            full_text, source_type="private", source_id=conv_id,
+            sender="aion", source_msg_id=ai_msg_id,
+        )
+        full_text = await process_band_vibration(
+            full_text,
+            source_type="private",
+            source_id=conv_id,
+            source_msg_id=ai_msg_id,
+        )
+        full_text = await process_hug_pillow_commands(
+            full_text,
+            source_type="private",
+            source_id=conv_id,
+            source_msg_id=ai_msg_id,
+            sender="aion",
+            save_system_message=lambda text: _hug_pillow_sys_msg(
+                conv_id, text, after_msg_id=ai_msg_id
+            ),
+        )
+
+        # 检测 [TOY:x] 指令
+        from svakom_ai import process_commands as process_svakom_commands
+        full_text = await process_svakom_commands(full_text, ai_msg_id, conv_id=conv_id)
+        from ankni_ai import process_commands as process_ankni_commands
+        full_text = await process_ankni_commands(full_text, ai_msg_id, conv_id=conv_id)
+        toy_matches = TOY_CMD_PATTERN.findall(full_text) if allow_legacy_toy() else []
+        full_text = TOY_CMD_PATTERN.sub("", full_text)
+        if toy_matches and allow_legacy_toy():
+            full_text = TOY_CMD_PATTERN.sub("", full_text).strip()
+
+        # 检测 [PET:xxx] 桌宠指令
+        pet_matches = PET_CMD_PATTERN.findall(full_text)
+        if pet_matches:
+            full_text = PET_CMD_PATTERN.sub("", full_text).strip()
+
+        # 检测 [CAM_CHECK] 指令
+        cam_triggered = CAM_CHECK_CMD in full_text
+        if cam_triggered:
+            full_text = full_text.replace(CAM_CHECK_CMD, "").strip()
+
+        # 检测 [查看动态:n] 指令
+        activity_match = ACTIVITY_CHECK_PATTERN.search(full_text)
+        activity_n = 0
+        if activity_match:
+            try:
+                activity_n = int(activity_match.group(1))
+            except (ValueError, IndexError):
+                activity_n = 6
+            activity_n = max(1, min(12, activity_n)) if activity_n > 0 else 6
+            full_text = ACTIVITY_CHECK_PATTERN.sub("", full_text).strip()
+
+        web_search_matches = WEB_SEARCH_CMD_PATTERN.findall(full_text)
+        web_extract_matches = WEB_EXTRACT_CMD_PATTERN.findall(full_text)
+        if web_search_matches or web_extract_matches:
+            full_text = clean_web_command_text(full_text)
+        from document_attachments import parse_doc_read_commands, strip_doc_read_commands
+        doc_read_commands = parse_doc_read_commands(full_text)
+        if doc_read_commands:
+            full_text = strip_doc_read_commands(full_text).strip()
+        weather_matches = WEATHER_CMD_PATTERN.findall(full_text)
+        if weather_matches:
+            full_text = WEATHER_CMD_PATTERN.sub("", full_text).strip()
+
+        # 检测 [POI_SEARCH:xxx] 指令 → 标记，后续触发自动搜索+追加回复
+        poi_matches = POI_SEARCH_PATTERN.findall(full_text)
+        if poi_matches:
+            full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
+
+        # 检测 [视频电话] 指令
+        video_call_triggered = VIDEO_CALL_CMD in full_text
+        if video_call_triggered:
+            full_text = full_text.replace(VIDEO_CALL_CMD, "").strip()
+
+        # 检测 [SELFIE:xxx] / [DRAW:xxx] 生图指令
+        selfie_match = SELFIE_CMD_PATTERN.search(full_text)
+        draw_match = DRAW_CMD_PATTERN.search(full_text)
+        image_gen_prompt = None
+        image_gen_is_selfie = False
+        if selfie_match:
+            image_gen_prompt = selfie_match.group(1).strip()
+            image_gen_is_selfie = True
+            full_text = SELFIE_CMD_PATTERN.sub("", full_text).strip()
+        elif draw_match:
+            image_gen_prompt = draw_match.group(1).strip()
+            full_text = DRAW_CMD_PATTERN.sub("", full_text).strip()
+
+        # 检测日程指令（[ALARM:...], [REMINDER:...], [Monitor:...], [SCHEDULE_DEL:...], [SCHEDULE_LIST]）
+        full_text, song_gen_prompt = _extract_song_gen_prompt(full_text)
+        if song_gen_prompt:
+            full_text = clean_song_visible_reply(full_text)
+        full_text = await process_schedule_commands(full_text, conv_id, after_msg_id=ai_msg_id)
+        full_text = await _process_home_commands(full_text)
+        full_text, luckin_results = await handle_luckin_commands(full_text)
+        full_text = await _process_private_wechat_commands(full_text, conv_id, ai_msg_id)
+        full_text, _lounge_visits = await handle_lounge_visit_commands(
+            full_text,
+            actor_id="aion",
+            user_text=turn.request_text,
+            start_visit=lambda actor_id, friend_id, topic: _start_private_lounge_visit(
+                actor_id, friend_id, topic, conv_id=conv_id, ai_msg_id=ai_msg_id
+            ),
+        )
+
+        full_text, _ = await process_chat_room_note_commands(
+            full_text, actor="aion", source_type="private_chat", source_ref=f"{conv_id or ''}:{ai_msg_id}"
+        )
+        try:
+            from future_letters.aionshome_adapter import process_formal_chat_letter_requests
+            full_text, _ = await process_formal_chat_letter_requests(
+                full_text,
+                actor="aion",
+                source_window_id=str(conv_id or ""),
+                notify_channel="private",
+                auto_run=True,
+            )
+        except ImportError:
+            pass
+        # 检测 [MOMENT:...] 朋友圈指令
+        moment_matches = MOMENT_CMD_PATTERN.findall(full_text)
+        if moment_matches:
+            full_text = MOMENT_CMD_PATTERN.sub("", full_text).strip()
+            for mt_content, mt_reply in moment_matches:
+                mt_content = mt_content.strip()
+                if mt_content:
+                    mt_now = time.time()
+                    mt_id = f"mt_{int(mt_now*1000)}"
+                    expect = 1 if mt_reply == "true" else 0
+                    async with get_db() as mt_db:
+                        await mt_db.execute(
+                            "INSERT INTO moments (id, author, content, source_conv, source_msg_id, expect_reply, created_at) VALUES (?,?,?,?,?,?,?)",
+                            (mt_id, "aion", mt_content, conv_id, ai_msg_id, expect, mt_now)
+                        )
+                        await mt_db.commit()
+                    mt_data = {"type": "moment_new", "data": {
+                        "id": mt_id, "author": "aion", "content": mt_content,
+                        "expect_reply": expect, "created_at": mt_now,
+                        "comments": [], "reactions": [],
+                    }}
+                    await _q.put(mt_data)
+                    await manager.broadcast(mt_data)
+                    if expect:
+                        from routes.moments import _trigger_ai_replies
+                        spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author="aion"))
+
+        # 检测 [MEMORY:xxx] 记忆录入指令
+        full_text, pending_memories = await _prepare_private_memory_records(
+            full_text, user_text=turn.request_text,
+        )
+
+        full_text = await _process_wish_commands(
+            full_text,
+            author="aion",
+            source_type="chat_command",
+            source_ref=f"{conv_id}:{ai_msg_id}",
+        )
+
+        supervision_command = None
+        if turn.issue_app_supervision:
+            full_text, supervision_command = await queue_app_supervision_reply_command(
+                full_text,
+                source_message_id=ai_msg_id,
+                role_id="aion",
+                source_kind="private",
+                source_ref=conv_id,
+            )
+
+        # 检测 [转账：N元] 指令 — AI 转账入账
+        transfer_matches = TRANSFER_CMD_PATTERN.findall(full_text)
+        for t_amount_str in transfer_matches:
+            try:
+                t_val = float(t_amount_str)
+                if t_val > 0:
+                    _a_n = wb.get('ai_name', 'AI')
+                    _u_n = wb.get('user_name', '用户')
+                    async with get_db() as t_db:
+                        t_now = time.time()
+                        t_id = f"wt_{int(t_now*1000)}"
+                        await t_db.execute(
+                            "INSERT INTO bookkeeping (id, record_type, amount, description, created_at) VALUES (?,?,?,?,?)",
+                            (t_id, 'wallet_ai', -t_val, f'{_a_n}转账给{_u_n} {t_val}元', t_now)
+                        )
+                        await t_db.commit()
+                    await manager.broadcast({"type": "wallet_update"})
+                    print(f"[WALLET] AI 转账: -{t_val}元")
+            except (ValueError, Exception):
+                pass
+
+        # 检测剧场指令 [剧场属性：xxx ±N] / [剧场道具：xxx]（只有剧场页带着游戏会话来求助时才执行）
+        theater_updates = _apply_theater_assist_commands(full_text, turn.theater.session_id) if turn.theater else []
+
+        # 清洗 AI 回复中模仿产生的 <meta> 标签
+        full_text, kitchen_atts = await finish_kitchen_reply(full_text, actor='aion', state=kitchen_state)
+        full_text = await process_widget_control_commands(full_text, "aion")
+        full_text = _visible_ai_text(full_text)
+
+        # 将音乐点歌信息存入 attachments，刷新后可显示胶囊
+        music_atts = [{"type": "music", "name": s["name"], "artist": s["artist"], "id": s["id"]} for s in music_cards] if music_cards else []
+        full_text, image_atts = _extract_reply_image_attachments(full_text)
+        reply_atts = _dedupe_attachments(music_atts + luckin_payment_attachments(luckin_results) + image_atts + kitchen_atts)
+        reply_atts = await _with_link_previews(full_text, reply_atts)
+        full_text = strip_urls_for_message(full_text)
+        reply_atts = await with_band_vibration_attachment(ai_msg_id, reply_atts)
+        event, saved_memories, next_chat = await _commit_private_reply(
+            conv_id, turn.trigger_id, ai_msg_id, full_text, reply_atts,
+            usage_meta.get("reasoning_content", "").strip(), pending_memories,
+        )
+        full_text = event["data"]["content"]
+        if not has_error and not cancel_event.is_set():
+            native_working_memory.commit(usage_meta, full_text)
+        await manager.broadcast(event, next_chat=next_chat)
+        saved_memories.extend(await _remember_song_turn(turn.request_text, full_text, conv_id, turn.trigger_id, ai_msg_id))
+        await _publish_private_memory_records(saved_memories, ai_msg_id, _q)
+        await broadcast_app_supervision_command(supervision_command)
+        await export_conversation(conv_id)
+        try:
+            import window_toc
+            window_toc.schedule_check("private", conv_id, context_limit=turn.context_limit)
+        except Exception:
+            pass
+
+        # 推送 [TOY:x] 指令到前端
+        if toy_matches and allow_legacy_toy():
+            toy_data = {'type': 'toy_command', 'commands': toy_matches, 'msg_id': ai_msg_id, 'epoch': toy_selection_state()['epoch']}
+            await _q.put(toy_data)
+            await manager.broadcast({"type": "toy_command", "data": toy_data})
+            await _toy_sys_msg(conv_id, toy_matches)
+
+        # 推送 [PET:xxx] 桌宠指令到前端
+        if pet_matches and _is_pet_available():
+            await manager.broadcast({"type": "pet_command", "data": {"action": pet_matches[-1].lower()}})
+
+        _tool_recs, _call_map = await _finalize_private_turn_tools(
+            raw_model_output=raw_model_output,
+            usage_meta=usage_meta,
+            ai_msg_id=ai_msg_id,
+            turn_id=turn_id,
+            turn_tools=turn_tools,
+            kitchen_state=kitchen_state,
+            music_cards=music_cards,
+            luckin_results=luckin_results,
+            lounge_visits=_lounge_visits,
+            saved_memories=saved_memories,
+            supervision_command=supervision_command,
+            has_error=has_error,
+        )
+        _src_log_id = usage_meta.get("system_log_id")
+
+        # [CAM_CHECK] 服务端直接触发，前端只显示 UI 指示器
+        if cam_triggered:
+            cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
+            await _q.put(cam_data)
+            await manager.broadcast({"type": "cam_check", "data": cam_data})
+            spawn_generation_task(_delayed_cam_check(
+                conv_id, model_key,
+                source_log_id=_src_log_id, call_id=_call_map.get("cam_check"), turn_id=turn_id,
+            ))
+
+        # [POI_SEARCH] 搜索周边 → 携带结果自动追加一轮 Core 回复
+        if poi_matches:
+            poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
+            await _q.put(poi_data)
+            await manager.broadcast({"type": "poi_search", "data": poi_data})
+            spawn_generation_task(perform_poi_check(
+                conv_id, model_key, poi_matches,
+                source_log_id=_src_log_id, call_id=_call_map.get("poi_search"), turn_id=turn_id,
+                whisper_mode=turn.whisper_mode, profile_query=turn.query_text,
+            ))
+
+        if web_search_matches or web_extract_matches:
+            web_data = {
+                'type': 'web_search',
+                'conv_id': conv_id,
+                'searches': web_search_matches,
+                'extracts': web_extract_matches,
+                'msg_id': ai_msg_id,
+            }
+            await _q.put(web_data)
+            await manager.broadcast({"type": "web_search", "data": web_data})
+            await _web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
+            spawn_generation_task(perform_web_search_check(
+                conv_id, model_key, web_search_matches, web_extract_matches,
+                source_log_id=_src_log_id,
+                call_id=_call_map.get("web_search") or _call_map.get("web_extract"),
+                turn_id=turn_id,
+                whisper_mode=turn.whisper_mode,
+                profile_query=turn.query_text,
+            ))
+
+        if doc_read_commands:
+            spawn_generation_task(perform_document_read_check(
+                conv_id, model_key, doc_read_commands,
+                source_log_id=_src_log_id,
+                turn_id=turn_id,
+                whisper_mode=turn.whisper_mode,
+                profile_query=turn.query_text,
+            ))
+
+        if weather_matches:
+            weather_data = {'type': 'weather_search', 'conv_id': conv_id, 'cities': weather_matches, 'msg_id': ai_msg_id}
+            await _q.put(weather_data)
+            await manager.broadcast({"type": "weather_search", "data": weather_data})
+            await _weather_sys_msg(conv_id, weather_matches, after_msg_id=ai_msg_id)
+            spawn_generation_task(perform_weather_check(
+                conv_id, model_key, weather_matches,
+                source_log_id=_src_log_id, call_id=_call_map.get("weather"), turn_id=turn_id,
+                whisper_mode=turn.whisper_mode, profile_query=turn.query_text,
+            ))
+
+        # [查看动态:n] 查看设备活动摘要 → 携带摘要自动追加一轮 Core 回复
+        if activity_n > 0:
+            activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
+            await _q.put(activity_data)
+            await manager.broadcast({"type": "activity_check", "data": activity_data})
+            spawn_generation_task(perform_activity_check(
+                conv_id, model_key, activity_n,
+                source_log_id=_src_log_id, call_id=_call_map.get("activity_check"), turn_id=turn_id,
+                whisper_mode=turn.whisper_mode, profile_query=turn.query_text,
+            ))
+
+        # [视频电话] 延迟 10 秒后定向推送到最后发消息的客户端
+        if video_call_triggered:
+            vc_data = {'type': 'video_call_incoming', 'conv_id': conv_id, 'msg_id': ai_msg_id}
+            await _q.put(vc_data)
+            await _video_call_incoming_sys_msg(conv_id)
+            spawn_generation_task(_delayed_video_call(vc_data))
+
+        # 推送音乐卡片
+        if music_cards:
+            music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards}
+            await _q.put(music_data)
+            await manager.broadcast({"type": "music", "data": music_data})
+            await _music_sys_msg(conv_id, music_cards)
+
+        if image_gen_prompt:
+            ig_data = {'type': 'image_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id, 'is_selfie': image_gen_is_selfie}
+            await _q.put(ig_data)
+            await manager.broadcast({"type": "image_gen_start", "data": ig_data})
+            spawn_generation_task(_do_image_gen(
+                conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie,
+                source_log_id=_src_log_id,
+                call_id=_call_map.get("selfie" if image_gen_is_selfie else "draw"),
+                turn_id=turn_id,
+            ))
+
+        if song_gen_prompt:
+            sg_data = {'type': 'song_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id}
+            await _q.put(sg_data)
+            await manager.broadcast({"type": "song_gen_start", "data": sg_data})
+            spawn_generation_task(_do_song_gen(
+                conv_id, ai_msg_id, song_gen_prompt,
+                source_log_id=_src_log_id, call_id=_call_map.get("song_gen"), turn_id=turn_id,
+            ))
+
+        debug_data = {
+            "type": "debug",
+            "model": model_key,
+            "conv_id": conv_id,
+            "msg_id": ai_msg_id,
+            "turn_id": turn_id,
+            "final_output": full_text,
+            **prompt.debug,
+            "usage": {k: v for k, v in usage_meta.items() if k != "_recall_trace"} or None,
+            "tool_executions": _tool_recs,
+            "has_error": has_error,
+            "error_text": error_text if has_error else None,
+        }
+
+        # 推送剧场指令结果到前端
+        if theater_updates:
+            tu_data = {'type': 'theater_update', 'updates': theater_updates, 'session_id': turn.theater.session_id, 'msg_id': ai_msg_id}
+            await _q.put(tu_data)
+
+        await emit_chat_debug(_q, debug_data, manager, recall_meta=usage_meta)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        # 后处理任一步出错都不能让已生成的回复丢失
+        saved = False
+        try:
+            saved = await _save_reply_after_postprocess_error(
+                conv_id, ai_msg_id, full_text,
+                (usage_meta.get("reasoning_content") or "").strip(),
+            )
+        except Exception:
+            traceback.print_exc()
+        if not saved and not await _private_message_exists(ai_msg_id):
+            # 回复没能落库（兜底也没存上）：告诉客户端这条没保存，别让流式片段停在半截没有任何提示。
+            await _q.put({"type": "stream_error", "content": _REPLY_NOT_SAVED_NOTICE})
+    finally:
+        _tool_collector.__exit__(None, None, None)
+        if active_generations.get(conv_id) is cancel_event:
+            active_generations.pop(conv_id, None)
+        if tts_streamer:
+            try:
+                await tts_streamer.flush()
+            except Exception:
+                pass
+        await _q.put({"type": "done"})
+
 
 async def _finalize_private_turn_tools(
     *,
@@ -4853,13 +4403,11 @@ async def perform_activity_check(
 @router.post("/api/conversations/{conv_id}/regenerate")
 @cancellable("private", _save_cancelled_reply)
 async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode: bool = False, fast_mode: bool = False, temperature: Optional[float] = None, max_tokens: Optional[int] = None, tts_enabled: bool = False, tts_voice: str = ""):
-    model_key, include_group, include_peer_dm = await _load_conv_runtime_settings(conv_id)
+    """重新生成：客户端已先删掉旧回复。没有新的用户消息，按时间线里最近一条主人消息重新回复。
 
-    # ── 合并私聊 + 群聊消息为统一时间线 ──
-    merged = await fetch_merged_timeline(
-        "aion", context_limit, conv_id=conv_id, include_group=include_group, include_peer_dm=include_peer_dm
-    )
-    history = render_merged_timeline(merged, "aion", include_note=False)
+    不记录活跃窗口、不推迟巡逻（不是主人在发消息，场景差异 S2），也不重复下发应用监督指令（待裁决 P4）。
+    """
+    model_key, merged, history = await _load_private_timeline(conv_id, context_limit)
     trigger_user = next((row for row in reversed(merged) if row.get("sender") == "user"), {})
     trigger_user_id = trigger_user.get("id") if trigger_user.get("source") == "private" else None
 
@@ -4873,670 +4421,25 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
         clean_timeline_query_text(history[last_user_idx].get("content", "")) if last_user_idx >= 0 else ""
     )
     _process_voice_attachments_in_history(history, keep_idx=last_user_idx)
-
-    # 本地前置路由：取最近实际对话用于记忆查询
-    actual_recent = [m for m in history if m["role"] in ("user", "assistant")][-3:]
-
-    wb = load_worldbook()
-    ai_name = wb.get("ai_name") or "AI"
-    user_name = wb.get("user_name") or "用户"
-    prefix = build_persona_prefix(
-        wb,
-        persona_title=f"[系统设定 - {ai_name}人设]",
-        user_title=f"[系统设定 - {user_name}信息]",
-        codex_instructions=load_codex_custom_instructions(),
-    )
-    if prefix:
-        history = prefix + history
-
-    # ── 构建注入块（顺序：prefix → 系统能力 → 当前时间 → 背景记忆 → 相关记忆 → 上下文）──
-    cap_idx = len(prefix) if prefix else 0
-
     latest_user_query_text = clean_timeline_query_text(
         next(
-            (m.get("content", "") for m in reversed(actual_recent) if _is_user_timeline_entry(m)),
+            (m.get("content", "") for m in reversed(_recent_dialogue(history)) if _is_user_timeline_entry(m)),
             "",
         )
     )
-    context_messages = await _build_private_context_messages(
-        user_name=user_name,
-        ai_name=ai_name,
-        model_key=model_key,
-        whisper_mode=whisper_mode,
+    return await _reply_private(_PrivateTurn(
         conv_id=conv_id,
+        context_limit=context_limit,
+        trigger_id=trigger_user_id,
+        trigger_text=(trigger_user.get("content") or "") if trigger_user_id else "",
+        request_text=lounge_request_text,
         query_text=latest_user_query_text,
-        merged_timeline=merged,
-    )
-    history[cap_idx:cap_idx] = context_messages
-    inject_offset = len(context_messages)
-
-    # 时间线读法说明：紧挨着它描述的对话记录，不要隔着状态和资料两整块。
-    transcript_note = render_transcript_note()
-    if transcript_note is not None:
-        history.insert(cap_idx + inject_offset, transcript_note)
-        inject_offset += 1
-
-    # 2. 本地前置路由 + 记忆召回（fast_mode 时跳过）
-    recall_keywords_str = ""
-    surfaced = []
-    recalled = []
-    detail_text = ""
-    topic = ""
-    is_search_needed = False
-    recall_query = ""
-    debug_top6 = []
-    debug_top6_data = []
-    debug_recalled = []
-    recall_trace = None
-
-    if fast_mode:
-        # ── 快速模式：当前时间已在上下文构建里注入，跳过记忆召回 ──
-        pass
-    else:
-        # ── 正常模式：本地路由 + 完整 RAG 流程 ──
-        digest_result = await instant_digest(actual_recent)
-        recall_keywords = digest_result.get("keywords", [])
-        recall_keywords_str = "、".join(recall_keywords) if recall_keywords else ""
-        topic = digest_result.get("topic", "")
-        is_search_needed = digest_result.get("is_search_needed", False)
-
-        # 3. 构造精确召回查询（同时决定背景记忆是否需要做 Stage 2 话题向量浮现）
-        recall_query = _build_recall_query(
-            topic,
-            recall_keywords,
-            query_text=latest_user_query_text,
-            recent_messages=actual_recent,
-            status=digest_result.get("status", ""),
-        )
-        surfacing_topic = "" if recall_query else topic
-        recall_trace = RecallTrace("main") if recall_query else None
-
-        # 4. 召回背景与相关记忆
-        async def _do_surfacing():
-            return await build_surfacing_memories(surfacing_topic, recall_keywords, worldbook_persona=wb.get("ai_persona"))
-
-        async def _do_recall():
-            if recall_query:
-                return await recall_memories(recall_query, query_keywords=recall_keywords, top_k=10, worldbook_persona=wb.get("ai_persona"), recall_trace=recall_trace)
-            return [], []
-
-        (surfaced, surfaced_ids), (matched_mems, debug_top6) = await asyncio.gather(
-            _do_surfacing(), _do_recall()
-        )
-
-        if recall_query:
-            recalled = select_recalled_memories(
-                matched_mems, None, surfaced=surfaced, surfaced_ids=surfaced_ids, recall_trace=recall_trace,
-            )
-            if (is_search_needed or digest_result.get("require_detail")) and recalled:
-                                # 原文只挂最相关的那一条，避免把无关召回的长回复一起塞进 prompt。
-                                # 取「第一条有来源的」而非固定 recalled[0]——最相关的可能是无来源的旧记忆。
-                                top_source = next((r for r in recalled if r.get("source_start_ts")), None)
-                                detail_text = await fetch_source_details([top_source], recall_keywords) if top_source else ""
-
-        debug_recalled = [{"content": m["content"], "type": m["type"], "score": m["score"],
-                           "vec_sim": m.get("vec_sim"), "kw_score": m.get("kw_score"),
-                           "importance": m.get("importance")} for m in recalled] if recalled else []
-        debug_top6_data = [{"content": m["content"], "score": m["score"],
-                            "vec_sim": m.get("vec_sim"), "kw_score": m.get("kw_score"),
-                            "importance": m.get("importance")} for m in debug_top6] if debug_top6 else []
-
-    # 5. 注入正序合流后的背景记忆与窗口前情脉络，再注入相关记忆
-    bg_insert_idx = cap_idx + inject_offset
-    toc_meta: dict = {}
-    bg_count = await _inject_private_background_and_toc(
-        history,
-        bg_insert_idx,
-        conv_id=conv_id,
-        merged=merged,
-        surfaced=surfaced,
-        recalled=recalled,
-        toc_meta=toc_meta,
-    )
-    inject_offset += bg_count
-    if recalled:
-        mem_lines = format_recalled_memories_for_prompt(recalled)
-        mem_block = f"[相关记忆]\n你脑海中与当前话题相关的记忆：\n{mem_lines}"
-        if detail_text:
-            mem_block += f"\n\n[记忆来源原文]\n以下是相关记忆挂载的来源原文；旧记忆没有精确来源时才会按时间范围回退筛选原文：\n{detail_text}"
-        inject_offset += _insert_private_recalled_memory(
-            history,
-            cap_idx + inject_offset,
-            mem_block,
-            matched_mems=matched_mems,
-            surfaced=surfaced,
-            surfaced_ids=surfaced_ids,
-            recalled=recalled,
-            detail_text=detail_text,
-            recall_trace=recall_trace,
-        )
-
-    ai_msg_id = f"msg_{int(time.time()*1000)}"
-    turn_id = f"turn_{ai_msg_id}"
-    usage_meta: dict = {"_msg_id": ai_msg_id, "_turn_id": turn_id, "_conv_id": conv_id}
-    native_working_memory.begin(usage_meta, model_key, merged if not fast_mode else [], recalled, surfaced,
-                                whisper=whisper_mode, reset=True)
-    if recall_trace is not None:
-        usage_meta["_recall_trace"] = recall_trace
-
-    # ── 后台任务 + SSE 转发：AI 生成和保存在后台任务中完成，即使客户端断开也不丢失 ──
-    _q: asyncio.Queue = GenerationQueue()
-
-    # 取消事件
-    cancel_event = asyncio.Event()
-    active_generations[conv_id] = cancel_event
-
-    # 创建 TTS streamer（如果请求方开了 TTS）
-    regen_tts = None
-    if tts_enabled and tts_voice:
-        regen_tts = TTSStreamer(
-            ai_msg_id,
-            tts_voice,
-            manager,
-            low_latency_first_chunk=resolve_model_transport_mode(model_key) == "safe_live",
-        )
-    manager.set_tts_fallback(tts_enabled, tts_voice)
-
-    async def _bg_generate():
-        """后台任务：AI 流式生成 → 后处理 → 存 DB → WS 广播。始终运行到结束。"""
-        full_text = ""
-        visible_text = ""
-        has_error = False
-        error_text = None
-        turn_tools: list[dict] = []
-        _tool_collector = collect_turn_tools(turn_tools)
-        _tool_collector.__enter__()
-        try:
-            await _q.put({"id": ai_msg_id, "type": "start"})
-            if trigger_user_id:
-                await cacl.turn(history, usage_meta, trigger_user_id, trigger_user.get("content") or "",
-                                recalled, whisper_mode or fast_mode)
-                await add_shared_post(history, trigger_user.get("content") or "", meta=usage_meta)
-            kitchen_state = {}
-
-            async def content_stream():
-                from window_toc import stream_with_fresh_toc
-                from study.chat_context import stream_with_study_reference
-
-                async def refresh(dispatch, *, toc_meta):
-                    await _refresh_private_toc_before_model(
-                        dispatch, conv_id=conv_id, merged=merged, surfaced=surfaced,
-                        recalled=recalled, toc_meta=toc_meta,
-                    )
-
-                _mark_first_text = model_started()
-                async for chunk in kitchen_stream(history,
-                        lambda prompts: stream_with_fresh_toc(
-                            prompts, toc_meta, refresh,
-                            lambda ready: stream_with_study_reference(
-                                ready, (trigger_user.get("content") or "") if trigger_user_id else "", ("aion",), usage_meta,
-                                lambda materials: stream_ai(materials, model_key, usage_meta, temperature, max_tokens=max_tokens, cancel_event=cancel_event),
-                            ),
-                        ),
-                        actor='aion', scope='private', parent_id=conv_id, query=lounge_request_text, queue=_q, state=kitchen_state):
-                    if chunk.startswith(CLI_STATUS_PREFIX):
-                        await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
-                        yield StreamActivity()
-                        continue
-                    _mark_first_text(chunk)
-                    yield chunk
-
-            stream_result, visible_text, _used_fallback, manual_retry = await _consume_chat_realtime_stream(
-                content_stream,
-                _q,
-                model_key=model_key,
-                tts_streamer=regen_tts,
-            )
-            if manual_retry:
-                await _save_stopped_chat_reply(conv_id, ai_msg_id, visible_text, stream_result, _q)
-                return
-            full_text = stream_result.committed_text
-            safety_notice = stream_result.notice
-            has_error = stream_result.stop_reason is not None
-            error_text = stream_result.diagnostic_error or stream_result.stop_reason
-
-            # 检查 AI 返回的错误文本
-            stripped = full_text.strip()
-            if not has_error and _is_ai_error_text(stripped):
-                has_error = True
-                error_text = stripped
-            if safety_notice:
-                full_text = f"{full_text}\n\n[{safety_notice}]".strip()
-            raw_model_output = full_text
-
-            if not has_error and await _start_private_memory_search_if_requested(
-                full_text, conv_id=conv_id, model_key=model_key,
-                original_question=lounge_request_text, queue=_q, ai_msg_id=ai_msg_id,
-                system_log_id=usage_meta.get("system_log_id"),
-                turn_id=turn_id,
-                turn_tools=turn_tools,
-                whisper_mode=whisper_mode,
-                profile_query=latest_user_query_text,
-            ):
-                return
-
-            # 检测 [MUSIC:xxx] 指令 → 搜索歌曲并推送卡片数据
-            music_matches = MUSIC_CMD_PATTERN.findall(full_text)
-            music_cards = []
-            if music_matches:
-                for keyword in music_matches:
-                    keyword = keyword.strip()
-                    try:
-                        results = await asyncio.to_thread(search_songs, keyword, limit=5)
-                        if results:
-                            song = results[0]
-                            song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
-                            song["candidates"] = results[1:4]
-                            music_cards.append(song)
-                    except Exception:
-                        pass
-                full_text = MUSIC_CMD_PATTERN.sub("", full_text).strip()
-
-            full_text = await process_pat_commands(
-                full_text, source_type="private", source_id=conv_id,
-                sender="aion", source_msg_id=ai_msg_id,
-            )
-            full_text = await process_rps_commands(
-                full_text, source_type="private", source_id=conv_id,
-                sender="aion", source_msg_id=ai_msg_id,
-            )
-            full_text = await process_game_invites(
-                full_text, source_type="private", source_id=conv_id,
-                sender="aion", source_msg_id=ai_msg_id,
-            )
-            full_text = await process_compositions(
-                full_text, source_type="private", source_id=conv_id,
-                sender="aion", source_msg_id=ai_msg_id,
-            )
-            full_text = await process_delegation_commands(
-                full_text, source_type="private", source_id=conv_id,
-                sender="aion", source_msg_id=ai_msg_id,
-            )
-            full_text = await process_band_vibration(
-                full_text,
-                source_type="private",
-                source_id=conv_id,
-                source_msg_id=ai_msg_id,
-            )
-            full_text = await process_hug_pillow_commands(
-                full_text,
-                source_type="private",
-                source_id=conv_id,
-                source_msg_id=ai_msg_id,
-                sender="aion",
-                save_system_message=lambda text: _hug_pillow_sys_msg(
-                    conv_id, text, after_msg_id=ai_msg_id
-                ),
-            )
-
-            # 检测 [TOY:x] 指令
-            from svakom_ai import process_commands as process_svakom_commands
-            full_text = await process_svakom_commands(full_text, ai_msg_id, conv_id=conv_id)
-            from ankni_ai import process_commands as process_ankni_commands
-            full_text = await process_ankni_commands(full_text, ai_msg_id, conv_id=conv_id)
-            toy_matches = TOY_CMD_PATTERN.findall(full_text) if allow_legacy_toy() else []
-            full_text = TOY_CMD_PATTERN.sub("", full_text)
-            if toy_matches and allow_legacy_toy():
-                full_text = TOY_CMD_PATTERN.sub("", full_text).strip()
-
-            # 检测 [PET:xxx] 桌宠指令
-            pet_matches = PET_CMD_PATTERN.findall(full_text)
-            if pet_matches:
-                full_text = PET_CMD_PATTERN.sub("", full_text).strip()
-
-            # 检测 [CAM_CHECK] 指令
-            cam_triggered = CAM_CHECK_CMD in full_text
-            if cam_triggered:
-                full_text = full_text.replace(CAM_CHECK_CMD, "").strip()
-
-            # 检测 [查看动态:n] 指令
-            activity_match = ACTIVITY_CHECK_PATTERN.search(full_text)
-            activity_n = 0
-            if activity_match:
-                try:
-                    activity_n = int(activity_match.group(1))
-                except (ValueError, IndexError):
-                    activity_n = 6
-                activity_n = max(1, min(12, activity_n)) if activity_n > 0 else 6
-                full_text = ACTIVITY_CHECK_PATTERN.sub("", full_text).strip()
-
-            web_search_matches = WEB_SEARCH_CMD_PATTERN.findall(full_text)
-            web_extract_matches = WEB_EXTRACT_CMD_PATTERN.findall(full_text)
-            if web_search_matches or web_extract_matches:
-                full_text = clean_web_command_text(full_text)
-            from document_attachments import parse_doc_read_commands, strip_doc_read_commands
-            doc_read_commands = parse_doc_read_commands(full_text)
-            if doc_read_commands:
-                full_text = strip_doc_read_commands(full_text).strip()
-            weather_matches = WEATHER_CMD_PATTERN.findall(full_text)
-            if weather_matches:
-                full_text = WEATHER_CMD_PATTERN.sub("", full_text).strip()
-
-            # 检测 [POI_SEARCH:xxx] 指令
-            poi_matches = POI_SEARCH_PATTERN.findall(full_text)
-            if poi_matches:
-                full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
-
-            # 检测 [视频电话] 指令
-            video_call_triggered = VIDEO_CALL_CMD in full_text
-            if video_call_triggered:
-                full_text = full_text.replace(VIDEO_CALL_CMD, "").strip()
-
-            # 检测 [SELFIE:xxx] / [DRAW:xxx] 生图指令
-            selfie_match = SELFIE_CMD_PATTERN.search(full_text)
-            draw_match = DRAW_CMD_PATTERN.search(full_text)
-            image_gen_prompt = None
-            image_gen_is_selfie = False
-            if selfie_match:
-                image_gen_prompt = selfie_match.group(1).strip()
-                image_gen_is_selfie = True
-                full_text = SELFIE_CMD_PATTERN.sub("", full_text).strip()
-            elif draw_match:
-                image_gen_prompt = draw_match.group(1).strip()
-                full_text = DRAW_CMD_PATTERN.sub("", full_text).strip()
-
-            # 检测日程指令
-            full_text, song_gen_prompt = _extract_song_gen_prompt(full_text)
-            if song_gen_prompt:
-                full_text = clean_song_visible_reply(full_text)
-            full_text = await process_schedule_commands(full_text, conv_id, after_msg_id=ai_msg_id)
-            full_text = await _process_home_commands(full_text)
-            full_text, luckin_results = await handle_luckin_commands(full_text)
-            full_text = await _process_private_wechat_commands(full_text, conv_id, ai_msg_id)
-            full_text, _lounge_visits = await handle_lounge_visit_commands(
-                full_text,
-                actor_id="aion",
-                user_text=lounge_request_text,
-                start_visit=lambda actor_id, friend_id, topic: _start_private_lounge_visit(
-                    actor_id, friend_id, topic, conv_id=conv_id, ai_msg_id=ai_msg_id
-                ),
-            )
-
-            full_text, _ = await process_chat_room_note_commands(
-                full_text, actor="aion", source_type="private_chat", source_ref=f"{conv_id or ''}:{ai_msg_id}"
-            )
-            try:
-                from future_letters.aionshome_adapter import process_formal_chat_letter_requests
-                full_text, _ = await process_formal_chat_letter_requests(
-                    full_text,
-                    actor="aion",
-                    source_window_id=str(conv_id or ""),
-                    notify_channel="private",
-                    auto_run=True,
-                )
-            except ImportError:
-                pass
-            # 检测 [MOMENT:...] 朋友圈指令
-            moment_matches = MOMENT_CMD_PATTERN.findall(full_text)
-            if moment_matches:
-                full_text = MOMENT_CMD_PATTERN.sub("", full_text).strip()
-                for mt_content, mt_reply in moment_matches:
-                    mt_content = mt_content.strip()
-                    if mt_content:
-                        mt_now = time.time()
-                        mt_id = f"mt_{int(mt_now*1000)}"
-                        expect = 1 if mt_reply == "true" else 0
-                        async with get_db() as mt_db:
-                            await mt_db.execute(
-                                "INSERT INTO moments (id, author, content, source_conv, source_msg_id, expect_reply, created_at) VALUES (?,?,?,?,?,?,?)",
-                                (mt_id, "aion", mt_content, conv_id, ai_msg_id, expect, mt_now)
-                            )
-                            await mt_db.commit()
-                        mt_data = {"type": "moment_new", "data": {
-                            "id": mt_id, "author": "aion", "content": mt_content,
-                            "expect_reply": expect, "created_at": mt_now,
-                            "comments": [], "reactions": [],
-                        }}
-                        await _q.put(mt_data)
-                        await manager.broadcast(mt_data)
-                        if expect:
-                            from routes.moments import _trigger_ai_replies
-                            spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author="aion"))
-
-            # 检测 [MEMORY:xxx] 记忆录入指令
-            full_text, pending_memories = await _prepare_private_memory_records(
-                full_text, user_text=lounge_request_text,
-            )
-
-            full_text = await _process_wish_commands(
-                full_text,
-                author="aion",
-                source_type="chat_command",
-                source_ref=f"{conv_id}:{ai_msg_id}",
-            )
-
-            # 检测 [转账：N元] 指令 — AI 转账入账
-            transfer_matches = TRANSFER_CMD_PATTERN.findall(full_text)
-            for t_amount_str in transfer_matches:
-                try:
-                    t_val = float(t_amount_str)
-                    if t_val > 0:
-                        _a_n = wb.get('ai_name', 'AI')
-                        _u_n = wb.get('user_name', '用户')
-                        async with get_db() as t_db:
-                            t_now = time.time()
-                            t_id = f"wt_{int(t_now*1000)}"
-                            await t_db.execute(
-                                "INSERT INTO bookkeeping (id, record_type, amount, description, created_at) VALUES (?,?,?,?,?)",
-                                (t_id, 'wallet_ai', -t_val, f'{_a_n}转账给{_u_n} {t_val}元', t_now)
-                            )
-                            await t_db.commit()
-                        await manager.broadcast({"type": "wallet_update"})
-                        print(f"[WALLET] AI 转账: -{t_val}元")
-                except (ValueError, Exception):
-                    pass
-
-            # 清洗 AI 回复中模仿产生的 <meta> 标签
-            full_text, kitchen_atts = await finish_kitchen_reply(full_text, actor='aion', state=kitchen_state)
-            full_text = await process_widget_control_commands(full_text, "aion")
-            full_text = _visible_ai_text(full_text)
-
-            # 将音乐点歌信息存入 attachments，刷新后可显示胶囊
-            music_atts = [{"type": "music", "name": s["name"], "artist": s["artist"], "id": s["id"]} for s in music_cards] if music_cards else []
-            full_text, image_atts = _extract_reply_image_attachments(full_text)
-            reply_atts = _dedupe_attachments(music_atts + luckin_payment_attachments(luckin_results) + image_atts + kitchen_atts)
-            reply_atts = await _with_link_previews(full_text, reply_atts)
-            full_text = strip_urls_for_message(full_text)
-            reply_atts = await with_band_vibration_attachment(ai_msg_id, reply_atts)
-            event, saved_memories, next_chat = await _commit_private_reply(
-                conv_id, trigger_user_id, ai_msg_id, full_text, reply_atts,
-                usage_meta.get("reasoning_content", "").strip(), pending_memories,
-            )
-            full_text = event["data"]["content"]
-            if not has_error and not cancel_event.is_set():
-                native_working_memory.commit(usage_meta, full_text)
-            await manager.broadcast(event, next_chat=next_chat)
-            saved_memories.extend(await _remember_song_turn(lounge_request_text, full_text, conv_id, trigger_user_id, ai_msg_id))
-            await _publish_private_memory_records(saved_memories, ai_msg_id, _q)
-            await export_conversation(conv_id)
-            try:
-                import window_toc
-                window_toc.schedule_check("private", conv_id, context_limit=context_limit)
-            except Exception:
-                pass
-
-            # 推送 [TOY:x] 指令到前端
-            if toy_matches and allow_legacy_toy():
-                toy_data = {'type': 'toy_command', 'commands': toy_matches, 'msg_id': ai_msg_id, 'epoch': __import__('toy_profiles').state()['epoch']}
-                await _q.put(toy_data)
-                await manager.broadcast({"type": "toy_command", "data": toy_data})
-                await _toy_sys_msg(conv_id, toy_matches)
-
-            # 推送 [PET:xxx] 桌宠指令到前端
-            if pet_matches and _is_pet_available():
-                await manager.broadcast({"type": "pet_command", "data": {"action": pet_matches[-1].lower()}})
-
-            _tool_recs, _call_map = await _finalize_private_turn_tools(
-                raw_model_output=raw_model_output,
-                usage_meta=usage_meta,
-                ai_msg_id=ai_msg_id,
-                turn_id=turn_id,
-                turn_tools=turn_tools,
-                kitchen_state=kitchen_state,
-                music_cards=music_cards,
-                luckin_results=luckin_results,
-                lounge_visits=_lounge_visits,
-                saved_memories=saved_memories,
-                supervision_command=None,
-                has_error=has_error,
-            )
-            _src_log_id = usage_meta.get("system_log_id")
-
-            # [CAM_CHECK] 服务端直接触发，前端只显示 UI 指示器
-            if cam_triggered:
-                cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
-                await _q.put(cam_data)
-                await manager.broadcast({"type": "cam_check", "data": cam_data})
-                spawn_generation_task(_delayed_cam_check(
-                    conv_id, model_key,
-                    source_log_id=_src_log_id, call_id=_call_map.get("cam_check"), turn_id=turn_id,
-                ))
-
-            # [POI_SEARCH] 搜索周边 → 携带结果自动追加一轮 Core 回复
-            if poi_matches:
-                poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
-                await _q.put(poi_data)
-                await manager.broadcast({"type": "poi_search", "data": poi_data})
-                spawn_generation_task(perform_poi_check(
-                    conv_id, model_key, poi_matches,
-                    source_log_id=_src_log_id, call_id=_call_map.get("poi_search"), turn_id=turn_id,
-                    whisper_mode=whisper_mode, profile_query=latest_user_query_text,
-                ))
-
-            if web_search_matches or web_extract_matches:
-                web_data = {
-                    'type': 'web_search',
-                    'conv_id': conv_id,
-                    'searches': web_search_matches,
-                    'extracts': web_extract_matches,
-                    'msg_id': ai_msg_id,
-                }
-                await _q.put(web_data)
-                await manager.broadcast({"type": "web_search", "data": web_data})
-                await _web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(perform_web_search_check(
-                    conv_id, model_key, web_search_matches, web_extract_matches,
-                    source_log_id=_src_log_id,
-                    call_id=_call_map.get("web_search") or _call_map.get("web_extract"),
-                    turn_id=turn_id,
-                    whisper_mode=whisper_mode,
-                    profile_query=latest_user_query_text,
-                ))
-
-            if doc_read_commands:
-                spawn_generation_task(perform_document_read_check(
-                    conv_id, model_key, doc_read_commands,
-                    source_log_id=_src_log_id,
-                    turn_id=turn_id,
-                    whisper_mode=whisper_mode,
-                    profile_query=latest_user_query_text,
-                ))
-
-            if weather_matches:
-                weather_data = {'type': 'weather_search', 'conv_id': conv_id, 'cities': weather_matches, 'msg_id': ai_msg_id}
-                await _q.put(weather_data)
-                await manager.broadcast({"type": "weather_search", "data": weather_data})
-                await _weather_sys_msg(conv_id, weather_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(perform_weather_check(
-                    conv_id, model_key, weather_matches,
-                    source_log_id=_src_log_id, call_id=_call_map.get("weather"), turn_id=turn_id,
-                    whisper_mode=whisper_mode, profile_query=latest_user_query_text,
-                ))
-
-            # [查看动态:n] 查看设备活动摘要 → 携带摘要自动追加一轮 Core 回复
-            if activity_n > 0:
-                activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
-                await _q.put(activity_data)
-                await manager.broadcast({"type": "activity_check", "data": activity_data})
-                spawn_generation_task(perform_activity_check(
-                    conv_id, model_key, activity_n,
-                    source_log_id=_src_log_id, call_id=_call_map.get("activity_check"), turn_id=turn_id,
-                    whisper_mode=whisper_mode, profile_query=latest_user_query_text,
-                ))
-
-            # [视频电话] 延迟 10 秒后定向推送到最后发消息的客户端
-            if video_call_triggered:
-                vc_data = {'type': 'video_call_incoming', 'conv_id': conv_id, 'msg_id': ai_msg_id}
-                await _q.put(vc_data)
-                await _video_call_incoming_sys_msg(conv_id)
-                spawn_generation_task(_delayed_video_call(vc_data))
-
-            # 推送音乐卡片
-            if music_cards:
-                music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards}
-                await _q.put(music_data)
-                await manager.broadcast({"type": "music", "data": music_data})
-                await _music_sys_msg(conv_id, music_cards)
-
-            if image_gen_prompt:
-                ig_data = {'type': 'image_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id, 'is_selfie': image_gen_is_selfie}
-                await _q.put(ig_data)
-                await manager.broadcast({"type": "image_gen_start", "data": ig_data})
-                spawn_generation_task(_do_image_gen(
-                    conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie,
-                    source_log_id=_src_log_id,
-                    call_id=_call_map.get("selfie" if image_gen_is_selfie else "draw"),
-                    turn_id=turn_id,
-                ))
-
-            if song_gen_prompt:
-                sg_data = {'type': 'song_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id}
-                await _q.put(sg_data)
-                await manager.broadcast({"type": "song_gen_start", "data": sg_data})
-                spawn_generation_task(_do_song_gen(
-                    conv_id, ai_msg_id, song_gen_prompt,
-                    source_log_id=_src_log_id, call_id=_call_map.get("song_gen"), turn_id=turn_id,
-                ))
-
-            debug_data = {
-                "type": "debug",
-                "model": model_key,
-                "conv_id": conv_id,
-                "msg_id": ai_msg_id,
-                "turn_id": turn_id,
-                "final_output": full_text,
-                "recall_keywords": recall_keywords_str,
-                "recall_query": recall_query,
-                "recall_topic": topic,
-                "is_search_needed": is_search_needed,
-                "recalled_memories": debug_recalled,
-                "debug_top6": debug_top6_data,
-                "usage": {k: v for k, v in usage_meta.items() if k != "_recall_trace"} or None,
-                "tool_executions": _tool_recs,
-                "has_error": has_error,
-                "error_text": error_text if has_error else None,
-            }
-            await emit_chat_debug(_q, debug_data, manager, recall_meta=usage_meta)
-        except Exception:
-            import traceback
-            traceback.print_exc()
-            # 后处理任一步出错都不能让已生成的回复丢失
-            try:
-                await _save_reply_after_postprocess_error(
-                    conv_id, ai_msg_id, full_text,
-                    (usage_meta.get("reasoning_content") or "").strip(),
-                )
-            except Exception:
-                traceback.print_exc()
-        finally:
-            _tool_collector.__exit__(None, None, None)
-            if active_generations.get(conv_id) is cancel_event:
-                active_generations.pop(conv_id, None)
-            if regen_tts:
-                try:
-                    await regen_tts.flush()
-                except Exception:
-                    pass
-            await _q.put({"type": "done"})
-
-    spawn_generation_task(_bg_generate())
-
-    async def generate():
-        """SSE 转发：从队列读取事件转发给客户端。客户端断开时生成器关闭，后台任务不受影响。"""
-        while True:
-            data = await _q.get()
-            if data.get("type") == "done":
-                break
-            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(generate(), media_type="text/event-stream")
+        whisper_mode=whisper_mode,
+        fast_mode=fast_mode,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        tts_enabled=tts_enabled,
+        tts_voice=tts_voice,
+        reset_working_memory=True,
+        issue_app_supervision=False,
+    ), model_key, merged, history)

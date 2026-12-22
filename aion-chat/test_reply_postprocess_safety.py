@@ -122,24 +122,32 @@ class PrivateMemoryRecordTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await queue.get())["mem_id"], saved[0]["id"])
 
 
+def _called_names(node):
+    return {n.func.id for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+
+
 class GenerationPathsUseFallbackTest(unittest.TestCase):
-    def test_every_bg_generate_falls_back_on_exception(self):
-        """send / regenerate / edit-resend 三条生成路径的 except 都要兜底存正文。"""
+    def test_every_entry_uses_the_one_reply_core_that_falls_back(self):
+        """send / regenerate / edit-resend 三条生成路径的 except 都要兜底存正文。
+
+        B1 之前三个入口各带一份后台生成，这里逐份核对；收敛后三个入口都交给同一个回复核心，
+        核对的是“入口不再自带生成、全文件只有一处后台生成、它出错时兜底存正文”。
+        三个入口出错时真的存下正文，由 test_private_reply_entries 的 send/edit/regen-fault 场景跑出来验证。
+        """
         tree = ast.parse((HERE / "routes" / "chat.py").read_text(encoding="utf-8"))
-        checked = 0
-        for fn in ast.walk(tree):
-            if not (isinstance(fn, ast.AsyncFunctionDef) and fn.name == "_bg_generate"):
-                continue
-            calls = {
-                node.func.id
-                for handler in ast.walk(fn) if isinstance(handler, ast.ExceptHandler)
-                for node in ast.walk(handler)
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-            }
-            with self.subTest(line=fn.lineno):
-                self.assertIn("_save_reply_after_postprocess_error", calls)
-            checked += 1
-        self.assertEqual(checked, 3)
+        functions = {n.name: n for n in tree.body if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef))}
+        for entry in ("send_message", "edit_resend_message", "regenerate_message"):
+            with self.subTest(entry=entry):
+                fn = functions[entry]
+                self.assertIn("_reply_private", _called_names(fn))
+                self.assertFalse([n for n in ast.walk(fn) if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef))
+                                  and n is not fn])
+        core = functions["_run_private_reply"]
+        spawned = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                   and n.func.id == "_run_private_reply"]
+        self.assertEqual(len(spawned), 1)
+        fallback = set().union(*(_called_names(h) for h in ast.walk(core) if isinstance(h, ast.ExceptHandler)))
+        self.assertIn("_save_reply_after_postprocess_error", fallback)
 
 
 class RedirectedOutputEncodingTest(unittest.TestCase):

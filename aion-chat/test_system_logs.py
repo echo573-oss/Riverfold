@@ -424,7 +424,14 @@ class SystemLogTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(stream_ai_calls), 2)
         for lineno, has_temp in stream_ai_calls:
             self.assertTrue(has_temp, f"chat.py:{lineno} stream_ai missing temperature")
-        self.assertEqual(chat_src.count('getattr(body, "temperature", None)'), 2)
+        # 发送、编辑重发、重新生成都把请求里的 temperature 交给回复核心，核心原样转给模型线路
+        # （B1 之前这里数两份副本里的 getattr 写法）；三个入口实际转到模型的值由 test_private_reply_entries 验证。
+        turns = [node for node in ast.walk(chat_tree)
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_PrivateTurn"]
+        self.assertEqual(len(turns), 3)
+        for node in turns:
+            self.assertIn("temperature", {kw.arg for kw in node.keywords}, f"chat.py:{node.lineno}")
+        self.assertEqual(chat_src.count("temperature=turn.temperature"), 1)
 
         log_id = "priv_txt_1"
         save_log({

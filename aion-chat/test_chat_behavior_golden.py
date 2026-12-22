@@ -49,6 +49,7 @@ WEATHER_ANSWER = "北京今天晴。"
 SONGS = [{"id": 1001, "name": "晴天", "artist": "合成歌手", "album": "合成专辑"},
          {"id": 1002, "name": "晴天（现场）", "artist": "合成歌手", "album": "合成专辑"}]
 WEATHER_RESULT = "【高德天气查询】\n北京：晴，3℃"
+SUPERVISION = "好，先休息。[APP_LOCK:xhs|30|先休息一下]"
 MEMSEARCH = "我想想。[MEMORY_SEARCH:蓝色风车]"
 MEMSEARCH_ANSWER = "想起来了，是蓝色风车。"
 FOLLOWUP = "我查一下。[WEB_SEARCH:潮汐时间]"
@@ -469,6 +470,20 @@ async def _private_scenarios(h):
         "BEGIN SELECT RAISE(ABORT, 'b0 注入'); END"])
     await h.scenario("pet-unavailable", ["好呀。[PET:wave]"], [send("摸摸桌宠")], settings={"pet_enabled": False})
 
+    # B1：锁应用指令（系统日志认得的应用监督写法），看三个入口各自是否下发、日志怎么记（K7、P4）。
+    from app_supervision_ai import state_cache
+    state_cache.replace_snapshot({"groups": [{"groupId": "xhs", "name": "小红书"}]})
+    try:
+        await h.scenario("send-supervision", [SUPERVISION], [send("帮我管住小红书")])
+        user_id = await h.last("conv", "p", role="user")
+        await h.scenario("edit-supervision", [SUPERVISION], [edit(user_id, "帮我管住小红书吧")])
+        ai_id = await h.last("conv", "p", role="assistant")
+        await h.scenario("regen-supervision", [SUPERVISION], [delete(ai_id), regen])
+    finally:
+        state_cache.clear()
+    # B1：只有动作、没有正文的回复不是空回复（P1 裁决的边界）。
+    await h.scenario("send-action-only", ["[PET:wave]"], [send("挥挥手")])
+
 
 async def _room_scenarios(h, room):
     body = lambda content: {"content": content, "model": "red", "connor_model": "blue"}
@@ -869,33 +884,28 @@ KNOWN_DEFECTS = {
     "K4": dict(batch="B2", mask=_drop_stream_keys("connor_", ("sender", "message_id", "roster_version")),
                scenarios={"lumi": ALL},
                title="Lumi 单聊的 connor_start/_chunk/_done 不带发言者 sender（群聊带；流事件应带稳定的发言者与消息 ID）"),
-    "K5": dict(batch="B1", drop=True, scenarios={"private": ["fault-commit"]},
-               title="岚私聊回复提交失败时，客户端只看到流式片段停住，收不到失败提示"),
-    "K6": dict(batch="B1", mask=_chain(_drop_frames("app_supervision_command"), _drop_tables("app_supervision_commands"),
-                                       _drop_tools("app_supervision")),
-               scenarios={"private": ["regen-tags"]},
-               title="岚私聊重新生成时，回复里的应用监督指令被静默丢弃（发送与编辑重发都会执行）"),
-    "K7": dict(batch="B1", mask=_drop_tools("app_supervision"), scenarios={"private": ["edit-tags"]},
-               title="岚私聊编辑重发执行了应用监督指令，系统日志却记成“未产生监督指令”"),
-    "K8": dict(batch="B1", mask=_drop_effects("patrol.reset"),
-               scenarios={"private": ["edit-tags", "edit-tags2", "edit-memsearch", "edit-weather", "edit-followup",
-                                      "edit-stop"]},
-               title="岚私聊编辑重发不重置巡逻计时（私聊发送与房间编辑重发都会重置）"),
     "K9": dict(batch="独立小修", mask=_drop_frames("pet_command"),
                scenarios={"lumi": ["pet-unavailable"], "group": ["pet-unavailable"]},
                title="房间里桌宠未开启时仍广播 pet_command（私聊会先检查桌宠是否可用）"),
     "K10": dict(batch="独立小修", mask=_mask_room_memory_source_time, scenarios={"lumi": ALL, "group": ALL},
                 title="原两人在房间里记下的记忆不带来源起止时间（私聊带，新居民已带），召回挂原文时永远挂不上"),
+    "K16": dict(batch="独立小修", mask=_drop_tools("app_supervision"),
+                scenarios={"private": ["send-tags", "edit-tags", "regen-tags"]},
+                title="系统日志只认 APP_LOCK/UNSUPERVISE/REMIND_APP；现行的 COME_HOME、LOOK_AT_ME、DEVICE_*、"
+                      "APP_UNLOCK、APP_TEMP_UNLOCK 照常下发却不进日志（text_command_logging 共用，房间同样）"),
 }
 
 PENDING = {
-    "P1": dict(scenarios={"private": ["send-empty"], "lumi": ["send-empty"]},
-               title="模型返回空文本：岚私聊落一条空的回复（页面隐藏空气泡）；房间记为失败并提示重试"),
+    # P1（空回复）已在 B1 按“明确提示失败、允许重新生成”裁决：私聊与房间都按失败处理，钉子见 PendingDecisionPins。
     "P2": dict(scenarios={"private": ["send-tags", "edit-tags", "regen-tags"],
                           "lumi": ["send-tags", "edit-tags", "regen-tags"], "group": ["send-tags-aion"]},
                title="“记住了”的反馈：私聊只有记忆条，记忆随回复一起写入；房间先写记忆、先发系统消息“💾 …记住了”，再落回复"),
     "P3": dict(scenarios={"group": ["doudizhu-followup"]},
                title="斗地主结算后让两人接话：调用参数错位、异常被吞，接话从未发生；修好会恢复一项产生模型调用的行为"),
+    # 原登记为 K6（按缺陷翻成“与发送一样下发”）。应用监督是直接作用在手机上的设备控制（锁应用、锁设备、回家提醒），
+    # 没有确认环节；旧回复的指令已经下发，重新生成照发就是重复执行。安全的重试语义没定之前保持不下发（B1 决定）。
+    "P4": dict(scenarios={"private": ["regen-tags", "regen-supervision"]},
+               title="岚私聊重新生成时，回复里的应用监督指令不下发、日志记为跳过（发送与编辑重发会下发）；是否以及怎样安全重试待定"),
 }
 
 SCENARIO_DIFFERENCES = {
@@ -1126,22 +1136,30 @@ class KnownDefectTests(unittest.TestCase):
                   if e["type"] in ("connor_start", "connor_chunk", "connor_done")]
         self.assertEqual({e.get("sender") for e in events}, {"connor"})
 
-    @unittest.expectedFailure
     def test_K5_private_commit_failure_reaches_the_client(self):
+        """B1 已修：回复与兜底都没能落库时，客户端收到失败提示，可以重试。"""
         sc = trace("private")["fault-commit"]
-        self.assertIn("stream_error", [e["type"] for e in _sse(sc)])
+        errors = [e for e in _sse(sc) if e["type"] == "stream_error"]
+        self.assertEqual([e["content"] for e in errors], ["回复没有保存成功，可重试。"])
+        self.assertNotIn("message", errors[0])
+        self.assertEqual([m["role"] for m in _added(sc, "conv:p")], ["user"])
 
-    @unittest.expectedFailure
-    def test_K6_private_regenerate_runs_supervision_like_send(self):
-        self.assertTrue(_frames(trace("private")["regen-tags"], "app_supervision_command"))
-
-    @unittest.expectedFailure
     def test_K7_private_edit_logs_the_supervision_it_ran(self):
-        self.assertIn("app_supervision:success", _tools(trace("private")["edit-tags"]))
+        """B1 已修：编辑重发下发的监督指令如实记进系统日志。
 
-    @unittest.expectedFailure
+        原用例看的是 edit-tags 里的 [COME_HOME:…]，但系统日志的识别式根本不认这种写法（另登记为 K16），
+        修好 K7 也翻不过来；这里改用日志认得的锁应用指令，三个入口一起对照。
+        """
+        for name in ("send-supervision", "edit-supervision"):
+            sc = trace("private")[name]
+            self.assertIn("app_supervision:success", _tools(sc), name)
+            self.assertEqual(len(_frames(sc, "app_supervision_command")), 1, name)
+
     def test_K8_private_edit_resend_resets_the_patrol_timer(self):
-        self.assertTrue(_effects(trace("private")["edit-tags"], "patrol.reset"))
+        """B1 已修：编辑重发与发送一样推迟哨兵巡逻（重新生成不是主人发消息，不重置）。"""
+        for name in ("edit-tags", "edit-tags2", "edit-memsearch", "edit-weather", "edit-followup", "edit-stop"):
+            self.assertEqual(len(_effects(trace("private")[name], "patrol.reset")), 1, name)
+        self.assertFalse(_effects(trace("private")["regen-tags"], "patrol.reset"))
 
     @unittest.expectedFailure
     def test_K9_lumi_pet_command_needs_the_pet(self):
@@ -1161,15 +1179,31 @@ class KnownDefectTests(unittest.TestCase):
         rows = trace("group")["send-tags-aion"]["db"]["memories"]["+"]
         self.assertEqual([r["source_start_ts"] for r in rows], ["<ts>"])
 
+    @unittest.expectedFailure
+    def test_K16_private_logs_the_come_home_reminder_it_sent(self):
+        sc = trace("private")["send-tags"]
+        self.assertTrue(_frames(sc, "app_supervision_command"))
+        self.assertIn("app_supervision:success", _tools(sc))
+
 
 class PendingDecisionPins(unittest.TestCase):
     """待裁决项的现状。裁决前保持；裁决改变行为时，同一提交里改这里并重录金样。"""
 
-    def test_P1_private_empty_reply_is_saved_as_an_empty_message(self):
+    def test_P1_private_empty_reply_is_a_failure_you_can_retry(self):
+        """B1 裁决：完全空的回复与连接中断一样，存下失败提示并告诉客户端，可以重新生成。"""
         sc = trace("private")["send-empty"]
         saved = [m for m in _added(sc, "conv:p") if m["role"] == "assistant"]
-        self.assertEqual([m["content"] for m in saved], [""])
+        self.assertEqual([m["content"] for m in saved], ["[本次没有成功返回回复，可重试。]"])
+        errors = [e for e in _sse(sc) if e["type"] == "stream_error"]
+        self.assertEqual([(e["content"], e["message"]["id"]) for e in errors],
+                         [("本次没有成功返回回复，可重试。", saved[0]["id"])])
+
+    def test_P1_action_only_reply_is_not_an_empty_reply(self):
+        """只发了动作标签、没有正文的回复照常保存并执行动作，不当成空回复。"""
+        sc = trace("private")["send-action-only"]
         self.assertNotIn("stream_error", [e["type"] for e in _sse(sc)])
+        self.assertEqual([m["content"] for m in _added(sc, "conv:p") if m["role"] == "assistant"], [""])
+        self.assertEqual([f["data"] for f in _frames(sc, "pet_command")], [{"action": "wave"}])
 
     def test_P1_rooms_treat_an_empty_reply_as_a_failure(self):
         sc = trace("lumi")["send-empty"]
@@ -1191,6 +1225,16 @@ class PendingDecisionPins(unittest.TestCase):
     def test_P3_doudizhu_followup_currently_never_starts(self):
         result = trace("group")["doudizhu-followup"]["requests"][0]["json"]
         self.assertEqual(result["group_replies_started"], 0)
+
+    def test_P4_private_regenerate_does_not_reissue_app_supervision(self):
+        for name in ("regen-tags", "regen-supervision"):
+            sc = trace("private")[name]
+            self.assertFalse(_frames(sc, "app_supervision_command"), name)
+            self.assertNotIn("app_supervision_commands", sc["db"], name)
+        sc = trace("private")["regen-supervision"]
+        self.assertIn("app_supervision:skipped", _tools(sc))
+        # 指令文字照样从可见回复里去掉。
+        self.assertEqual([m["content"] for m in _added(sc, "conv:p") if m["role"] == "assistant"], ["好，先休息。"])
 
 
 class DifferencePins(unittest.TestCase):

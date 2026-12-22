@@ -1,3 +1,4 @@
+import ast
 import asyncio
 import unittest
 from pathlib import Path
@@ -67,7 +68,13 @@ class MiBandAiCommandTests(unittest.TestCase):
         self.assertIn("drainMiBandCommands()", service)
         self.assertIn("ackMiBandCommand(command.id)", service)
         self.assertIn("miBandRuntime.vibrate(command.pattern", service)
-        self.assertGreaterEqual(chat.count("process_band_vibration("), 3)
+        # 私聊三个入口共用一个回复核心（test_reply_postprocess_safety 钉住），手环指令在核心里接一次；
+        # B1 之前三份副本各接一次。三个入口都真的走到这一步由 test_private_reply_entries 验证。
+        core = next(node for node in ast.parse(chat).body
+                    if isinstance(node, ast.AsyncFunctionDef) and node.name == "_run_private_reply")
+        self.assertEqual(sum(isinstance(n, ast.Call) and getattr(n.func, "id", None) == "process_band_vibration"
+                             for n in ast.walk(core)), 1)
+        self.assertEqual(chat.count("process_band_vibration("), 1)
 
     def test_stream_filter_never_exposes_band_protocol(self):
         stream_filter = WebCommandStreamFilter()
