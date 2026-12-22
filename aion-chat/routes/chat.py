@@ -2122,6 +2122,19 @@ def _recent_dialogue(history: list) -> list:
     return [m for m in history if m["role"] in ("user", "assistant")][-3:]
 
 
+_REPLY_NOT_SAVED_NOTICE = "回复没有保存成功，可重试。"
+
+
+async def _private_message_exists(msg_id: str) -> bool:
+    """回复是否已经落库；库本身读不了时按没存上处理，宁可多提示一次。"""
+    try:
+        async with get_db() as db:
+            cur = await db.execute("SELECT 1 FROM messages WHERE id=?", (msg_id,))
+            return await cur.fetchone() is not None
+    except Exception:
+        return False
+
+
 async def _load_private_timeline(conv_id: str, context_limit: int) -> tuple[str, list, list]:
     """会话线路与合流时间线（私聊 + 群聊 + 开门聊天，按会话开关），渲染成岚视角的对话记录。"""
     model_key, include_group, include_peer_dm = await _load_conv_runtime_settings(conv_id)
@@ -2937,13 +2950,17 @@ async def _run_private_reply(
         import traceback
         traceback.print_exc()
         # 后处理任一步出错都不能让已生成的回复丢失
+        saved = False
         try:
-            await _save_reply_after_postprocess_error(
+            saved = await _save_reply_after_postprocess_error(
                 conv_id, ai_msg_id, full_text,
                 (usage_meta.get("reasoning_content") or "").strip(),
             )
         except Exception:
             traceback.print_exc()
+        if not saved and not await _private_message_exists(ai_msg_id):
+            # 回复没能落库（兜底也没存上）：告诉客户端这条没保存，别让流式片段停在半截没有任何提示。
+            await _q.put({"type": "stream_error", "content": _REPLY_NOT_SAVED_NOTICE})
     finally:
         _tool_collector.__exit__(None, None, None)
         if active_generations.get(conv_id) is cancel_event:

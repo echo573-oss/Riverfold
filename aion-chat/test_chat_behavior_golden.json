@@ -13271,6 +13271,149 @@
     }
    ]
   },
+  "fault-commit": {
+   "db": {
+    "message_ingress_dedupe": {
+     "+": [
+      {
+       "dedupe_key": "msg-ingress-v1:4afea7b075139681bf41ff3313aa122585fa158f0a97e446365bda0d796fe1fd",
+       "message_id": "msg#2",
+       "target_id": "p",
+       "target_type": "private"
+      }
+     ],
+     "-": [
+      {
+       "dedupe_key": "msg-ingress-v1:7091f725bfd077e911bf85b5baeb9e867071a56d44108c5bd992d64f337cef88",
+       "message_id": "msg#7",
+       "target_id": "p",
+       "target_type": "private"
+      }
+     ]
+    },
+    "messages": {
+     "+": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": {
+        "json": []
+       },
+       "content": "这条会提交失败",
+       "conv_id": "p",
+       "id": "msg#2",
+       "reasoning_content": "",
+       "role": "user",
+       "starred": 0
+      }
+     ],
+     "-": []
+    },
+    "sync_events": {
+     "+": [
+      {
+       "entity_id": "msg#2",
+       "entity_type": "message",
+       "event_type": "msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "这条会提交失败",
+         "conv_id": "p",
+         "id": "msg#2",
+         "role": "user"
+        }
+       },
+       "seq": 1
+      }
+     ],
+     "-": []
+    }
+   },
+   "effects": [
+    [
+     "active.private"
+    ],
+    [
+     "patrol.reset"
+    ]
+   ],
+   "history": {
+    "conv:p": {
+     "added": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": [],
+       "content": "这条会提交失败",
+       "conv_id": "p",
+       "id": "msg#2",
+       "reasoning_content": "",
+       "role": "user",
+       "starred": 0
+      }
+     ],
+     "removed": []
+    }
+   },
+   "lingering_tasks": [],
+   "model_calls": [
+    {
+     "model": "red",
+     "persistent": true,
+     "scope": "p",
+     "session_keys": [
+      "_conv_id"
+     ]
+    }
+   ],
+   "requests": [
+    {
+     "call": "POST /api/conversations/p/send",
+     "sse": [
+      {
+       "message_id": "msg#1",
+       "phase": "context_ready",
+       "type": "reply_timing"
+      },
+      {
+       "id": "msg#1",
+       "type": "start"
+      },
+      {
+       "message_id": "msg#1",
+       "phase": "first_visible_text",
+       "type": "reply_timing"
+      },
+      {
+       "content": "纸船漂远了。",
+       "type": "chunk"
+      },
+      {
+       "content": "回复没有保存成功，可重试。",
+       "type": "stream_error"
+      }
+     ],
+     "status": 200
+    }
+   ],
+   "unused_script": 0,
+   "ws": [
+    {
+     "data": {
+      "attachments": [],
+      "content": "这条会提交失败",
+      "conv_id": "p",
+      "id": "msg#2",
+      "role": "user"
+     },
+     "generation_surface": "private",
+     "generation_target": "p",
+     "sync_seq": 1,
+     "type": "msg_created"
+    }
+   ]
+  },
   "fault-postprocess": {
    "db": {
     "message_ingress_dedupe": {

@@ -871,8 +871,6 @@ KNOWN_DEFECTS = {
     "K4": dict(batch="B2", mask=_drop_stream_keys("connor_", ("sender", "message_id", "roster_version")),
                scenarios={"lumi": ALL},
                title="Lumi 单聊的 connor_start/_chunk/_done 不带发言者 sender（群聊带；流事件应带稳定的发言者与消息 ID）"),
-    "K5": dict(batch="B1", drop=True, scenarios={"private": ["fault-commit"]},
-               title="岚私聊回复提交失败时，客户端只看到流式片段停住，收不到失败提示"),
     "K9": dict(batch="独立小修", mask=_drop_frames("pet_command"),
                scenarios={"lumi": ["pet-unavailable"], "group": ["pet-unavailable"]},
                title="房间里桌宠未开启时仍广播 pet_command（私聊会先检查桌宠是否可用）"),
@@ -1081,10 +1079,13 @@ class KnownDefectTests(unittest.TestCase):
                   if e["type"] in ("connor_start", "connor_chunk", "connor_done")]
         self.assertEqual({e.get("sender") for e in events}, {"connor"})
 
-    @unittest.expectedFailure
     def test_K5_private_commit_failure_reaches_the_client(self):
+        """B1 已修：回复与兜底都没能落库时，客户端收到失败提示，可以重试。"""
         sc = trace("private")["fault-commit"]
-        self.assertIn("stream_error", [e["type"] for e in _sse(sc)])
+        errors = [e for e in _sse(sc) if e["type"] == "stream_error"]
+        self.assertEqual([e["content"] for e in errors], ["回复没有保存成功，可重试。"])
+        self.assertNotIn("message", errors[0])
+        self.assertEqual([m["role"] for m in _added(sc, "conv:p")], ["user"])
 
     def test_K7_private_edit_logs_the_supervision_it_ran(self):
         """B1 已修：编辑重发下发的监督指令如实记进系统日志。
