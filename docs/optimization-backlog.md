@@ -72,7 +72,7 @@
   - 世界书里的用户资料默认不给新居民，是否开放由产品决定。
 - **非阻断跟进项**：
   - **前端两槽转账校验（第三批替换）**：[chatroom.js](../aion-chat/static/chatroom.js) 的 `crTransferProblem` 暂复刻了两槽收款人规则（后端已独立核验），第三批改造通用居民界面时替换。
-  - **测试超时孙进程硬隔离（R3 后续按需）**：`test-runner-python.py` 单用例超时当前用 `psutil` 尽力终止派生子进程，`release-check.py` 外层超时仅终止直接子进程；如后续仍遇到 Node / Playwright / Gradle 孙进程残留，再评估引入 Windows Job Object 硬隔离。
+  - **测试超时孙进程硬隔离（R3 后续按需）**：`test-runner-python.py` 单用例超时当前用 `psutil` 尽力终止派生子进程，`release-check.py` 与 `cli_delegate.py` 超时已改为 `taskkill /PID ... /T /F` 清理进程树；如后续仍遇到 Node / Playwright / Gradle 孙进程残留，再评估引入 Windows Job Object 硬隔离。
 
 ### 11. 聊天回复核心与房间同步收敛（B1 / B3 遗留与后续待办）
 - **已完成交付**：B3（房间消息写入与补读事件同事务，修复 K1～K3）与 B1（岚私聊三入口收敛为单一回复核心，修复 K5/K7/K8/K11 并落地 P1 空回复按失败处理）已独立复审并合流进 `main`，为 B2（Lumi 单聊并入共用回复核）提供稳定基线。
@@ -87,10 +87,17 @@
     - [rps.py](../aion-chat/rps.py)（`attach_to_message`）与 `wish_pool.py` 在房间改消息附件时不发 `chatroom_msg_updated`（私聊会发，房间其他设备需刷新可见），后续单独对齐私聊。
     - `chatroom_image_retry.init_storage` 启动恢复重试按钮不登记事件（影响极小）；`proactive_companionship.py` 与 `expressive_voice.py` 广播时二次写库待存量写口全部迁完后清理。
     - 房间小动画卡片更新帧仅带 `id`/`room_id`/`attachments`（私聊回读整行）；房间编辑重发更新帧里的消息自身 `seq` 仍为改发前旧值（前端不读）；房间回复失败提示直接展示底层异常原文。
-- **门禁与基线测试漂移清理（非 B1/B3 引入）**：
-  - [test_active_memory_recall.py](../aion-chat/test_active_memory_recall.py) 的 `test_aion_group_context_recalls_only_main_memory` 单跑通过，在 `-Profile fast` 同进程连跑时因前置测试已初始化 `chatroom_members` 表而缺 `room1` 报 `IdentityError`（Phase 2 `f172318` 遗留，阻塞 `release-check.py` 返回码 0）。
-  - 新开独立工作树运行 `release-check.py` 存在两处环境约束：全局 `core.autocrlf=true` 使静态资源按 CRLF 检出触发 `?v=` 哈希误报；`AionApp/app/libs/sherpa-onnx-1.13.8.aar` 未入库导致临时工作树 Android JVM 缺本地依赖（主工作区均正常）。
-  - 既有定向基线漂移：`test_chatroom_reply_failure_ui.js`（消息菜单切片缺 `currentRoom`）、`test_codex_verbosity_settings`、`test_memory_search_evidence`、`test_prompt_optimizations`、`test_relay_provider_errors`、`test_svakom_ai`。
+- **门禁与基线测试漂移清理（非 B1/B3 引入；2026-12-22 基础设施整改更新）**：
+  - **已解决（本轮整改）**：
+    - [test_active_memory_recall.py](../aion-chat/test_active_memory_recall.py) 改用独立临时库并建 `room1`，修复与前置 `test_message_paging_cursor.py` 同进程连跑时的 `IdentityError` 污染。
+    - 纠偏并根治静态资源 `?v=` 跨平台/CRLF 误报：主工作区实测混合 229 个 CRLF、73 个 LF、9 个 mixed，此前 224 个声明哈希中 170 个只匹配 CRLF、54 个两边匹配（导致 60 个 LF/mixed 文件在 `core.autocrlf=true` 的新工作树报哈希不一致，而非 B1 报告所写的“全按 LF 算”）。已改为 [bump-static-versions.py](../scripts/bump-static-versions.py) 统一按 LF 规范化计算哈希并保留原文件换行符，同步更新 66 个静态引用文件。
+    - 新增 [worktree.py](../scripts/worktree.py) 统一管理独立工作树创建、环境初始化（`.venv` / 会客室 `.venv` Junction、`local.properties`、`sherpa-onnx-1.13.8.aar` 硬链接或复制）、状态查看与先摘联接的安全清理；修复 `cli_delegate.py` 清理含 NTFS Junction 工作树时的误删风险；`run-tests.ps1` Android 预检新增 AAR 缺失检测。
+    - 零用例拦截、UTF-16/UTF-8 BOM 解码、报告 Git 元信息与心跳清理、`guard-check.py` / `release-check.py` 失败拒假绿及统一凭据扫描已加固。
+    - 已修复 3 处纯夹具漂移：`test_chatroom_reply_failure_ui.js`（补 `currentRoom`）、`test_codex_verbosity_settings.py`（替身补 `include_audio`）、`test_memory_search_evidence.py`（测试库补 `ensure_sync_events`）。
+  - **剩余已知基线失败（未改断言，待对应业务域核实）**：
+    - `test_prompt_optimizations.py::test_private_memory_search_uses_transcript_note_and_labeled_timeline`（断言 `transcript_notes` 数为 1，实测 0，疑为私聊记忆检索上下文构造变更）。
+    - `test_relay_provider_errors.py::test_custom_openai_sends_standard_chat_completions_payload`（实际载荷含 `stream_options: {'include_usage': True}`，需确认是否更新契约期望）。
+    - `test_svakom_ai.py::test_real_private_and_group_prompt_assembly`（断言 `svakom_ai.manager.broadcast` 被调用 3 次，实测 0 次，需排查广播入口迁移或真回归）。
 
 ---
 
