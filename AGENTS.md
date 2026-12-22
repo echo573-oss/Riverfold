@@ -102,7 +102,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Suite
 | `-Suite js` | 只跑 JavaScript（Node 24 内置 `node:test`）；找不到 Node 会报错并返回非零退出码 |
 | `-Suite all` | unittest + pytest + JavaScript |
 | `-Name test_reply_timing` / `-Filter "test_theater*"` | `-Name` 仅筛 unittest；`-Filter` 按不带扩展名的文件名筛选所选套件，支持通配符 |
-| `-TestTimeoutSeconds` / `-SuiteTimeoutSeconds` | 单用例超时（默认 120s，覆盖 Python 与 `node --test`）与单套件/分片墙钟超时（默认 600s）；超过 25 个文件的长套件在未指定 `-ChunkSize` 时默认按 20 文件自动分片隔离 |
+| `-TestTimeoutSeconds` / `-SuiteTimeoutSeconds` | 单用例超时（默认 120s，覆盖 Python 与 `node --test`）与单套件/分片墙钟超时（默认 600s）；超过 15 个文件的长套件在未指定 `-ChunkSize` 时默认按 12 文件自动分片隔离 |
 | `-ChunkSize N -CheckpointDir <dir> [-Resume]` | 按 N 文件分片隔离执行、逐片落盘结果与原始日志、支持基于内容与参数指纹的有效性校验和断点续跑（无法确认有效或上次未通过时自动重跑） |
 | `-PreflightOnly` | 仅校验目标套件的运行环境依赖（Python/pytest/Node 24+/Playwright/JDK） |
 | `-VerboseOutput` / `-Quiet` | 查看完整日志 / 保留旧用法，默认已精简 |

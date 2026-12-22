@@ -106,6 +106,8 @@
     - `scripts/worktree.py` 细节加固：`remove_worktree` 先摘联接再跑 `git worktree remove`（若移除因锁失败，需手动再跑 `init`）；`detach_reparse_points` 遇到 `os.scandir` `OSError` 会跳过；共享 `.venv` Junction 下在 worktree 内执行 `pip install` 会改动主仓库依赖。
     - `scripts/guard-check.py`：`load_baseline` 允许缺少 `debt` 键的 JSON 对象（默认视作 `[]`）；`check_static_versions` 在 `bump-static-versions.py` 缺失时静默返回 `[]`；`scripts/bump-static-versions.py::run_git` 异常仍静默回退为空串。
     - `scripts/run-tests.ps1`：`Get-UnitValidityFingerprint` 未显式写入 `RequireEachTarget` 字段（脚本本身变更会触发 `sharedHash` 失效，且清单校验已约束套件结构）。
+    - `mainUnittest`（24 个文件）实测单跑总耗时约 ~750s（最慢 5 项：`test_room_sync` 106s、`test_private_sync_regressions` 85s、`test_scene_migration` 82s、`test_chat_behavior_golden` 80s、`test_residents` 78s）；本轮已通过调低默认自动分片阈值（15/12）并放宽 `release-check.py` 外层超时至 1800s 解除误超时，后续按需优化慢测夹具或分层。
+    - `scripts/guard-check.py` 对 `说明&教程/微信接入部署教程.md:139` 的占位符 `Users\你的用户名` 存在既有误报（`release-check.py` 不扫 `.md` 故不受影响），后续可将中文占位词加入 `PLACEHOLDER_USER_NAMES`。
 
 ---
 
