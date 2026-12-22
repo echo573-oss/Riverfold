@@ -4,6 +4,7 @@
     "test_message_paging_cursor.py",
     "test_private_sync.py",
     "test_private_sync_regressions.py",
+    "test_room_sync.py",
     "test_cli_prompt_channels.py",
     "test_active_memory_recall.py",
     "test_security_access_wiring.py",

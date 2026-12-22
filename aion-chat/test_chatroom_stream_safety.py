@@ -1,6 +1,7 @@
 import asyncio
 import tempfile
 import unittest
+import database
 import scene_migration
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -126,8 +127,9 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO chatroom_rooms VALUES ('private', 'connor_1v1', 0);
             """)
             await db.commit()
-            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写；补读事件表随启动建好。
             await scene_migration.migrate(db)
+            await database.ensure_sync_events(db)
 
             @asynccontextmanager
             async def get_db():
@@ -239,8 +241,9 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO chatroom_messages VALUES ('user', 'room', 'user', 'hello', '[]', '', 1);
             """)
             await db.commit()
-            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写；补读事件表随启动建好。
             await scene_migration.migrate(db)
+            await database.ensure_sync_events(db)
 
             @asynccontextmanager
             async def get_db():
@@ -293,8 +296,9 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO chatroom_messages VALUES ('c1', 'room_1v1', 'connor', 'old reply', '[]', '', 2);
             """)
             await db.commit()
-            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写。
+            # 与启动时相同：旧结构聊天室先迁移到成员表，再按成员判定读写；补读事件表随启动建好。
             await scene_migration.migrate(db)
+            await database.ensure_sync_events(db)
 
             @asynccontextmanager
             async def get_db():

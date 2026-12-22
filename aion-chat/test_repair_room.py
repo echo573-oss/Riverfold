@@ -389,7 +389,7 @@ class RepairRoomTests(unittest.TestCase):
               INSERT INTO chatroom_rooms VALUES('group1','group',1);
               CREATE TABLE chatroom_messages(id TEXT PRIMARY KEY,room_id TEXT,sender TEXT,content TEXT,created_at REAL,attachments TEXT);
             """)
-        with patch("config.DB_PATH", home), patch("chatroom.get_chatroom_names", return_value=("测试用户", "甲", "乙")), patch("sync_events.broadcast_synced", new_callable=AsyncMock) as broadcast, patch("chatroom.connor_1v1_on_message"), patch('repair_routes.summarize_repair', new_callable=AsyncMock, return_value='已完成文件查看、文档写入和图片交付，并核对交付结果。') as summarize:
+        with patch("config.DB_PATH", home), patch("chatroom.get_chatroom_names", return_value=("测试用户", "甲", "乙")), patch("sync_events.broadcast_after_commit", new_callable=AsyncMock) as broadcast, patch("chatroom.connor_1v1_on_message"), patch('repair_routes.summarize_repair', new_callable=AsyncMock, return_value='已完成文件查看、文档写入和图片交付，并核对交付结果。') as summarize:
             with self.client(True) as client:
                 url = f"/api/repair/tasks/{self.task_id}/accept"
                 self.assertEqual(client.post(url).status_code, 409)

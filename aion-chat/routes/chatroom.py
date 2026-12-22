@@ -29,6 +29,8 @@ from config import DEFAULT_MODEL, DATA_DIR, CODEX_UPLOADS_DIR, ALBUM_IMAGES_DIR,
 from database import get_db
 from private_messages import insert_private_message
 from private_reply import prepare_private_reply
+from room_messages import delete_room_message, insert_room_message, update_room_message
+from room_reply import prepare_room_reply
 from ws import manager
 from memory_observability import RecallTrace
 import native_working_memory
@@ -405,19 +407,29 @@ async def _save_chatroom_reply_failure(
     partial_text: str = "",
     msg_id: str | None = None,
 ) -> dict:
-    """Keep a failed reply under its AI sender so it can be regenerated, without TTS."""
+    """Keep a failed reply under its AI sender so it can be regenerated, without TTS.
+
+    失败提示本身也写不进去时（库不可用、补读登记失败），照样把失败告诉客户端：message 为空，
+    客户端在本地留一条失败提示，回复不会静默停住；撤权与成员变化仍按原规则向上抛出。
+    """
     content = _chatroom_reply_failure_text(sender, reason)
     partial_text = _visible_chatroom_text(KnownCommandStreamFilter().feed(partial_text)).strip()
     if partial_text:
         content = f"{partial_text}\n\n[{content}]"
-    message = await _save_msg(
-        room_id,
-        sender,
-        content,
-        msg_id=msg_id,
-        attachments=[{"type": "chatroom_reply_failure", "sender": sender}],
-        auto_tts=False,
-    )
+    try:
+        message = await _save_msg(
+            room_id,
+            sender,
+            content,
+            msg_id=msg_id,
+            attachments=[{"type": "chatroom_reply_failure", "sender": sender}],
+            auto_tts=False,
+        )
+    except residents.IdentityError:
+        raise
+    except Exception as exc:
+        print(f"[CHATROOM] 回复失败提示没有保存：{type(exc).__name__}: {exc}")
+        message = None
     await queue.put({"type": f"{residents.stream_prefix(sender)}_failed", "content": content,
                      "message": message, "sender": sender})
     return message
@@ -429,15 +441,22 @@ async def _save_chatroom_generation_failure(room_id: str, queue: asyncio.Queue, 
         return {}
     detail = str(error or "").strip() or (type(error).__name__ if error else "")
     content = f"本次回复失败：{detail}" if detail else "本次回复失败，请重试。"
-    message = await _save_msg(
-        room_id,
-        "system",
-        content,
-        attachments=[{"type": "chatroom_reply_failure"}],
-        auto_tts=False,
-    )
+    try:
+        message = await _save_msg(
+            room_id,
+            "system",
+            content,
+            attachments=[{"type": "chatroom_reply_failure"}],
+            auto_tts=False,
+        )
+    except residents.IdentityError:
+        raise
+    except Exception as exc:
+        # 与回复失败相同：提示写不进库也要让客户端知道这一轮没有完成。
+        print(f"[CHATROOM] 失败提示没有保存：{type(exc).__name__}: {exc}")
+        message = None
     await queue.put({"type": "error", "content": content, "message": message})
-    return message
+    return message or {}
 
 
 def _chatroom_reply_guard(sender=None, expected=scenes.GROUP):
@@ -615,19 +634,15 @@ async def _chatroom_sys_msg(room_id: str, text: str, _q: asyncio.Queue | None = 
     order_atts = [{"type": "system_model_context"}]
     if after_msg_id:
         order_atts.append({"type": "system_notice_order", "after_msg_id": after_msg_id})
-    att_json = json.dumps(order_atts, ensure_ascii=False) if order_atts else "[]"
+    msg = {"id": msg_id, "room_id": room_id, "sender": "system", "content": text, "created_at": now, "attachments": order_atts}
     async with get_db() as db:
         await db.execute("BEGIN IMMEDIATE")
         await scenes.check_room(db, room_id, "system")
-        await db.execute(
-            "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, room_id, "system", text, now, att_json),
-        )
+        event = await insert_room_message(db, msg, touch=False)
         await db.commit()
-    msg = {"id": msg_id, "room_id": room_id, "sender": "system", "content": text, "created_at": now, "attachments": order_atts}
     if _q is not None:
         await _q.put({"type": "system_msg", "message": msg})
-    await broadcast_synced(manager, {"type": "chatroom_msg_created", "data": msg})
+    await broadcast_synced(manager, event)
     return msg
 
 
@@ -639,6 +654,7 @@ async def _append_system_message_attachment(
     if not room_id or not msg_id or not attachment:
         return None
     async with get_db() as db:
+        await db.execute("BEGIN IMMEDIATE")
         cur = await db.execute(
             """
             SELECT content, created_at, attachments
@@ -658,27 +674,17 @@ async def _append_system_message_attachment(
             attachments = []
         if attachment not in attachments:
             attachments.append(attachment)
-            await db.execute(
-                "UPDATE chatroom_messages SET attachments=? WHERE id=? AND room_id=?",
-                (
-                    json.dumps(attachments, ensure_ascii=False),
-                    msg_id,
-                    room_id,
-                ),
-            )
-            await db.commit()
-    msg = {
-        "id": msg_id,
-        "room_id": room_id,
-        "sender": "system",
-        "content": row[0],
-        "created_at": row[1],
-        "attachments": attachments,
-    }
-    await broadcast_synced(
-        manager,
-        {"type": "chatroom_msg_updated", "data": msg},
-    )
+        msg = {
+            "id": msg_id,
+            "room_id": room_id,
+            "sender": "system",
+            "content": row[0],
+            "created_at": row[1],
+            "attachments": attachments,
+        }
+        event = await update_room_message(db, msg, attachments=attachments)
+        await db.commit()
+    await broadcast_synced(manager, event)
     return msg
 
 
@@ -689,34 +695,29 @@ async def _complete_chatroom_memory_search_status(
         return
     content = _chatroom_memory_completed_text(speaker)
     async with get_db() as db:
-        await db.execute(
-            "UPDATE chatroom_messages SET content=? WHERE id=? AND room_id=? AND sender='system'",
-            (content, msg_id, room_id),
-        )
+        await db.execute("BEGIN IMMEDIATE")
         cur = await db.execute(
             "SELECT created_at, attachments FROM chatroom_messages WHERE id=? AND room_id=? AND sender='system'",
             (msg_id, room_id),
         )
         row = await cur.fetchone()
+        if not row:
+            return
+        try:
+            attachments = json.loads(row[1] or "[]")
+        except (TypeError, json.JSONDecodeError):
+            attachments = []
+        msg = {
+            "id": msg_id,
+            "room_id": room_id,
+            "sender": "system",
+            "content": content,
+            "created_at": row[0],
+            "attachments": attachments,
+        }
+        event = await update_room_message(db, msg, content=content)
         await db.commit()
-    if not row:
-        return
-    try:
-        attachments = json.loads(row[1] or "[]")
-    except (TypeError, json.JSONDecodeError):
-        attachments = []
-    msg = {
-        "id": msg_id,
-        "room_id": room_id,
-        "sender": "system",
-        "content": content,
-        "created_at": row[0],
-        "attachments": attachments,
-    }
-    await broadcast_synced(
-        manager,
-        {"type": "chatroom_msg_updated", "data": msg},
-    )
+    await broadcast_synced(manager, event)
 
 
 def _name_for_identity(identity: str) -> str:
@@ -1560,17 +1561,15 @@ async def _start_chatroom_lounge_visit(
     status_handle = None
     try:
         async with get_db() as db:
-            status_handle, status_message = await create_chatroom_status(
+            status_handle, status_event = await create_chatroom_status(
                 db,
                 room_id,
                 actor_name(actor_id),
                 friend.display_name,
                 msg_id,
             )
-        await queue.put({"type": "system_msg", "message": status_message})
-        await broadcast_synced(
-            manager, {"type": "chatroom_msg_created", "data": status_message}
-        )
+        await queue.put({"type": "system_msg", "message": status_event["data"]})
+        await broadcast_synced(manager, status_event)
     except Exception:
         status_handle = None
 
@@ -2796,9 +2795,11 @@ class ImageRetryClick(BaseModel):
     attempt: int = Field(ge=0)
 
 
-async def _run_image_retry(message, attempt, snapshot):
+async def _run_image_retry(running, attempt, snapshot):
+    """running 是点击重试时与“正在重新生成”同一事务登记的事件，先发出去，再生成。"""
+    message = running['data']
     try:
-        await broadcast_synced(manager, {'type': 'chatroom_msg_updated', 'data': message})
+        await broadcast_synced(manager, running)
     except Exception as exc:
         print(f'[CHATROOM_IMG_GEN] 重试状态广播失败：{exc}')
     async def remember_snapshot(updated):
@@ -2814,21 +2815,23 @@ async def _run_image_retry(message, attempt, snapshot):
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         await db.execute('BEGIN IMMEDIATE')
-        cur = await db.execute("""UPDATE chatroom_messages SET content=?,attachments=?
+        # 只收尾本次点击的那一轮：期间被删除、改写或开始了新一轮都不覆盖。
+        row = await (await db.execute("""SELECT * FROM chatroom_messages
             WHERE id=? AND room_id=? AND json_extract(attachments,'$[0].running')=1
             AND json_extract(attachments,'$[0].attempt')=?""",
-            (error, json.dumps(attachments), message['id'], message['room_id'], attempt))
-        if not cur.rowcount:
+            (message['id'], message['room_id'], attempt))).fetchone()
+        if not row:
             await db.rollback()
             return
         if filename:
             await db.execute('DELETE FROM chatroom_image_retries WHERE message_id=?', (message['id'],))
-        row = await (await db.execute('SELECT * FROM chatroom_messages WHERE id=?', (message['id'],))).fetchone()
+        final = _chatroom_message_dict({**dict(row), 'content': error, 'attachments': json.dumps(attachments)})
+        event = await update_room_message(db, final, content=error, attachments=attachments)
         toc_changed = await window_toc.apply_messages_changed_in_tx(
             db, 'chatroom', message['room_id'], edited_msg_ids=[message['id']],
         )
         await db.commit()
-    await broadcast_synced(manager, {'type': 'chatroom_msg_updated', 'data': _chatroom_message_dict(row)})
+    await broadcast_synced(manager, event)
     if toc_changed:
         await window_toc.notify_toc_updated('chatroom', message['room_id'])
 
@@ -2859,15 +2862,14 @@ async def retry_room_image(room_id: str, msg_id: str, body: ImageRetryClick):
             raise HTTPException(409, '这张图片没有保存可重试的原始请求')
         attempt = body.attempt + 1
         msg.update(content='正在重新生成图片', attachments=[image_retry.marker(attempt, True)])
-        await db.execute('UPDATE chatroom_messages SET content=?,attachments=? WHERE id=?',
-                         (msg['content'], json.dumps(msg['attachments']), msg_id))
+        running = await update_room_message(db, msg, content=msg['content'], attachments=msg['attachments'])
         toc_changed = await window_toc.apply_messages_changed_in_tx(
             db, 'chatroom', room_id, edited_msg_ids=[msg_id],
         )
         await db.commit()
     if toc_changed:
         await window_toc.notify_toc_updated('chatroom', room_id)
-    task = asyncio.create_task(_run_image_retry(msg, attempt, saved['snapshot']))
+    task = asyncio.create_task(_run_image_retry(running, attempt, saved['snapshot']))
     _image_retry_tasks.add(task)
     task.add_done_callback(_image_retry_tasks.discard)
     return {'accepted': True}
@@ -4380,14 +4382,14 @@ async def delete_message(msg_id: str):
             await db.rollback()
         else:
             await db.execute("DELETE FROM post_sentinel_jobs WHERE message_id=?", (msg_id,))
-            await db.execute("DELETE FROM chatroom_messages WHERE id=?", (msg_id,))
+            event = await delete_room_message(db, row["room_id"], msg_id)
             toc_changed = await window_toc.apply_messages_changed_in_tx(
                 db, "chatroom", row["room_id"], deleted_msg_ids=[msg_id]
             )
             await db.commit()
     if row:
         native_working_memory.clear("room", row["room_id"])
-        await broadcast_synced(manager, {"type": "chatroom_msg_deleted", "data": {"id": msg_id, "room_id": row["room_id"]}})
+        await broadcast_synced(manager, event)
         try:
             import post_sentinel
             await post_sentinel.prune_sources({f"chatroom:{msg_id}"})
@@ -4416,15 +4418,15 @@ async def update_message(msg_id: str, body: MsgUpdate):
         if msg["sender"] not in ("aion", "connor"):
             await db.rollback()
             raise HTTPException(status_code=400, detail="这里只能编辑 AI 回复")
-        await db.execute("UPDATE chatroom_messages SET content=? WHERE id=?", (body.content, msg_id))
         data = _chatroom_message_dict(msg)
         data["content"] = body.content
+        event = await update_room_message(db, data, content=body.content)
         toc_changed = await window_toc.apply_messages_changed_in_tx(
             db, "chatroom", data["room_id"], edited_msg_ids=[msg_id]
         )
         await db.commit()
     native_working_memory.clear("room", data["room_id"])
-    await broadcast_synced(manager, {"type": "chatroom_msg_updated", "data": data})
+    await broadcast_synced(manager, event)
     if toc_changed:
         await window_toc.notify_toc_updated("chatroom", data["room_id"])
     return {"ok": True, "message": data}
@@ -4436,17 +4438,16 @@ async def toggle_star_message(msg_id: str):
     """切换聊天室消息的星标状态"""
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
+        await db.execute("BEGIN IMMEDIATE")
         cur = await db.execute("SELECT * FROM chatroom_messages WHERE id=?", (msg_id,))
         row = await cur.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="message not found")
         new_val = 0 if (row["starred"] or 0) else 1
-        await db.execute("UPDATE chatroom_messages SET starred=? WHERE id=?", (new_val, msg_id))
+        data = _chatroom_message_dict({**dict(row), "starred": new_val})
+        event = await update_room_message(db, data, starred=new_val)
         await db.commit()
-        cur2 = await db.execute("SELECT * FROM chatroom_messages WHERE id=?", (msg_id,))
-        msg = await cur2.fetchone()
-        data = _chatroom_message_dict(msg)
-    await broadcast_synced(manager, {"type": "chatroom_msg_updated", "data": data})
+    await broadcast_synced(manager, event)
     return {"ok": True, "starred": new_val, "message": data}
 
 
@@ -4476,6 +4477,7 @@ async def update_message_feedback(msg_id: str, body: MessageFeedbackUpdate):
     now = time.time()
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
+        await db.execute("BEGIN IMMEDIATE")
         cur = await db.execute(
             "SELECT m.*, r.type AS room_type FROM chatroom_messages m "
             "JOIN chatroom_rooms r ON r.id = m.room_id WHERE m.id=?",
@@ -4494,16 +4496,13 @@ async def update_message_feedback(msg_id: str, body: MessageFeedbackUpdate):
         if not can_rate:
             raise HTTPException(status_code=400, detail="only AI messages can be rated here")
         created_at = row["ai_feedback_created_at"] or now
-        await db.execute(
-            "UPDATE chatroom_messages SET ai_feedback_rating=?, ai_feedback_reason=?, "
-            "ai_feedback_created_at=?, ai_feedback_updated_at=? WHERE id=?",
-            (rating, reason, created_at, now, msg_id),
-        )
+        feedback = dict(ai_feedback_rating=rating, ai_feedback_reason=reason,
+                        ai_feedback_created_at=created_at, ai_feedback_updated_at=now)
+        # 载荷是写入后的整行，与原先提交后回读的一致；房型只用于上面的核对，不进消息。
+        data = _chatroom_message_dict({**{k: row[k] for k in row.keys() if k != "room_type"}, **feedback})
+        event = await update_room_message(db, data, **feedback)
         await db.commit()
-        cur = await db.execute("SELECT * FROM chatroom_messages WHERE id=?", (msg_id,))
-        updated = await cur.fetchone()
-        data = _chatroom_message_dict(updated)
-        await broadcast_synced(manager, {"type": "chatroom_msg_updated", "data": data})
+    await broadcast_synced(manager, event)
     return {"ok": True, "message": data}
 
 
@@ -4562,17 +4561,23 @@ async def _save_msg(
     else:
         att_list = _dedupe_chatroom_attachments(list(att_list))
     att_list = await with_band_vibration_attachment(msg_id, att_list)
-    att_json = json.dumps(att_list, ensure_ascii=False) if att_list else "[]"
+    # 写入前准备好要提交的整条消息：落库内容、补读事件与实时帧是同一份。
+    msg, next_chat = prepare_room_reply({
+        "id": msg_id, "room_id": room_id, "sender": sender, "content": content,
+        "created_at": now, "attachments": att_list, "reasoning_content": reasoning_content,
+    })
+    content = msg["content"]
     duplicate_msg = None
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
+        # 核对与写入在同一个写事务里：成员、成员版本、生活房、唤醒投递都不会在检查之后变化。
+        await db.execute("BEGIN IMMEDIATE")
         if life:
-            await db.execute("BEGIN IMMEDIATE")
             await scenes.require_life_room(db, room_id, sender)
         await scenes.check_room(db, room_id, sender, version=expect_version)
         if sender in residents.LEGACY_IDS:
             from autonomy_state import check_wake_delivery
-            await check_wake_delivery(db, lock_for_write=not life)
+            await check_wake_delivery(db)
         if dedupe_key:
             duplicate = await reserve_message_ingress(
                 db,
@@ -4599,11 +4604,7 @@ async def _save_msg(
                         now=now,
                     )
         if not duplicate_msg:
-            await db.execute(
-                "INSERT INTO chatroom_messages (id, room_id, sender, content, attachments, reasoning_content, created_at) VALUES (?,?,?,?,?,?,?)",
-                (msg_id, room_id, sender, content, att_json, reasoning_content, now),
-            )
-            await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (now, room_id))
+            event = await insert_room_message(db, msg)
             if retry_inputs is not None:
                 await db.execute('INSERT INTO chatroom_image_retries(message_id,snapshot) VALUES (?,?)',
                                  (msg_id, retry_inputs))
@@ -4616,9 +4617,7 @@ async def _save_msg(
     scope = current_generation()
     if scope and msg_id in scope.partials:
         scope.partials[msg_id]["saved"] = True
-    msg = {"id": msg_id, "room_id": room_id, "sender": sender, "content": content,
-           "created_at": now, "attachments": att_list, "reasoning_content": reasoning_content}
-    await broadcast_synced(manager, {"type": "chatroom_msg_created", "data": msg})
+    await broadcast_synced(manager, event, next_chat=next_chat)
 
     if auto_tts and content.strip():
         voice = _chatroom_auto_tts_voice(sender)
@@ -4841,9 +4840,8 @@ async def send_message(room_id: str, body: MsgSend):
             dedupe_target_id=room_id,
         )
     if user_msg.get("duplicate"):
-        duplicate_data = dict(user_msg)
-        duplicate_data.pop("duplicate", None)
-        await broadcast_synced(manager, {"type": "chatroom_msg_created", "data": duplicate_data})
+        # 与私聊相同：只确认重发，带 duplicate 与空游标；既有消息不能再次推进任何设备的补读游标。
+        await broadcast_synced(manager, attach_sync_seq({"type": "chatroom_msg_created", "data": user_msg}, None))
         return _done_streaming_response()
 
     if not body.rps_event_id:
@@ -5171,11 +5169,17 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
             (room_id, msg_created_at),
         )
         later_msgs = await cur2.fetchall()
-        await db.execute("DELETE FROM chatroom_messages WHERE room_id=? AND created_at>?", (room_id, msg_created_at))
-        await db.execute(
-            "UPDATE chatroom_messages SET content=?, created_at=? WHERE id=?",
-            (body.content, resent_at, msg_id),
-        )
+        updated = dict(orig)
+        updated["content"] = body.content
+        updated["created_at"] = resent_at
+        try:
+            updated["attachments"] = json.loads(updated.get("attachments") or "[]") if updated.get("attachments") else []
+        except Exception:
+            updated["attachments"] = []
+        # 改发与删后续是一次操作：全部在同一事务里登记，先改发、再按原顺序删除，提交后照这个顺序广播。
+        events = [await update_room_message(db, updated, content=body.content, created_at=resent_at)]
+        for lm in later_msgs:
+            events.append(await delete_room_message(db, room_id, lm["id"]))
         # 改发等于重新发出：取新序号，按此刻的成员判定谁能看到。
         await scenes.resequence(db, msg_id)
         await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (resent_at, room_id))
@@ -5190,16 +5194,8 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
         await db.commit()
 
     native_working_memory.clear("room", room_id)
-    updated = dict(orig)
-    updated["content"] = body.content
-    updated["created_at"] = resent_at
-    try:
-        updated["attachments"] = json.loads(updated.get("attachments") or "[]") if updated.get("attachments") else []
-    except Exception:
-        updated["attachments"] = []
-    await broadcast_synced(manager, {"type": "chatroom_msg_updated", "data": updated})
-    for lm in later_msgs:
-        await broadcast_synced(manager, {"type": "chatroom_msg_deleted", "data": {"id": lm["id"], "room_id": room_id}})
+    for event in events:
+        await broadcast_synced(manager, event)
     if toc_changed:
         await window_toc.notify_toc_updated("chatroom", room_id)
 
@@ -5282,7 +5278,8 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
             (room_id, msg_created_at),
         )
         later_msgs = await cur2.fetchall()
-        await db.execute("DELETE FROM chatroom_messages WHERE room_id=? AND created_at>=?", (room_id, msg_created_at))
+        # 删目标及其后的消息是一次操作：同一事务里逐条登记，提交后按原顺序广播。
+        events = [await delete_room_message(db, room_id, lm["id"]) for lm in later_msgs]
         await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (time.time(), room_id))
         if later_msgs:
             toc_changed = await window_toc.apply_messages_changed_in_tx(
@@ -5291,8 +5288,8 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
         await db.commit()
 
     native_working_memory.clear("room", room_id)
-    for lm in later_msgs:
-        await broadcast_synced(manager, {"type": "chatroom_msg_deleted", "data": {"id": lm["id"], "room_id": room_id}})
+    for event in events:
+        await broadcast_synced(manager, event)
     if toc_changed:
         await window_toc.notify_toc_updated("chatroom", room_id)
 

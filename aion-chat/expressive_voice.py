@@ -429,9 +429,8 @@ async def _save_clip(db, table, message):
     if table == 'messages':
         from private_messages import update_private_message
         return await update_private_message(db, message['id'], attachments=message['attachments'])
-    await db.execute('UPDATE chatroom_messages SET attachments=? WHERE id=?',
-                     (json.dumps(message['attachments'], ensure_ascii=False), message['id']))
-    return {'type': 'chatroom_msg_updated', 'data': message}
+    from room_messages import update_room_message
+    return await update_room_message(db, message, attachments=message['attachments'])
 
 
 async def _update_clip(table, data, clip, manager, *, notify=True):

@@ -1333,8 +1333,8 @@ async def _create_autonomy_lounge_status(actor: str, friend_name: str):
 
     async def chatroom_status(room_id: str):
         async with get_db() as db:
-            handle, message = await create_chatroom_status(db, room_id, actor_name, friend_name)
-        await broadcast_synced(manager, {"type": "chatroom_msg_created", "data": message})
+            handle, event = await create_chatroom_status(db, room_id, actor_name, friend_name)
+        await broadcast_synced(manager, event)
         return handle
 
     # 串门状态只进本人在场、没有其他居民的房间；写入时房间变了，岚回私聊，Lumi 回最近能接的窗口。

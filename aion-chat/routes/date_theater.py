@@ -706,7 +706,8 @@ async def sync_session(session_id: str, body: DateSyncRequest | None = None):
         )
         data = {k: v for k, v in msg.items() if k != "target_type"}
         if msg.get("target_type") == "chatroom":
-            event = {"type": "chatroom_msg_created", "data": data}
+            from room_messages import room_event
+            event = await room_event(db, "chatroom_msg_created", data)
         else:
             from private_messages import private_event
             event = await private_event(db, "msg_created", data)

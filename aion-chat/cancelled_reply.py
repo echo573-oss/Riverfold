@@ -6,12 +6,15 @@ import time
 
 from database import get_db
 from private_messages import private_event
+from room_messages import room_event
 from safe_live_stream import KnownCommandStreamFilter
 
 
 async def save_cancelled_replies(scope, clean_text):
     messages = []
     async with get_db() as db:
+        # 房间核对、写入与补读登记在同一个写事务里，期间成员变化不会夹进来。
+        await db.execute('BEGIN IMMEDIATE')
         for partial in scope.partials.values():
             # Do not flush an unfinished command at the interruption boundary.
             text = clean_text(KnownCommandStreamFilter().feed(partial['content'])).strip()
@@ -45,9 +48,12 @@ async def save_cancelled_replies(scope, clean_text):
                 if row:
                     message.update(content=row[0], created_at=row[1], attachments=json.loads(row[2] or '[]'))
             message['interrupted'] = True
-            if cursor.rowcount and scope.surface == 'private':
+            if cursor.rowcount:
                 # 仅补读：实时端仍只接收 generation_stopped，不启动语音、通知、微信或工具。
-                await private_event(db, 'msg_created', message)
+                if scope.surface == 'private':
+                    await private_event(db, 'msg_created', message)
+                else:
+                    await room_event(db, 'chatroom_msg_created', message)
             messages.append(message)
         await db.commit()
     # This is state reconciliation only. Normal message-created broadcasts can

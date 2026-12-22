@@ -438,13 +438,16 @@ class MessageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_group_voice_uses_the_speaker_and_long_scripts_are_not_blocked(self):
         async with self.connect() as db:
-            await db.execute('CREATE TABLE chatroom_messages (id TEXT PRIMARY KEY, content TEXT, attachments TEXT)')
+            # 与真实聊天室消息同形：带房间；语音卡片的终态更新与补读事件同一事务登记。
+            await db.execute('CREATE TABLE chatroom_messages (id TEXT PRIMARY KEY, room_id TEXT, sender TEXT, '
+                             'content TEXT, attachments TEXT)')
             await db.commit()
         for sender, script in [('connor', 'Come here. 【breathy】I missed you. [soft moan] Mm…'), ('aion', 'a' * 501)]:
-            event = {'type': 'chatroom_msg_created', 'data': {'sender': sender, 'id': sender,
+            event = {'type': 'chatroom_msg_created', 'data': {'sender': sender, 'id': sender, 'room_id': 'room-1',
                      'content': f'【语音】{script}【/语音】'}}
             async with self.connect() as db:
-                await db.execute('INSERT INTO chatroom_messages VALUES (?,?,?)', (sender, event['data']['content'], '[]'))
+                await db.execute('INSERT INTO chatroom_messages VALUES (?,?,?,?,?)',
+                                 (sender, 'room-1', sender, event['data']['content'], '[]'))
                 await db.commit()
             with patch.object(voice, 'enabled', return_value=True), patch.object(voice, 'get_key', return_value='key'), patch.object(provider, 'voice_for', side_effect=lambda actor: actor + '-voice'), patch.object(provider, 'request_audio', new_callable=AsyncMock, return_value=b'mp3') as synth:
                 await voice.prepare_message(event)

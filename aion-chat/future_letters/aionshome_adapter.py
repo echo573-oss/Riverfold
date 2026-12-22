@@ -39,6 +39,7 @@ from context_blocks import build_persona_prefix
 from context_builder import fetch_merged_timeline, render_merged_timeline
 from database import get_db
 from private_messages import insert_private_message
+from room_messages import insert_room_message
 from system_logs import is_private_model_call, private_model_call
 
 from .campaign import WritingCampaignManager
@@ -1687,7 +1688,6 @@ async def publish_future_letter_sealed_notice(
             "href": "/future-letters",
         }
     ]
-    att_json = json.dumps(attachments, ensure_ascii=False)
     created_at = time.time()
 
     if target_channel == "private":
@@ -1712,13 +1712,6 @@ async def publish_future_letter_sealed_notice(
         return msg
 
     msg_id = f"cm_{time.time_ns()}_fl_sealed"
-    async with get_db() as db:
-        await scenes.check_room(db, target_scope, "system")
-        await db.execute(
-            "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, target_scope, "system", content, created_at, att_json),
-        )
-        await db.commit()
     msg = {
         "id": msg_id,
         "room_id": target_scope,
@@ -1727,11 +1720,15 @@ async def publish_future_letter_sealed_notice(
         "created_at": created_at,
         "attachments": attachments,
     }
+    async with get_db() as db:
+        await db.execute("BEGIN IMMEDIATE")
+        await scenes.check_room(db, target_scope, "system")
+        event = await insert_room_message(db, msg, touch=False)
+        await db.commit()
     try:
-        from sync_events import broadcast_synced
         from ws import manager
 
-        await broadcast_synced(manager, {"type": "chatroom_msg_created", "data": msg})
+        await manager.broadcast(event)
     except Exception:
         pass
     return msg

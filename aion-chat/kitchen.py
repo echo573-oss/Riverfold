@@ -295,9 +295,8 @@ async def _attach_record_marker(db, source_id):
     if scope == 'private':
         from private_messages import update_private_message
         return await update_private_message(db, message_id, attachments=attachments)
-    await db.execute('UPDATE chatroom_messages SET attachments=? WHERE id=?',
-                     (json.dumps(attachments, ensure_ascii=False), message_id))
-    return {'type': 'chatroom_msg_updated', 'data': dict(row, attachments=attachments)}
+    from room_messages import update_room_message
+    return await update_room_message(db, dict(row, attachments=attachments), attachments=attachments)
 
 
 async def recorded_result(source_id):

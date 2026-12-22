@@ -822,13 +822,17 @@ class WindowTocTests(unittest.IsolatedAsyncioTestCase):
         cr_app = FastAPI()
         cr_app.include_router(chatroom_routes.router)
         with patch("capabilities.is_capability_enabled", return_value=True), \
-             patch.object(chatroom_routes, "_run_image_retry", AsyncMock()):
+             patch.object(chatroom_routes, "_run_image_retry", AsyncMock()) as run_retry:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=cr_app), base_url="http://127.0.0.1:8080") as client:
                 r_start = await client.post(
                     "/api/chatroom/rooms/room-img-rt/messages/room-img-rt_cm2/retry-image",
                     json={"attempt": 0},
                 )
         self.assertEqual(r_start.status_code, 202)
+        # 点击时“正在重新生成”与补读事件同一事务登记，后台任务拿到的是这条事件。
+        running = run_retry.call_args.args[0]
+        self.assertEqual((running["type"], running["data"]["id"]), ("chatroom_msg_updated", "room-img-rt_cm2"))
+        self.assertIsInstance(running["sync_seq"], int)
         payload_start = await window_toc.get_scope_toc_payload("chatroom", "room-img-rt")
         self.assertEqual(next(c for c in payload_start["chapters"] if c["id"] == "img_c1")["status"], "stale")
 
@@ -837,11 +841,7 @@ class WindowTocTests(unittest.IsolatedAsyncioTestCase):
             await db.execute("UPDATE window_toc_chapters SET status='active' WHERE id='img_c1'")
             await db.commit()
         with patch.object(chatroom_routes.image_retry, "generate", AsyncMock(return_value="retry_ok.png")):
-            await chatroom_routes._run_image_retry(
-                {"id": "room-img-rt_cm2", "room_id": "room-img-rt", "sender": "aion", "content": "", "attachments": []},
-                1,
-                {"prompt": "画一只猫"},
-            )
+            await chatroom_routes._run_image_retry(running, 1, {"prompt": "画一只猫"})
         payload_img = await window_toc.get_scope_toc_payload("chatroom", "room-img-rt")
         img_c1 = next(c for c in payload_img["chapters"] if c["id"] == "img_c1")
         self.assertEqual(img_c1["status"], "stale")

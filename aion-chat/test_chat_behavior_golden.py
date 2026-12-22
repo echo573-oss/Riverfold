@@ -55,6 +55,10 @@ FOLLOWUP = "我查一下。[WEB_SEARCH:潮汐时间]"
 FOLLOWUP_ANSWER = "潮汐在早上六点。"
 ERROR_TEXT = "[错误] 额度不足"
 SEARCH_RESULT = ["潮汐时间：早上六点涨潮"]
+# B3：只让某位居民新消息的补读登记失败，用户消息与其他发言者照常。
+_REPLY_SYNC_FAULT = ("CREATE TRIGGER b3_fault_reply BEFORE INSERT ON sync_events "
+                     "WHEN NEW.event_type='chatroom_msg_created' AND json_extract(NEW.payload, '$.sender')='%s' "
+                     "BEGIN SELECT RAISE(ABORT, 'b3 注入'); END")
 # 带工具二次回复的场景：最后一次模型调用必须是二次回复。
 TOOL_FOLLOWUPS = {f"{verb}-{kind}" for verb in ("send", "edit", "regen") for kind in ("followup", "memsearch", "weather")}
 TOOL_FOLLOWUPS |= {"send-followup-lumi"}
@@ -142,7 +146,9 @@ class Normalizer:
             stripped = value.strip()
             if stripped[:1] in "[{" and len(stripped) > 1:
                 try:
-                    return {"json": self.value(json.loads(stripped), table)}
+                    # 列里存的 JSON（如补读载荷里的整条消息）不是这张表的列：嵌套的 seq 按消息表换算，
+                    # 与实时帧里同一条消息的 seq 同一基线。
+                    return {"json": self.value(json.loads(stripped))}
                 except ValueError:
                     pass
             return self.text(value)
@@ -208,9 +214,11 @@ def _patch_alias(stack, original, replacement):
 
 
 class Harness:
-    def __init__(self, surface, client, db_mod, config_mod, sock, norm, calls, effects, clock):
+    def __init__(self, surface, client, db_mod, config_mod, sock, norm, calls, effects, clock, server_client=None):
         self.surface, self.client, self.database, self.config = surface, client, db_mod, config_mod
         self.sock, self.norm, self.calls, self.effects, self.clock = sock, norm, calls, effects, clock
+        # 与生产服务器一样把未处理的异常变成 500 响应；只给预期请求本身会失败的故障场景用。
+        self.server_client = server_client
         self.script: list = []
         self.first_chunk = asyncio.Event()
         self.result: dict = {}
@@ -293,9 +301,10 @@ class Harness:
                     events.append({"type": "<unparsed>"})
         return events
 
-    async def call(self, method, url, body=None, *, stream=True):
+    async def call(self, method, url, body=None, *, stream=True, server_errors=False):
         headers = {"X-Generation-Id": self.gen_id()} if stream else {}
-        response = await self.client.request(method, url, json=body, headers=headers, params=None)
+        client = self.server_client if server_errors else self.client
+        response = await client.request(method, url, json=body, headers=headers, params=None)
         entry = {"call": f"{method} {url.split('?')[0]}", "status": response.status_code}
         if stream:
             entry["sse"] = self._parse_sse(response.text)
@@ -464,6 +473,9 @@ async def _private_scenarios(h):
 async def _room_scenarios(h, room):
     body = lambda content: {"content": content, "model": "red", "connor_model": "blue"}
     send = lambda content: (lambda: h.call("POST", f"/api/chatroom/rooms/{room}/send", body(content)))
+    # 用户消息写入失败时请求本身失败（与私聊相同），按生产服务器的方式记 500。
+    send_failing = lambda content: (lambda: h.call("POST", f"/api/chatroom/rooms/{room}/send", body(content),
+                                                   server_errors=True))
     edit = lambda mid, content: (lambda: h.call("POST", f"/api/chatroom/messages/{mid}/edit-resend", body(content)))
     regen = lambda mid: (lambda: h.call("POST", f"/api/chatroom/messages/{mid}/regenerate",
                                         {"model": "red", "connor_model": "blue"}))
@@ -489,10 +501,12 @@ async def _room_scenarios(h, room):
         await h.scenario("send-whisper", ["嗯。[悄悄话:只告诉你]"], [send("小声说")])
         await h.scenario("fault-postprocess", [TAGS], [send("记一下纸船")], faults=[
             "CREATE TRIGGER b0_fault_moment BEFORE INSERT ON moments BEGIN SELECT RAISE(ABORT, 'b0 注入'); END"])
-        await h.scenario("fault-sync", [PLAIN], [send("这条同步登记失败")], faults=[
+        await h.scenario("fault-sync", [PLAIN], [send_failing("这条同步登记失败")], faults=[
             "CREATE TRIGGER b0_fault_sync BEFORE INSERT ON sync_events WHEN NEW.event_type='chatroom_msg_created' "
             "BEGIN SELECT RAISE(ABORT, 'b0 注入'); END"])
         await h.scenario("pet-unavailable", ["好呀。[PET:wave]"], [send("摸摸桌宠")], settings={"pet_enabled": False})
+        # B3：只有回复的补读登记失败——回复与失败提示都写不进去，客户端仍收到失败事件。
+        await h.scenario("fault-sync-reply", [PLAIN], [send("这条回复登记失败")], faults=[_REPLY_SYNC_FAULT % "connor"])
     else:
         await h.scenario("send-pair", [PLAIN, "风也停了。"], [send("大家好")])
         await h.scenario("send-tags-aion", [GROUP_TAGS], [send("@甲 帮我记一下")])
@@ -505,7 +519,7 @@ async def _room_scenarios(h, room):
         await h.scenario("regen-lumi", [PLAIN], [regen(ai_id)])
         await h.scenario("send-stop", [{"gate": LONG}], [
             lambda: h.call_with_stop("POST", f"/api/chatroom/rooms/{room}/send", body("@甲 讲个长故事"), abort)])
-        await h.scenario("fault-sync", [PLAIN, "风也停了。"], [send("这条同步登记失败")], faults=[
+        await h.scenario("fault-sync", [PLAIN, "风也停了。"], [send_failing("这条同步登记失败")], faults=[
             "CREATE TRIGGER b0_fault_sync BEFORE INSERT ON sync_events WHEN NEW.event_type='chatroom_msg_created' "
             "BEGIN SELECT RAISE(ABORT, 'b0 注入'); END"])
         await h.scenario("pet-unavailable", ["好呀。[PET:wave]"], [send("@甲 摸摸桌宠")], settings={"pet_enabled": False})
@@ -526,6 +540,9 @@ async def _room_scenarios(h, room):
             return {"call": "doudizhu._trigger_group_replies", "status": 200, "json": outcome}
 
         await h.scenario("doudizhu-followup", [], [doudizhu_probe])
+        # B3：先回复的甲登记失败，失败提示也写不进去；乙照常回复（另一位不受连累）。
+        await h.scenario("fault-sync-reply", [PLAIN, "风也停了。"], [send("这条回复登记失败")],
+                         faults=[_REPLY_SYNC_FAULT % "aion"])
 
 
 async def capture(surface: str, target: Path) -> dict:
@@ -714,8 +731,10 @@ async def capture(surface: str, target: Path) -> dict:
                                  [("g", "G", "group"), ("d", "D", "connor_1v1")])
             await db.commit()
 
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            h = Harness(surface, client, database, config, sock, norm, calls, effects, clock)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client, \
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                                  base_url="http://test") as server_client:
+            h = Harness(surface, client, database, config, sock, norm, calls, effects, clock, server_client)
             holder["h"] = h
             h.baseline_tasks = set(asyncio.all_tasks())
             if surface == "private":
@@ -757,6 +776,11 @@ def _effects(sc, name):
 
 def _added(sc, key):
     return sc["history"].get(key, {}).get("added", [])
+
+
+_ROOM_MESSAGE_FRAMES = ("chatroom_msg_created", "chatroom_msg_updated", "chatroom_msg_deleted")
+# 实时投递时为提醒补的展示字段（ws._with_notification_sender / _with_notification_room_type），不进补读。
+_LIVE_ONLY_FIELDS = ("sender_name", "room_type")
 
 
 def _room_rows_unsynced(sc):
@@ -839,22 +863,9 @@ def _chain(*masks):
     return mask
 
 
-def _mask_duplicate_cursor(sc):
-    """重复发送的确认帧与补读登记：去掉游标与补读表，其余照录。"""
-    sc = _drop_tables("sync_events")(sc)
-    created = _frames(sc, "chatroom_msg_created")
-    if created:
-        created[-1].pop("sync_seq", None)
-    return sc
-
-
+# K1～K3（房间消息与补读事件不同事务、停止半截不登记、重复确认推进游标）已在 B3 修复，
+# 对应场景照录进金样，行为由 RoomSyncTests 与 InvariantTests 钉住。
 KNOWN_DEFECTS = {
-    "K1": dict(batch="B3", drop=True, scenarios={"lumi": ["fault-sync"], "group": ["fault-sync"]},
-               title="房间消息与补读事件不在同一事务：补读登记失败时消息照常落库，广播不带游标，重连设备补不到"),
-    "K2": dict(batch="B3", mask=_drop_tables("sync_events"), scenarios={"lumi": ["send-stop"], "group": ["send-stop"]},
-               title="房间停止生成时保存的半截回复没有登记补读事件（私聊会登记）"),
-    "K3": dict(batch="B3", mask=_mask_duplicate_cursor, scenarios={"lumi": ["send-duplicate"]},
-               title="房间重复发送的确认会新登记一条补读事件、推进游标（私聊只确认、不推进）"),
     "K4": dict(batch="B2", mask=_drop_stream_keys("connor_", ("sender", "message_id", "roster_version")),
                scenarios={"lumi": ALL},
                title="Lumi 单聊的 connor_start/_chunk/_done 不带发言者 sender（群聊带；流事件应带稳定的发言者与消息 ID）"),
@@ -1013,15 +1024,44 @@ class InvariantTests(unittest.TestCase):
             self.assertNotIn(partial[0]["id"], created, (surface, name))
 
     def test_room_message_frames_carry_a_cursor(self):
-        """B3 的验收面：房间消息的实时帧都带补读游标（已知缺陷 K1–K3 的场景除外）。"""
-        skip = {n for k in ("K1", "K2", "K3") for names in KNOWN_DEFECTS[k]["scenarios"].values() for n in names}
+        """B3 的验收面：房间消息的实时帧都带写入事务里登记的补读游标。
+
+        唯一例外是重复发送的确认帧，与私聊同一语义：数据带 duplicate、游标为空，
+        确认的只能是本场景里已经带游标广播过的那条消息；其余帧没有任何豁免。
+        """
         for surface in ("lumi", "group"):
             for name, sc in masked(surface, trace(surface)).items():
-                if name in skip:
-                    continue
+                announced = set()
                 for frame in sc["ws"]:
-                    if frame["type"] in ("chatroom_msg_created", "chatroom_msg_updated", "chatroom_msg_deleted"):
-                        self.assertIsInstance(frame.get("sync_seq"), int, (surface, name, frame))
+                    if frame["type"] not in _ROOM_MESSAGE_FRAMES:
+                        continue
+                    data = frame.get("data") or {}
+                    if data.get("duplicate"):
+                        self.assertEqual(frame["type"], "chatroom_msg_created", (surface, name, frame))
+                        self.assertIn("sync_seq", frame, (surface, name, frame))
+                        self.assertIsNone(frame["sync_seq"], (surface, name, frame))
+                        self.assertIn(data.get("id"), announced, (surface, name, frame))
+                        continue
+                    self.assertIsInstance(frame.get("sync_seq"), int, (surface, name, frame))
+                    if frame["type"] == "chatroom_msg_created":
+                        announced.add(data.get("id"))
+
+    def test_room_frames_match_their_replay_rows(self):
+        """实时帧等于补读：每个带游标的房间消息帧，在同一场景登记的补读事件里有同号、同类型、同载荷的一条。
+
+        sender_name、room_type 是实时投递时为提醒补的展示字段，不是消息本身，补读里没有。
+        """
+        for surface in ("lumi", "group"):
+            for name, sc in masked(surface, trace(surface)).items():
+                rows = {r["seq"]: r for r in sc["db"].get("sync_events", {}).get("+", [])}
+                for frame in sc["ws"]:
+                    if frame["type"] not in _ROOM_MESSAGE_FRAMES or frame.get("sync_seq") is None:
+                        continue
+                    row = rows.get(frame["sync_seq"])
+                    self.assertIsNotNone(row, (surface, name, frame))
+                    self.assertEqual(row["event_type"], frame["type"], (surface, name))
+                    live = {k: v for k, v in frame["data"].items() if k not in _LIVE_ONLY_FIELDS}
+                    self.assertEqual(row["payload"], {"json": live}, (surface, name, frame["type"]))
 
     def test_registry_points_at_recorded_scenarios(self):
         for registry in (KNOWN_DEFECTS, PENDING):
@@ -1032,37 +1072,53 @@ class InvariantTests(unittest.TestCase):
                         self.assertEqual(missing, [], (key, surface))
 
 
-class KnownDefectTests(unittest.TestCase):
-    """按正确行为写的期望失败。修好后会“意外通过”而失败：届时删条目、去掉标记、重录金样。"""
+class RoomSyncTests(unittest.TestCase):
+    """B3 修复的 K1～K3：房间消息与补读事件同事务提交，客户端在失败时得到明确反馈。"""
 
-    @unittest.expectedFailure
-    def test_K1_lumi_room_message_and_cursor_commit_together(self):
-        sc = trace("lumi")["fault-sync"]
-        self.assertEqual(_room_rows_unsynced(sc), [])
-        self.assertTrue(all(isinstance(f.get("sync_seq"), int) for f in _frames(sc, "chatroom_msg_created")))
+    def test_K1_room_message_and_cursor_commit_together(self):
+        # 用户消息的补读登记失败：消息、去重登记与房间时间一起回滚，请求失败（与私聊相同），不广播。
+        for surface in ("lumi", "group"):
+            sc = trace(surface)["fault-sync"]
+            self.assertEqual([r["status"] for r in sc["requests"]], [500], surface)
+            self.assertEqual(sc["db"], {}, surface)
+            self.assertEqual(sc["ws"], [], surface)
+            self.assertEqual(sc["model_calls"], [], surface)
 
-    @unittest.expectedFailure
-    def test_K1_group_room_message_and_cursor_commit_together(self):
-        sc = trace("group")["fault-sync"]
-        self.assertEqual(_room_rows_unsynced(sc), [])
-        self.assertTrue(all(isinstance(f.get("sync_seq"), int) for f in _frames(sc, "chatroom_msg_created")))
+    def test_K1_reply_sync_failure_is_reported_without_a_bare_row(self):
+        # 回复的补读登记失败：回复与失败提示都没有落库，客户端仍收到失败事件（不带消息，本地留提示）。
+        for surface, room, failed in (("lumi", "d", "connor"), ("group", "g", "aion")):
+            sc = trace(surface)["fault-sync-reply"]
+            self.assertEqual(_room_rows_unsynced(sc), [], surface)
+            self.assertFalse([m for m in _added(sc, f"room:{room}") if m["sender"] == failed], surface)
+            failures = [e for e in _sse(sc) if e["type"] == f"{failed}_failed"]
+            self.assertEqual([(e["sender"], e["message"]) for e in failures], [(failed, None)], surface)
+            self.assertIn("本次回复失败", failures[0]["content"], surface)
+            self.assertNotIn(f"{failed}_done", [e["type"] for e in _sse(sc)], surface)
+        # 群聊里先回复的那位失败，另一位照常回复并带游标落库。
+        group = trace("group")["fault-sync-reply"]
+        self.assertEqual([m["sender"] for m in _added(group, "room:g")], ["user", "connor"])
 
-    @unittest.expectedFailure
-    def test_K2_lumi_stopped_partial_is_replayable(self):
-        self.assertEqual(_room_rows_unsynced(trace("lumi")["send-stop"]), [])
+    def test_K2_stopped_partial_is_replayable(self):
+        for surface in ("lumi", "group"):
+            sc = trace(surface)["send-stop"]
+            self.assertEqual(_room_rows_unsynced(sc), [], surface)
+            stopped = next(r for r in sc["requests"] if "/abort" in r["call"])["json"]["messages"]
+            replayed = {r["entity_id"]: r["payload"]["json"] for r in sc["db"]["sync_events"]["+"]}
+            for partial in stopped:
+                self.assertEqual(replayed[partial["id"]], partial, surface)
 
-    @unittest.expectedFailure
-    def test_K2_group_stopped_partial_is_replayable(self):
-        self.assertEqual(_room_rows_unsynced(trace("group")["send-stop"]), [])
-
-    @unittest.expectedFailure
     def test_K3_room_duplicate_send_does_not_advance_the_cursor(self):
         sc = trace("lumi")["send-duplicate"]
         confirm = _frames(sc, "chatroom_msg_created")[-1]
         self.assertIsNone(confirm.get("sync_seq"))
+        self.assertTrue(confirm["data"]["duplicate"])
         user_ids = [m["id"] for m in _added(sc, "room:d") if m["sender"] == "user"]
         registered = [r for r in sc["db"]["sync_events"]["+"] if r["entity_id"] in user_ids]
         self.assertEqual(len(registered), 1)
+
+
+class KnownDefectTests(unittest.TestCase):
+    """按正确行为写的期望失败。修好后会“意外通过”而失败：届时删条目、去掉标记、重录金样。"""
 
     @unittest.expectedFailure
     def test_K4_lumi_stream_events_name_their_sender(self):

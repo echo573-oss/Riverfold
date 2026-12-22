@@ -19,6 +19,7 @@ from chat_web_cards import (
 )
 from database import get_db
 from private_messages import update_private_message
+from room_messages import update_room_message
 
 router = APIRouter(prefix='/api/web-cards', tags=['web-cards'])
 TABLES = {
@@ -167,13 +168,9 @@ async def change_card(scope: Literal['private', 'chatroom'], msg_id: str, card_i
         if scope == 'private':
             event = await update_private_message(db, msg_id, attachments=fresh_atts)
         else:
-            await db.execute(
-                'UPDATE chatroom_messages SET attachments=? WHERE id=?',
-                (json.dumps(fresh_atts, ensure_ascii=False), msg_id),
-            )
-            event = {'type': 'chatroom_msg_updated', 'data': {
+            event = await update_room_message(db, {
                 'id': msg_id, parent_col: parent_id, 'attachments': fresh_atts,
-            }}
+            }, attachments=fresh_atts)
         await db.commit()
     if not rename:
         from chat_svg_attachments import archive_chat_svgs_to_album

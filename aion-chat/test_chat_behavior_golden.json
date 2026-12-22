@@ -155,7 +155,7 @@
          "reasoning_content": "",
          "room_id": "g",
          "sender": "user",
-         "seq": -4,
+         "seq": -2,
          "starred": 0
         }
        },
@@ -490,19 +490,339 @@
     }
    ]
   },
+  "fault-sync": {
+   "db": {},
+   "effects": [],
+   "history": {},
+   "lingering_tasks": [],
+   "model_calls": [],
+   "requests": [
+    {
+     "call": "POST /api/chatroom/rooms/g/send",
+     "sse": [],
+     "status": 500
+    }
+   ],
+   "unused_script": 2,
+   "ws": []
+  },
+  "fault-sync-reply": {
+   "db": {
+    "chatroom_message_seq": {
+     "+": [
+      {
+       "id": 1,
+       "value": 24
+      }
+     ],
+     "-": [
+      {
+       "id": 1,
+       "value": 22
+      }
+     ]
+    },
+    "chatroom_messages": {
+     "+": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": {
+        "json": []
+       },
+       "content": "这条回复登记失败",
+       "id": "cm#3_u",
+       "reasoning_content": "",
+       "room_id": "g",
+       "sender": "user",
+       "seq": 1,
+       "starred": 0
+      },
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": {
+        "json": []
+       },
+       "content": "风也停了。",
+       "id": "cm#2_c",
+       "reasoning_content": "",
+       "room_id": "g",
+       "sender": "connor",
+       "seq": 2,
+       "starred": 0
+      }
+     ],
+     "-": []
+    },
+    "message_ingress_dedupe": {
+     "+": [
+      {
+       "dedupe_key": "msg-ingress-v1:9d15bfe6cb0c66cb7a40b386c5e2ff4700ea7a6460a694f6f3ca3b897f4e4738",
+       "message_id": "cm#3_u",
+       "target_id": "g",
+       "target_type": "chatroom"
+      }
+     ],
+     "-": [
+      {
+       "dedupe_key": "msg-ingress-v1:c7cb81a797a1932ac75e2cc9a4e3f75d75eeb38a966f56d2c278723e454a8c2d",
+       "message_id": "cm#19_u",
+       "target_id": "g",
+       "target_type": "chatroom"
+      }
+     ]
+    },
+    "sync_events": {
+     "+": [
+      {
+       "entity_id": "cm#2_c",
+       "entity_type": "chatroom_message",
+       "event_type": "chatroom_msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "风也停了。",
+         "id": "cm#2_c",
+         "reasoning_content": "",
+         "room_id": "g",
+         "sender": "connor"
+        }
+       },
+       "seq": 2
+      },
+      {
+       "entity_id": "cm#3_u",
+       "entity_type": "chatroom_message",
+       "event_type": "chatroom_msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "这条回复登记失败",
+         "id": "cm#3_u",
+         "reasoning_content": "",
+         "room_id": "g",
+         "sender": "user"
+        }
+       },
+       "seq": 1
+      }
+     ],
+     "-": []
+    }
+   },
+   "effects": [
+    [
+     "active.room",
+     "g",
+     "group"
+    ],
+    [
+     "lumi.digest_armed"
+    ],
+    [
+     "lumi.digest_armed"
+    ],
+    [
+     "patrol.reset"
+    ],
+    [
+     "toc.check",
+     "chatroom",
+     "g"
+    ],
+    [
+     "tts.later",
+     "cm#2_c"
+    ]
+   ],
+   "history": {
+    "room:g": {
+     "added": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": [],
+       "content": "这条回复登记失败",
+       "id": "cm#3_u",
+       "reasoning_content": "",
+       "room_id": "g",
+       "sender": "user",
+       "seq": 1,
+       "starred": 0
+      },
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": [],
+       "content": "风也停了。",
+       "id": "cm#2_c",
+       "reasoning_content": "",
+       "room_id": "g",
+       "sender": "connor",
+       "seq": 2,
+       "starred": 0
+      }
+     ],
+     "removed": []
+    }
+   },
+   "lingering_tasks": [],
+   "model_calls": [
+    {
+     "model": "red",
+     "persistent": true,
+     "scope": "g:aion",
+     "session_keys": [
+      "_room_log"
+     ]
+    },
+    {
+     "model": "blue",
+     "persistent": true,
+     "scope": "g:connor",
+     "session_keys": [
+      "_room_log"
+     ]
+    }
+   ],
+   "requests": [
+    {
+     "call": "POST /api/chatroom/rooms/g/send",
+     "sse": [
+      {
+       "sender": "aion",
+       "type": "preparing"
+      },
+      {
+       "message_id": "cm#1_a",
+       "phase": "context_ready",
+       "type": "reply_timing"
+      },
+      {
+       "id": "cm#1_a",
+       "roster_version": 0,
+       "sender": "aion",
+       "type": "aion_start"
+      },
+      {
+       "message_id": "cm#1_a",
+       "phase": "first_visible_text",
+       "type": "reply_timing"
+      },
+      {
+       "content": "纸船漂远了。",
+       "message_id": "cm#1_a",
+       "sender": "aion",
+       "type": "aion_chunk"
+      },
+      {
+       "content": "纸船漂远了。\n\n[甲 本次回复失败：b3 注入]",
+       "message": null,
+       "sender": "aion",
+       "type": "aion_failed"
+      },
+      {
+       "sender": "connor",
+       "type": "preparing"
+      },
+      {
+       "message_id": "cm#2_c",
+       "phase": "context_ready",
+       "type": "reply_timing"
+      },
+      {
+       "id": "cm#2_c",
+       "roster_version": 0,
+       "sender": "connor",
+       "type": "connor_start"
+      },
+      {
+       "message_id": "cm#2_c",
+       "phase": "first_visible_text",
+       "type": "reply_timing"
+      },
+      {
+       "content": "风也停了。",
+       "message_id": "cm#2_c",
+       "sender": "connor",
+       "type": "connor_chunk"
+      },
+      {
+       "message": {
+        "attachments": [],
+        "content": "风也停了。",
+        "id": "cm#2_c",
+        "reasoning_content": "",
+        "room_id": "g",
+        "sender": "connor"
+       },
+       "sender": "connor",
+       "type": "connor_done"
+      },
+      {
+       "has_error": false,
+       "msg_id": "cm#2_c",
+       "tools": [],
+       "type": "debug"
+      }
+     ],
+     "status": 200
+    }
+   ],
+   "unused_script": 0,
+   "ws": [
+    {
+     "data": {
+      "attachments": [],
+      "content": "这条回复登记失败",
+      "id": "cm#3_u",
+      "reasoning_content": "",
+      "room_id": "g",
+      "sender": "user"
+     },
+     "generation_surface": "chatroom",
+     "generation_target": "g",
+     "sync_seq": 1,
+     "type": "chatroom_msg_created"
+    },
+    {
+     "data": {
+      "attachments": [],
+      "content": "风也停了。",
+      "id": "cm#2_c",
+      "reasoning_content": "",
+      "room_id": "g",
+      "room_type": "group",
+      "sender": "connor",
+      "sender_name": "乙"
+     },
+     "generation_surface": "chatroom",
+     "generation_target": "g",
+     "sync_seq": 2,
+     "type": "chatroom_msg_created"
+    },
+    {
+     "has_error": false,
+     "msg_id": "cm#2_c",
+     "tools": [],
+     "type": "debug"
+    }
+   ]
+  },
   "pet-unavailable": {
    "db": {
     "chatroom_message_seq": {
      "+": [
       {
        "id": 1,
-       "value": 25
+       "value": 22
       }
      ],
      "-": [
       {
        "id": 1,
-       "value": 23
+       "value": 20
       }
      ]
     },
@@ -550,8 +870,8 @@
      ],
      "-": [
       {
-       "dedupe_key": "msg-ingress-v1:da9d1d87de52dde9c8e1f3add459960b03633312bca9079f20648514aa34fe2a",
-       "message_id": "cm#18_u",
+       "dedupe_key": "msg-ingress-v1:2ade2e6e5228f57e131f8e2a6cd52c012af7d2bf87377429158b9272535a634c",
+       "message_id": "cm#16_u",
        "target_id": "g",
        "target_type": "chatroom"
       }
@@ -1898,6 +2218,43 @@
        "target_type": "chatroom"
       }
      ]
+    },
+    "sync_events": {
+     "+": [
+      {
+       "entity_id": "cm#1_a",
+       "entity_type": "chatroom_message",
+       "event_type": "chatroom_msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远",
+         "id": "cm#1_a",
+         "interrupted": true,
+         "room_id": "g",
+         "sender": "aion"
+        }
+       },
+       "seq": 2
+      },
+      {
+       "entity_id": "cm#2_u",
+       "entity_type": "chatroom_message",
+       "event_type": "chatroom_msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "@甲 讲个长故事",
+         "id": "cm#2_u",
+         "reasoning_content": "",
+         "room_id": "g",
+         "sender": "user"
+        }
+       },
+       "seq": 1
+      }
+     ],
+     "-": []
     }
    },
    "effects": [
@@ -3598,7 +3955,7 @@
          "reasoning_content": "",
          "room_id": "d",
          "sender": "user",
-         "seq": -3,
+         "seq": -2,
          "starred": 0
         }
        },
@@ -4596,19 +4953,203 @@
     }
    ]
   },
-  "pet-unavailable": {
+  "fault-sync": {
+   "db": {},
+   "effects": [],
+   "history": {},
+   "lingering_tasks": [],
+   "model_calls": [],
+   "requests": [
+    {
+     "call": "POST /api/chatroom/rooms/d/send",
+     "sse": [],
+     "status": 500
+    }
+   ],
+   "unused_script": 1,
+   "ws": []
+  },
+  "fault-sync-reply": {
    "db": {
     "chatroom_message_seq": {
      "+": [
       {
        "id": 1,
-       "value": 46
+       "value": 45
       }
      ],
      "-": [
       {
        "id": 1,
        "value": 44
+      }
+     ]
+    },
+    "chatroom_messages": {
+     "+": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": {
+        "json": []
+       },
+       "content": "这条回复登记失败",
+       "id": "cm#2_u",
+       "reasoning_content": "",
+       "room_id": "d",
+       "sender": "user",
+       "seq": 1,
+       "starred": 0
+      }
+     ],
+     "-": []
+    },
+    "message_ingress_dedupe": {
+     "+": [
+      {
+       "dedupe_key": "msg-ingress-v1:824f3f6833bc74d6b1dd57a33a80241925b5d2e5f67941e0769c91cdd3dd4b46",
+       "message_id": "cm#2_u",
+       "target_id": "d",
+       "target_type": "chatroom"
+      }
+     ],
+     "-": [
+      {
+       "dedupe_key": "msg-ingress-v1:a4153cea3f341c72750217c6bb6330344cf7b1165f7a692ae450fb68594b0cba",
+       "message_id": "cm#41_u",
+       "target_id": "d",
+       "target_type": "chatroom"
+      }
+     ]
+    },
+    "sync_events": {
+     "+": [
+      {
+       "entity_id": "cm#2_u",
+       "entity_type": "chatroom_message",
+       "event_type": "chatroom_msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "这条回复登记失败",
+         "id": "cm#2_u",
+         "reasoning_content": "",
+         "room_id": "d",
+         "sender": "user"
+        }
+       },
+       "seq": 1
+      }
+     ],
+     "-": []
+    }
+   },
+   "effects": [
+    [
+     "active.room",
+     "d",
+     "connor_1v1"
+    ],
+    [
+     "lumi.digest_armed"
+    ]
+   ],
+   "history": {
+    "room:d": {
+     "added": [
+      {
+       "ai_feedback_rating": "",
+       "ai_feedback_reason": "",
+       "attachments": [],
+       "content": "这条回复登记失败",
+       "id": "cm#2_u",
+       "reasoning_content": "",
+       "room_id": "d",
+       "sender": "user",
+       "seq": 1,
+       "starred": 0
+      }
+     ],
+     "removed": []
+    }
+   },
+   "lingering_tasks": [],
+   "model_calls": [
+    {
+     "model": "blue",
+     "persistent": true,
+     "scope": "d:connor",
+     "session_keys": [
+      "_room_log"
+     ]
+    }
+   ],
+   "requests": [
+    {
+     "call": "POST /api/chatroom/rooms/d/send",
+     "sse": [
+      {
+       "sender": "connor",
+       "type": "preparing"
+      },
+      {
+       "message_id": "cm#1_c",
+       "phase": "context_ready",
+       "type": "reply_timing"
+      },
+      {
+       "id": "cm#1_c",
+       "type": "connor_start"
+      },
+      {
+       "message_id": "cm#1_c",
+       "phase": "first_visible_text",
+       "type": "reply_timing"
+      },
+      {
+       "content": "纸船漂远了。",
+       "type": "connor_chunk"
+      },
+      {
+       "content": "纸船漂远了。\n\n[乙 本次回复失败：b3 注入]",
+       "message": null,
+       "type": "connor_failed"
+      }
+     ],
+     "status": 200
+    }
+   ],
+   "unused_script": 0,
+   "ws": [
+    {
+     "data": {
+      "attachments": [],
+      "content": "这条回复登记失败",
+      "id": "cm#2_u",
+      "reasoning_content": "",
+      "room_id": "d",
+      "sender": "user"
+     },
+     "generation_surface": "chatroom",
+     "generation_target": "d",
+     "sync_seq": 1,
+     "type": "chatroom_msg_created"
+    }
+   ]
+  },
+  "pet-unavailable": {
+   "db": {
+    "chatroom_message_seq": {
+     "+": [
+      {
+       "id": 1,
+       "value": 44
+      }
+     ],
+     "-": [
+      {
+       "id": 1,
+       "value": 42
       }
      ]
     },
@@ -4656,8 +5197,8 @@
      ],
      "-": [
       {
-       "dedupe_key": "msg-ingress-v1:7d9067bccaa795ae2926ee4678638513be67b997c8d1e96afa8f7e3ced494407",
-       "message_id": "cm#41_u",
+       "dedupe_key": "msg-ingress-v1:1923bb92e2a0a988b99d654471c7fd3129713599a22c6b227f282093aaa8c1b3",
+       "message_id": "cm#8_u",
        "target_id": "d",
        "target_type": "chatroom"
       }
@@ -5889,6 +6430,43 @@
        "target_type": "chatroom"
       }
      ]
+    },
+    "sync_events": {
+     "+": [
+      {
+       "entity_id": "cm#1_c",
+       "entity_type": "chatroom_message",
+       "event_type": "chatroom_msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "纸船漂远了。",
+         "id": "cm#1_c",
+         "reasoning_content": "",
+         "room_id": "d",
+         "sender": "connor"
+        }
+       },
+       "seq": 2
+      },
+      {
+       "entity_id": "cm#2_u",
+       "entity_type": "chatroom_message",
+       "event_type": "chatroom_msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "同一句话",
+         "id": "cm#2_u",
+         "reasoning_content": "",
+         "room_id": "d",
+         "sender": "user"
+        }
+       },
+       "seq": 1
+      }
+     ],
+     "-": []
     }
    },
    "effects": [
@@ -6051,6 +6629,7 @@
       "ai_feedback_reason": "",
       "attachments": [],
       "content": "同一句话",
+      "duplicate": true,
       "id": "cm#2_u",
       "reasoning_content": "",
       "room_id": "d",
@@ -6060,6 +6639,7 @@
      },
      "generation_surface": "chatroom",
      "generation_target": "d",
+     "sync_seq": null,
      "type": "chatroom_msg_created"
     }
    ]
@@ -7840,6 +8420,43 @@
        "target_type": "chatroom"
       }
      ]
+    },
+    "sync_events": {
+     "+": [
+      {
+       "entity_id": "cm#1_c",
+       "entity_type": "chatroom_message",
+       "event_type": "chatroom_msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远",
+         "id": "cm#1_c",
+         "interrupted": true,
+         "room_id": "d",
+         "sender": "connor"
+        }
+       },
+       "seq": 2
+      },
+      {
+       "entity_id": "cm#2_u",
+       "entity_type": "chatroom_message",
+       "event_type": "chatroom_msg_created",
+       "payload": {
+        "json": {
+         "attachments": [],
+         "content": "讲个长故事",
+         "id": "cm#2_u",
+         "reasoning_content": "",
+         "room_id": "d",
+         "sender": "user"
+        }
+       },
+       "seq": 1
+      }
+     ],
+     "-": []
     }
    },
    "effects": [
