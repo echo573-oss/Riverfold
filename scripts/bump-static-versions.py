@@ -113,10 +113,15 @@ def asset_date(rel_path: str, dates: dict[str, str], dirty: set[str]) -> str:
     return time.strftime("%Y%m%d")
 
 
+def _normalized_asset_bytes(target: Path) -> bytes:
+    """统一将 CRLF 规范化为 LF 后再算哈希，避免 Windows/Linux 与 core.autocrlf 差异造成误报。"""
+    return target.read_bytes().replace(b"\r\n", b"\n")
+
+
 def asset_version(rel_path: str, dates: dict[str, str], dirty: set[str]) -> str:
     """版本号 = 日期 + 内容哈希前缀，例如 20261121-a1b2c3。"""
     target = REPO_ROOT / rel_path
-    digest = hashlib.sha256(target.read_bytes()).hexdigest()[:HASH_LENGTH]
+    digest = hashlib.sha256(_normalized_asset_bytes(target)).hexdigest()[:HASH_LENGTH]
     return f"{asset_date(rel_path, dates, dirty)}-{digest}"
 
 
@@ -163,7 +168,7 @@ def scan(*, tracked: set[str] | None = None) -> tuple[dict[str, str], dict[str, 
     for source in collect_scannable_files():
         if tracked is not None and source.relative_to(REPO_ROOT).as_posix() not in tracked:
             continue
-        content = source.read_text(encoding="utf-8")
+        content = source.read_bytes().decode("utf-8")
         for match in URL_RE.finditer(content):
             path = match.group("path")
             if not path.endswith(ASSET_SUFFIXES):
@@ -185,7 +190,7 @@ def scan(*, tracked: set[str] | None = None) -> tuple[dict[str, str], dict[str, 
 def rewrite(versions: dict[str, str]) -> int:
     changed_files = 0
     for source in collect_scannable_files():
-        original = source.read_text(encoding="utf-8")
+        original = source.read_bytes().decode("utf-8")
 
         def replace(match: re.Match[str]) -> str:
             path = match.group("path")
@@ -198,7 +203,7 @@ def rewrite(versions: dict[str, str]) -> int:
 
         updated = URL_RE.sub(replace, original)
         if updated != original:
-            source.write_text(updated, encoding="utf-8")
+            source.write_bytes(updated.encode("utf-8"))
             changed_files += 1
     return changed_files
 

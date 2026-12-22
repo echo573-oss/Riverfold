@@ -85,6 +85,33 @@ class AssetVersionTests(unittest.TestCase):
         version = self._version(dirty={str(self.target)})
         self.assertTrue(version.startswith(time.strftime("%Y%m%d")))
 
+    def test_version_matches_across_lf_and_crlf(self):
+        lf_file = self.root / "lf.js"
+        crlf_file = self.root / "crlf.js"
+        lf_file.write_bytes(b"const a = 1;\nconst b = 2;\n")
+        crlf_file.write_bytes(b"const a = 1;\r\nconst b = 2;\r\n")
+        self.assertEqual(
+            script.asset_version(str(lf_file), {str(lf_file): "20261201"}, set()),
+            script.asset_version(str(crlf_file), {str(crlf_file): "20261201"}, set()),
+        )
+
+    def test_rewrite_preserves_original_line_endings(self):
+        static_dir = self.root / "static"
+        static_dir.mkdir()
+        lf_html = static_dir / "lf.html"
+        crlf_html = static_dir / "crlf.html"
+        lf_html.write_bytes(b'<script src="/static/a.js"></script>\n')
+        crlf_html.write_bytes(b'<script src="/static/a.js"></script>\r\n')
+        orig_static = script.STATIC_DIR
+        try:
+            script.STATIC_DIR = static_dir
+            changed = script.rewrite({"aion-chat/static/a.js": "20261201-abcdef"})
+        finally:
+            script.STATIC_DIR = orig_static
+        self.assertEqual(changed, 2)
+        self.assertEqual(lf_html.read_bytes(), b'<script src="/static/a.js?v=20261201-abcdef"></script>\n')
+        self.assertEqual(crlf_html.read_bytes(), b'<script src="/static/a.js?v=20261201-abcdef"></script>\r\n')
+
 
 class UrlPatternTests(unittest.TestCase):
     def test_matches_js_and_css(self):

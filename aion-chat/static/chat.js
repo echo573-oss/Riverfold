@@ -39,7 +39,7 @@ const _clientId = localStorage.getItem('aion_client_id') || (() => {
   localStorage.setItem('aion_client_id', id); return id;
 })();
 let ws = null;
-const _securityAlertUi = import('/static/security-alert.js?v=20260813-0026d1')
+const _securityAlertUi = import('/static/security-alert.js?v=20260813-482d7f')
   .then(() => globalThis.AionSecurityAlerts?.init())
   .then(() => globalThis.AionSecurityAlerts)
   .catch(() => null);
@@ -1785,7 +1785,7 @@ function _playReplayChunk(btn, token = replayToken) {
 
 
 // ── 日程管理 → 已拆分为独立页面 ──
-const _homePopups = import('/static/home-popups.js?v=20261126-4281db').then(() => window.AionHomePopups);
+const _homePopups = import('/static/home-popups.js?v=20261126-21acbc').then(() => window.AionHomePopups);
 function showAlarmPopup(data) {
   _homePopups.then(ui => ui.handleEvent({ type: 'schedule_alarm', data }));
 }

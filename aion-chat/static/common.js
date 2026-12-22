@@ -3,7 +3,7 @@
 (function () {
   const KEY = 'aion_chat_theme';
   const STYLE_ID = 'aion-theme-css';
-  const STYLE_HREF = '/static/theme.css?v=20261114-953757';
+  const STYLE_HREF = '/static/theme.css?v=20261114-b17fec';
 
   function normalizeTheme(theme) {
     return theme === 'light' ? 'light' : 'dark';
@@ -213,7 +213,7 @@ function showToast(msg) {
 let _commonWs = null;
 let _commonReconnectTimer = null;
 let _wsHandlers = {};
-const _securityAlertUi = import('/static/security-alert.js?v=20260813-0026d1')
+const _securityAlertUi = import('/static/security-alert.js?v=20260813-482d7f')
   .then(() => globalThis.AionSecurityAlerts?.init())
   .then(() => globalThis.AionSecurityAlerts)
   .catch(() => null);
@@ -322,7 +322,7 @@ function connectCommonWS(extraHandler, options = {}) {
   }
 }
 
-const _homePopups = import('/static/home-popups.js?v=20261126-4281db').then(() => window.AionHomePopups);
+const _homePopups = import('/static/home-popups.js?v=20261126-21acbc').then(() => window.AionHomePopups);
 function showAlarmPopup(data) {
   _homePopups.then(ui => ui.handleEvent({ type: 'schedule_alarm', data }));
 }

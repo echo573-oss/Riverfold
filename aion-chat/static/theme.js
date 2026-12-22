@@ -1,7 +1,7 @@
 (function () {
   const KEY = 'aion_chat_theme';
   const STYLE_ID = 'aion-theme-css';
-  const STYLE_HREF = '/static/theme.css?v=20261114-953757';
+  const STYLE_HREF = '/static/theme.css?v=20261114-b17fec';
 
   function normalizeTheme(theme) {
     return theme === 'light' ? 'light' : 'dark';
