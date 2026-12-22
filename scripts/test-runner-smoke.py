@@ -82,6 +82,9 @@ class RunnerSmokeTests(unittest.TestCase):
         (wrapper / "gradle-wrapper.jar").touch()
         (wrapper / "gradle-wrapper.properties").touch()
         (android / "local.properties").touch()
+        aar = android / "app" / "libs" / "sherpa-onnx-1.13.8.aar"
+        aar.parent.mkdir(parents=True)
+        aar.write_bytes(b"fake-aar")
         (android / "gradlew.bat").write_text("@exit /b 0\n")
         old = android / "app" / "build" / "test-results" / "testDebugUnitTest"
         old.mkdir(parents=True)
@@ -311,6 +314,96 @@ class RunnerSmokeTests(unittest.TestCase):
             self.assertFalse(psutil.pid_exists(child_pid), f"超时后子进程 {child_pid} 仍存活")
         except ImportError:
             pass
+
+    def test_require_each_target_catches_silent_zero_case_files(self):
+        self.attach_python_venv()
+        # unittest：1 个正常 + 1 个空文件
+        (self.server / "test_ut_ok.py").write_text(
+            "import unittest\nclass Ok(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+            encoding="utf-8",
+        )
+        (self.server / "test_ut_empty.py").write_text("# 无用例\n", encoding="utf-8")
+        ut_res = self.invoke("-Suite", "python", "-Filter", "test_ut_*")
+        self.assertEqual(ut_res.returncode, 1, ut_res.stdout + ut_res.stderr)
+        self.assertIn("test_ut_empty.py", ut_res.stdout)
+        self.assertIn("含空文件", ut_res.stdout)
+
+        # pytest：1 个正常 + 1 个空文件
+        (self.server / "test_pt_ok.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+        (self.server / "test_pt_empty.py").write_text("# 无用例\n", encoding="utf-8")
+        pt_res = self.invoke("-Suite", "pytest", "-Filter", "test_pt_*")
+        self.assertEqual(pt_res.returncode, 1, pt_res.stdout + pt_res.stderr)
+        self.assertIn("test_pt_empty.py", pt_res.stdout)
+        self.assertIn("含空文件", pt_res.stdout)
+
+        # node:test：1 个正常 + 1 个空文件（Node 24 默认会对空文件伪造一条 pass）
+        (self.server / "test_js_ok.js").write_text("require('node:test')('ok', () => {});\n", encoding="utf-8")
+        (self.server / "test_js_empty.js").write_text("// 空测试文件\n", encoding="utf-8")
+        js_res = self.invoke("-Suite", "js", "-Filter", "test_js_*")
+        self.assertEqual(js_res.returncode, 1, js_res.stdout + js_res.stderr)
+        self.assertIn("test_js_empty.js", js_res.stdout)
+        self.assertIn("含空文件", js_res.stdout)
+
+    def test_android_preflight_requires_sherpa_aar(self):
+        (self.scripts / "test-profiles.json").write_text(json.dumps({
+            "mainUnittest": [], "mainPytest": [], "mainJs": [], "loungePytest": [],
+        }))
+        android = self.root / "AionApp"
+        wrapper = android / "gradle" / "wrapper"
+        wrapper.mkdir(parents=True)
+        (wrapper / "gradle-wrapper.jar").touch()
+        (wrapper / "gradle-wrapper.properties").touch()
+        (android / "local.properties").touch()
+        (android / "gradlew.bat").write_text("@exit /b 0\n")
+        jdk = self.root / "fake-jdk"
+        (jdk / "bin").mkdir(parents=True)
+        for tool in ("java.exe", "javac.exe"):
+            (jdk / "bin" / tool).touch()
+
+        missing_res = self.invoke("-Profile", "fast", "-PreflightOnly", env={**os.environ, "JAVA_HOME": str(jdk)})
+        self.assertEqual(missing_res.returncode, 1, missing_res.stdout + missing_res.stderr)
+        self.assertIn("sherpa-onnx-1.13.8.aar", missing_res.stdout)
+
+        aar = android / "app" / "libs" / "sherpa-onnx-1.13.8.aar"
+        aar.parent.mkdir(parents=True)
+        aar.write_bytes(b"fake-aar")
+        ok_res = self.invoke("-Profile", "fast", "-PreflightOnly", env={**os.environ, "JAVA_HOME": str(jdk)})
+        self.assertIn("PREFLIGHT OK [Android / JVM JUnit]", ok_res.stdout)
+
+    def test_summary_records_meta_and_cleans_active_heartbeat(self):
+        (self.server / "test_meta.js").write_text("require('node:test')('meta', () => {});\n", encoding="utf-8")
+        ckpt = self.root / "ckpt-meta"
+        res = self.invoke("-Suite", "js", "-Filter", "test_meta", "-CheckpointDir", str(ckpt))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("META: commit=", res.stdout)
+        self.assertFalse((ckpt / "active.json").exists(), "运行结束后 active.json 应已清理")
+        summary = json.loads((ckpt / "summary.json").read_text(encoding="utf-8"))
+        for key in ("startedAt", "finishedAt", "exitCode", "command", "gitCommit", "gitDirty", "workspace"):
+            self.assertIn(key, summary)
+        self.assertEqual(summary["exitCode"], 0)
+        self.assertIn("test_meta", summary["command"])
+
+    def test_read_process_text_decodes_utf16le_bom(self):
+        # 从真实 run-tests.ps1 抽取 Read-ProcessText 函数本体执行，校验 UTF-16LE/BE/UTF-8 BOM 无乱码
+        runner_src = (self.scripts / "run-tests.ps1").read_text(encoding="utf-8")
+        start = runner_src.index("function Read-ProcessText(")
+        end = runner_src.index("function Invoke-Native(", start)
+        func_def = runner_src[start:end]
+        for name, data in (
+            ("u16le.txt", b"\xff\xfe" + "中文报错诊断".encode("utf-16-le")),
+            ("u16be.txt", b"\xfe\xff" + "中文报错诊断".encode("utf-16-be")),
+            ("u8bom.txt", b"\xef\xbb\xbf" + "中文报错诊断".encode("utf-8")),
+        ):
+            with self.subTest(name=name):
+                sample = self.root / name
+                sample.write_bytes(data)
+                script = f"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); {func_def}; Read-ProcessText '{sample}'"
+                res = subprocess.run(
+                    [POWERSHELL, "-NoProfile", "-Command", script],
+                    capture_output=True, encoding="utf-8", errors="replace", timeout=15,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn("中文报错诊断", res.stdout)
 
 
 if __name__ == "__main__":

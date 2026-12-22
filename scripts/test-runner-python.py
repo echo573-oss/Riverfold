@@ -29,7 +29,17 @@ def unittest_output(verbose):
         yield report
 
 
-def write_report(path, passed, failed, skipped, *, timed_out=False, failed_test=None, leaked_threads=None):
+def write_report(
+    path,
+    passed,
+    failed,
+    skipped,
+    *,
+    timed_out=False,
+    failed_test=None,
+    leaked_threads=None,
+    empty_targets=None,
+):
     payload = {
         "passed": int(passed),
         "failed": int(failed),
@@ -40,6 +50,8 @@ def write_report(path, passed, failed, skipped, *, timed_out=False, failed_test=
         payload["failed_test"] = str(failed_test)
     if leaked_threads:
         payload["leaked_threads"] = list(leaked_threads)
+    if empty_targets:
+        payload["empty_targets"] = list(empty_targets)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
@@ -162,7 +174,7 @@ class CountedResult(unittest.TextTestResult):
 class CompactResult(CountedResult):
     def _exc_info_to_string(self, err, test):
         lines = super()._exc_info_to_string(err, test).splitlines()
-        return "\n".join(lines[-8:]) + "\n"
+        return "\n".join(lines[-20:]) + "\n"
 
 
 def verify_main_isolation():
@@ -203,12 +215,18 @@ def run_unittest(args):
                 self.watchdog = watchdog
                 result_holder["result"] = self
 
+        empty_targets = []
         try:
             verify_main_isolation()
             watchdog.start("<unittest-discovery>")
             loader = unittest.TestLoader()
             modules = [name.removesuffix(".py") for name in args.targets]
-            suite = loader.loadTestsFromNames(modules)
+            suite = unittest.TestSuite()
+            for raw_name, mod_name in zip(args.targets, modules):
+                loaded = loader.loadTestsFromName(mod_name)
+                if args.require_each_target and loaded.countTestCases() == 0:
+                    empty_targets.append(raw_name)
+                suite.addTest(loaded)
             watchdog.stop()
             result = unittest.TextTestRunner(
                 stream=report,
@@ -219,28 +237,48 @@ def run_unittest(args):
         except Exception as exc:
             watchdog.stop()
             print(f"unittest 初始化失败：{type(exc).__name__}: {exc}", file=report)
+            report.flush()
+            write_report(args.report, 0, 1, 0, failed_test="<unittest-init>")
             return 1
         finally:
             watchdog.stop()
 
         failed = len(result.failures) + len(result.errors) + len(result.unexpectedSuccesses)
         skipped = len(result.skipped) + len(result.expectedFailures)
+        if empty_targets:
+            for item in empty_targets:
+                print(f"EMPTY: {item} 未收集到任何用例", file=report)
+            report.flush()
         leaked = detect_leaked_threads()
         if leaked:
             print(f"LEAK: 存在未退出的非守护线程：{', '.join(leaked)}", file=report)
             report.flush()
+            try:
+                sys.stdout.flush()
+                sys.stderr.flush()
+            except Exception:
+                pass
             write_report(
                 args.report,
                 result.success_count,
                 max(1, failed + 1),
                 skipped,
                 leaked_threads=leaked,
+                empty_targets=empty_targets or None,
             )
             terminate_child_processes()
             os._exit(125)
 
     # 子测试或类级 fixture 错误不一定与 testsRun 一一对应，成功数由框架回调计数。
-    write_report(args.report, result.success_count, failed, skipped)
+    write_report(
+        args.report,
+        result.success_count,
+        failed,
+        skipped,
+        empty_targets=empty_targets or None,
+    )
+    if empty_targets:
+        return 1
     return 0 if result.wasSuccessful() else 1
 
 
@@ -251,6 +289,12 @@ def run_pytest(args):
         verify_main_isolation()
 
     live_counts = {"passed": 0, "failed": 0, "skipped": 0}
+    collected_files = set()
+    empty_targets = []
+    target_paths = {
+        raw: os.path.normcase(str((Path.cwd() / raw).resolve()))
+        for raw in args.targets
+    }
     watchdog = CaseWatchdog(
         args.test_timeout,
         args.report,
@@ -263,6 +307,12 @@ def run_pytest(args):
         def pytest_pycollect_makeitem(self, name, obj):
             if args.mode == "pytest" and isinstance(obj, type) and issubclass(obj, unittest.TestCase):
                 return []
+
+        def pytest_collection_modifyitems(self, session, config, items):
+            for item in items:
+                item_path = getattr(item, "path", None)
+                if item_path is not None:
+                    collected_files.add(os.path.normcase(str(Path(item_path).resolve())))
 
         @pytest.hookimpl(wrapper=True)
         def pytest_report_teststatus(self):
@@ -296,8 +346,14 @@ def run_pytest(args):
             passed = len(stats.get("passed", ()))
             failed = sum(len(stats.get(key, ())) for key in ("failed", "error"))
             skipped = sum(len(stats.get(key, ())) for key in ("skipped", "xfailed", "xpassed"))
+            if args.require_each_target:
+                for raw, resolved in target_paths.items():
+                    if resolved not in collected_files:
+                        empty_targets.append(raw)
+                for raw in empty_targets:
+                    print(f"EMPTY: {raw} 未收集到任何用例", file=sys.stderr, flush=True)
             live_counts.update(passed=passed, failed=failed, skipped=skipped)
-            write_report(args.report, passed, failed, skipped)
+            write_report(args.report, passed, failed, skipped, empty_targets=empty_targets or None)
 
     options = ["-p", "no:cacheprovider", "--basetemp", str(args.report.with_suffix(".tmp"))]
     if args.verbose:
@@ -315,15 +371,23 @@ def run_pytest(args):
     leaked = detect_leaked_threads()
     if leaked:
         print(f"LEAK: 存在未退出的非守护线程：{', '.join(leaked)}", file=sys.stderr, flush=True)
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except Exception:
+            pass
         write_report(
             args.report,
             live_counts["passed"],
             max(1, live_counts["failed"] + 1),
             live_counts["skipped"],
             leaked_threads=leaked,
+            empty_targets=empty_targets or None,
         )
         terminate_child_processes()
         os._exit(125)
+    if empty_targets:
+        return 1
     return code
 
 
@@ -333,6 +397,7 @@ def main():
     parser.add_argument("report", type=Path)
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--fail-fast", action="store_true")
+    parser.add_argument("--require-each-target", action="store_true")
     parser.add_argument(
         "--test-timeout",
         type=int,
