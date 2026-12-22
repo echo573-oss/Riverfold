@@ -115,9 +115,11 @@ class MemoryEvidenceTests(unittest.IsolatedAsyncioTestCase):
         from routes import chat, chatroom
         import schedule
 
+        import database
         async with self.connect() as db:
             await db.execute("ALTER TABLE messages ADD COLUMN attachments TEXT DEFAULT '[]'")
             await db.execute('CREATE TABLE conversations (id TEXT, updated_at REAL)')
+            await database.ensure_sync_events(db)
             await db.commit()
         async def process(text, **kwargs):
             return text
@@ -149,8 +151,9 @@ class MemoryEvidenceTests(unittest.IsolatedAsyncioTestCase):
                         row = await (await db.execute("SELECT content FROM messages WHERE id LIKE '%memory_reply'")).fetchone()
                     self.assertEqual(row[0], '找到了，是星河面馆。')
                 else:
+                    stack.enter_context(patch.object(chatroom, 'get_db', self.connect))
                     stack.enter_context(patch.object(chatroom, '_stream_connor_model', stream))
-                    stack.enter_context(patch.object(chatroom, '_load_room_and_messages', AsyncMock(return_value=({},[]))))
+                    stack.enter_context(patch.object(chatroom, '_load_room_and_messages', AsyncMock(return_value=({'id': 'private', 'type': 'connor_1v1'}, []))))
                     stack.enter_context(patch.object(chatroom, '_complete_chatroom_memory_search_status', AsyncMock()))
                     save = stack.enter_context(patch.object(chatroom, '_save_msg', AsyncMock()))
                     await chatroom._chatroom_memory_search('private','connor','test',{'requests':[search.MemorySearchRequest('店名')], 'original_question':'那家店叫什么？'})

@@ -132,7 +132,7 @@ test('native final reply replaces a stalled streaming row and ignores late strea
 
 test('failed AI message retains regenerate/delete actions without voice replay', () => {
   const ctx = harness();
-  Object.assign(ctx, { crMsgFeedbackHtml: () => '', esc: String });
+  Object.assign(ctx, { currentRoom: { id: 'r', type: 'group' }, crMsgFeedbackHtml: () => '', esc: String });
   vm.runInContext(extract('crMsgMenuHtml', 'function crCanRateAiMsg'), ctx);
   vm.runInContext(extract('crMsgSenderLineHtml', 'function crEnsureMsgMenu'), ctx);
   const html = ctx.crMsgSenderLineHtml('aion', 'AI', 'failed', {

@@ -82,7 +82,7 @@ class CodexVerbosityCommandAndLoggingTests(unittest.IsolatedAsyncioTestCase):
         seen = {}
 
         async def fake_call_codex_cli(messages, model, meta=None, temperature=None, max_tokens=None,
-                                      reasoning_effort=None, verbosity=None):
+                                      reasoning_effort=None, verbosity=None, include_audio=False):
             seen["reasoning_effort"] = reasoning_effort
             seen["verbosity"] = verbosity
             yield "hi"
