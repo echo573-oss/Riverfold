@@ -100,3 +100,13 @@ test_chat_regenerate | Ran 2 tests | RESULT: PASS (6.72s) |
 - 本分支（含 test_private_reply_entries）：267 个用例，255 通过，11 期望失败，1 失败：test_active_memory_recall.ActiveMemoryRecallTests.test_aion_group_context_recalls_only_main_memory（residents.IdentityError）
 - 基线 1aac3eb，同一清单、同一运行器、同一进程：Ran 256 tests，FAILED (errors=1, expected failures=14)，同一用例同一错误
 - 该文件单独跑：15 个用例全部通过（见上）
+
+## 与 B3（origin/kiro/chat-b3-room-sync-5c8c9a96 @ 65b337f）试合并后的工作树
+test_chat_behavior_golden | Ran 35 tests | RESULT: PASS (64.40s) |
+test_private_reply_entries | Ran 9 tests | RESULT: PASS (26.15s) |
+test_resident_context | Ran 1 test | RESULT: PASS (13.25s) |
+test_private_sync | Ran 15 tests | RESULT: PASS (12.59s) |
+test_room_sync | Ran 17 tests | RESULT: PASS (70.35s) |
+test_chat_stream_safety | Ran 5 tests | RESULT: PASS (5.94s) |
+test_reply_postprocess_safety | Ran 6 tests | RESULT: PASS (6.32s) |
+test_guard_check | Ran 12 tests | RESULT: PASS (2.82s) |

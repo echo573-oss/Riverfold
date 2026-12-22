@@ -3,7 +3,7 @@
 - 日期：2026-12-22
 - 分支：`kiro/chat-b1-private-reply-d286c54f`，独立工作树，从 `origin/main` @ `1aac3eb`（含 B0 合并）开出。
 - 范围：`aion-chat/routes/chat.py` 的私聊发送、编辑重发、重新生成，以及对应测试资产。没有动房间回复核心、前端、数据库表结构和真实数据；没有合并 main，没有部署。
-- 并行：B3 在自己的工作树施工，本分支没有碰它。交付时 B3 分支还没有新提交，也没有推送（见第七节）。
+- 并行：B3 在自己的工作树施工，本分支没有碰它。B3 已推送，与本分支试合并无冲突（见第七节）。
 - 本说明即施工台账。缺陷与待裁决的权威登记在 `test_chat_behavior_golden.py` 的 `KNOWN_DEFECTS` / `PENDING`。
 
 ## 一、结论
@@ -124,12 +124,17 @@ O1、P2、P3、S1～S6、H1～H4 都照原样保留，金样逐字没变。
 - 在临时工作树里把它合进本分支试了一次，没有冲突。合并后跑了 6 个测试文件，都通过：
   - `test_chat_behavior_golden`、`test_private_reply_entries`、`test_resident_context`；
   - `test_dtmaas_models`、`test_private_sync`、`test_chat_regenerate`。
-- B3 分支还没有提交。合并时可能和 B3 一起改到的文件，以及要核对的地方：
-  - `test_chat_behavior_golden.py`：本分支改了 `_private_scenarios` 末尾、`KNOWN_DEFECTS` 里 K5～K8 和新增的 K16、`PENDING` 里的 P1 和 P4、对应的用例。B3 预计改 K1～K3，中间隔着 K4，文本合并应能自动完成。合并后要跑一次本模块，确认三面金样都对得上。
-  - `test_chat_behavior_golden.json`：本分支只重录了 `private` 一面，用脚本核对过 `lumi`、`group` 两面逐字没变。B3 重录房间两面，与本分支不重叠。
-  - `scripts/test-profiles.json`：本分支在 `test_chat_behavior_golden.py` 后面加了一行。如果 B3 在同一位置也加了一行，手工合并即可。
-  - `test_chat_stream_safety.py`：现在按文件计数，房间是 3 个。B2 合并 Lumi 单聊时要把房间的数字改掉，B3 不受影响。
-- 本分支没有改共享模块的接口。`text_command_logging`、`generation_control`、`private_messages`、`sync_log` 都没有动。
+- B3 在本分支推送前推送了 `origin/kiro/chat-b3-room-sync-5c8c9a96` @ `65b337f`，包含两个提交，修 K1～K3。
+- 两边共同改到的文件只有三个：`test_chat_behavior_golden.py`、`test_chat_behavior_golden.json`、`scripts/test-profiles.json`。
+  - B3 没有改金样的 `private` 一面。本分支没有改 `lumi`、`group` 两面，用脚本核对过逐字没变。
+  - 本分支没有改 `routes/chatroom.py`，也没有改 B3 动到的任何业务模块。
+- 本分支与 B3 试合并：`git merge-tree` 无冲突。在临时工作树里实际合并后，跑了 8 个测试文件，全部通过：
+  - `test_chat_behavior_golden`、`test_private_reply_entries`、`test_resident_context`、`test_private_sync`；
+  - `test_room_sync`、`test_chat_stream_safety`、`test_reply_postprocess_safety`、`test_guard_check`。
+- 合并后的登记：缺陷剩 K4、K9、K10、K16，待裁决剩 P2、P3、P4，期望失败 6 个；快测清单同时包含两边新增的测试。
+- B1、B3 先后进 main 都可以。后合进去的一方合并后重跑上面这 8 个文件。
+- 本分支没有改共享模块的接口：`text_command_logging`、`generation_control`、`private_messages`、`sync_log`、`room_messages` 都没有动。
+- `test_chat_stream_safety.py` 现在按文件计数，房间是 3 个。B2 合并 Lumi 单聊时要把这个数字改掉。
 
 ## 八、独立复审条件
 
