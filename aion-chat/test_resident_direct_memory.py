@@ -335,6 +335,74 @@ class DirectPrivacyCanaryTests(_MemoryCase):
                                               settings={}, location_config={}, location_status={}, camera_config={},
                                               digest_anchor={})
 
+    async def test_sentinel_group_reads_require_aion_presence(self):
+        """反例测试：岚离开群聊后的群聊消息，不得进入哨兵最近记录或岚的最后发言时间。"""
+        before_leave = await self.say("g", "user", "岚在场时的群聊消息")
+        async with self.connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            await scenes.leave(db, "g", AION)
+            await db.commit()
+        after_leave = await self.say("g", "user", "岚离场后的群聊秘密")
+        await self.say("g", CONNOR, "乙在岚离场后回应")
+        [(before_ts,)] = await self.rows("SELECT created_at FROM chatroom_messages WHERE id=?", (before_leave,))
+        [(after_ts,)] = await self.rows("SELECT created_at FROM chatroom_messages WHERE id=?", (after_leave,))
+        # 确保离场后的消息时间戳严格更新，能抓住“按房型取最新群聊”的旧缺陷。
+        async with self.connect() as db:
+            await db.execute("UPDATE chatroom_messages SET created_at=? WHERE id=?", (before_ts + 60.0, after_leave))
+            await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id='g'", (before_ts + 60.0,))
+            await db.commit()
+        text = await camera.async_get_recent_aion_timeline_text(limit=50)
+        self.assertIn("岚在场时的群聊消息", text)
+        self.assertNotIn("岚离场后的群聊秘密", text)
+        self.assertNotIn("乙在岚离场后回应", text)
+        self.assertLess(await camera.async_get_last_aion_timeline_user_msg_time(), before_ts + 60.0)
+
+    async def test_future_letters_group_expand_requires_reader_presence(self):
+        """反例测试：未来信与《河》展开群聊消息时，必须核对读者在锚点及前后文均在场。"""
+        from future_letters import aionshome_adapter
+        host = aionshome_adapter.AionsHomeFutureLettersHost()
+        msg_both = await self.say("g", "user", "两人都在场时的群聊")
+        async with self.connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            await scenes.leave(db, "g", AION)
+            await db.commit()
+        msg_no_aion = await self.say("g", "user", "岚离场后的群聊内容")
+        async with self.connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            await scenes.leave(db, "g", CONNOR)
+            await db.commit()
+        msg_neither = await self.say("g", "user", "两人都离场后的群聊内容")
+        async with database.get_db() as db:
+            db.row_factory = aiosqlite.Row
+            # 1. 不在场锚点直接拒绝
+            res_aion_absent = await host._expand_single_chat_source(db, actor_id=AION, kind="chatroom", msg_id=msg_no_aion)
+            self.assertEqual(res_aion_absent["status"], "forbidden")
+            res_connor_absent = await host._expand_single_chat_source(db, actor_id=CONNOR, kind="chatroom", msg_id=msg_neither)
+            self.assertEqual(res_connor_absent["status"], "forbidden")
+            # 2. 在场锚点可展开，但前后文不得越界带出离场后的消息
+            res_aion_ok = await host._expand_single_chat_source(
+                db, actor_id=AION, kind="chatroom", msg_id=msg_both, before_n=5, after_n=5)
+            self.assertEqual(res_aion_ok["status"], "resolved")
+            aion_text = json.dumps(res_aion_ok["messages"], ensure_ascii=False)
+            self.assertIn("两人都在场时的群聊", aion_text)
+            self.assertNotIn("岚离场后的群聊内容", aion_text)
+            self.assertNotIn("两人都离场后的群聊内容", aion_text)
+            res_connor_ok = await host._expand_single_chat_source(
+                db, actor_id=CONNOR, kind="chatroom", msg_id=msg_no_aion, before_n=5, after_n=5)
+            self.assertEqual(res_connor_ok["status"], "resolved")
+            connor_text = json.dumps(res_connor_ok["messages"], ensure_ascii=False)
+            self.assertIn("岚离场后的群聊内容", connor_text)
+            self.assertNotIn("两人都离场后的群聊内容", connor_text)
+        # 3. 《河》来源展开同样核对岚的在场资格（锚点与前后文）
+        river_res = await host._river_expand_sources({"refs": [f"chatroom:{msg_both}", f"chatroom:{msg_no_aion}"]})
+        self.assertTrue(river_res["ok"])
+        self.assertIn("两人都在场时的群聊", json.dumps(river_res["resolved_segments"], ensure_ascii=False))
+        self.assertNotIn("岚离场后的群聊内容", json.dumps(river_res["resolved_segments"], ensure_ascii=False))
+        self.assertEqual(
+            [(u["ref"], u["status"]) for u in river_res["unresolved_refs"]],
+            [(f"chatroom:{msg_no_aion}", "forbidden")],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import json
 import resident_scenes as scenes
+import residents
 import re
 import secrets
 import sqlite3
@@ -461,26 +462,38 @@ class AionsHomeFutureLettersHost:
             )).fetchone()
             if not anchor:
                 return {"ok": False, "ref": ref, "status": "not_found", "available": False, "reason": "未在聊天室库中找到该消息 ID"}
-            # 角色权限隔离：岚只读群聊，Lumi 可读群聊和自己的 1v1；单聊对象以成员表为准，别的居民的单聊谁也不读。
+            # 角色权限隔离：岚只读自己在场的群聊，Lumi 可读自己在场的群聊和自己的 1v1；单聊与群聊在场均以成员表为准。
             if anchor["room_type"] == scenes.DIRECT and not await scenes.owns_direct(db, anchor["window_id"], actor_id):
                 return {"ok": False, "ref": ref, "status": "forbidden", "available": False, "reason": "无权读取他人私聊窗口"}
+            member_clause = ""
+            if await scenes.has_members(db):
+                member_clause = f" AND {scenes.history_filter(actor_id)}"
+                visible_anchor = await (await db.execute(
+                    "SELECT 1 FROM chatroom_messages m JOIN chatroom_rooms r ON r.id = m.room_id "
+                    f"WHERE m.id = ?{member_clause}",
+                    (msg_id,),
+                )).fetchone()
+                if not visible_anchor:
+                    return {"ok": False, "ref": ref, "status": "forbidden", "available": False, "reason": "无权读取不在场期间的聊天室消息"}
             prev_rows = list(reversed(await (await db.execute(
-                """
-                SELECT rowid AS _rowid, id, room_id AS window_id, sender, content, attachments, created_at
-                FROM chatroom_messages
-                WHERE room_id = ? AND sender IN ('user', 'aion', 'connor')
-                  AND (created_at < ? OR (created_at = ? AND rowid < ?))
-                ORDER BY created_at DESC, rowid DESC LIMIT ?
+                f"""
+                SELECT m.rowid AS _rowid, m.id, m.room_id AS window_id, m.sender, m.content, m.attachments, m.created_at
+                FROM chatroom_messages m
+                JOIN chatroom_rooms r ON r.id = m.room_id
+                WHERE m.room_id = ? AND m.sender IN ('user', 'aion', 'connor'){member_clause}
+                  AND (m.created_at < ? OR (m.created_at = ? AND m.rowid < ?))
+                ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?
                 """,
                 (anchor["window_id"], anchor["created_at"], anchor["created_at"], anchor["_rowid"], before_n),
             )).fetchall())) if before_n > 0 else []
             next_rows = list(await (await db.execute(
-                """
-                SELECT rowid AS _rowid, id, room_id AS window_id, sender, content, attachments, created_at
-                FROM chatroom_messages
-                WHERE room_id = ? AND sender IN ('user', 'aion', 'connor')
-                  AND (created_at > ? OR (created_at = ? AND rowid > ?))
-                ORDER BY created_at ASC, rowid ASC LIMIT ?
+                f"""
+                SELECT m.rowid AS _rowid, m.id, m.room_id AS window_id, m.sender, m.content, m.attachments, m.created_at
+                FROM chatroom_messages m
+                JOIN chatroom_rooms r ON r.id = m.room_id
+                WHERE m.room_id = ? AND m.sender IN ('user', 'aion', 'connor'){member_clause}
+                  AND (m.created_at > ? OR (m.created_at = ? AND m.rowid > ?))
+                ORDER BY m.created_at ASC, m.rowid ASC LIMIT ?
                 """,
                 (anchor["window_id"], anchor["created_at"], anchor["created_at"], anchor["_rowid"], after_n),
             )).fetchall()) if after_n > 0 else []
@@ -878,6 +891,20 @@ class AionsHomeFutureLettersHost:
                             "reason": "跳过他人 1v1 私聊窗口引用",
                         })
                         continue
+                    if await scenes.has_members(db):
+                        visible_row = await (await db.execute(
+                            "SELECT 1 FROM chatroom_messages m JOIN chatroom_rooms r ON r.id = m.room_id "
+                            f"WHERE m.id = ? AND {scenes.history_filter(residents.PRIMARY, scenes.GROUP)}",
+                            (mid,),
+                        )).fetchone()
+                        if not visible_row:
+                            unresolved_refs.append({
+                                "ref": ref,
+                                "status": "forbidden",
+                                "available": False,
+                                "reason": "无权读取不在场期间的群聊消息",
+                            })
+                            continue
                     key = ("chatroom", str(row["window_id"]))
                     grp = anchors_by_window.setdefault(
                         key,
@@ -956,24 +983,30 @@ class AionsHomeFutureLettersHost:
                             (wid, last_a["created_at"], last_a["created_at"], last_a["_rowid"], after_n),
                         )).fetchall()) if after_n > 0 else []
                     else:
+                        river_member_clause = (
+                            f" AND {scenes.history_filter(residents.PRIMARY, scenes.GROUP)}"
+                            if await scenes.has_members(db) else ""
+                        )
                         prev_rows = list(reversed(await (await db.execute(
-                            """
-                            SELECT rowid AS _rowid, id, sender, content, attachments, created_at
-                            FROM chatroom_messages
-                            WHERE room_id = ? AND sender IN ('user', 'aion', 'connor')
-                              AND (created_at < ? OR (created_at = ? AND rowid < ?))
-                            ORDER BY created_at DESC, rowid DESC LIMIT ?
+                            f"""
+                            SELECT m.rowid AS _rowid, m.id, m.sender, m.content, m.attachments, m.created_at
+                            FROM chatroom_messages m
+                            JOIN chatroom_rooms r ON r.id = m.room_id
+                            WHERE m.room_id = ? AND m.sender IN ('user', 'aion', 'connor'){river_member_clause}
+                              AND (m.created_at < ? OR (m.created_at = ? AND m.rowid < ?))
+                            ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?
                             """,
                             (wid, first_a["created_at"], first_a["created_at"], first_a["_rowid"], before_n),
                         )).fetchall())) if before_n > 0 else []
                         mid_rows = list(await (await db.execute(
-                            """
-                            SELECT rowid AS _rowid, id, sender, content, attachments, created_at
-                            FROM chatroom_messages
-                            WHERE room_id = ? AND sender IN ('user', 'aion', 'connor')
-                              AND (created_at > ? OR (created_at = ? AND rowid >= ?))
-                              AND (created_at < ? OR (created_at = ? AND rowid <= ?))
-                            ORDER BY created_at ASC, rowid ASC
+                            f"""
+                            SELECT m.rowid AS _rowid, m.id, m.sender, m.content, m.attachments, m.created_at
+                            FROM chatroom_messages m
+                            JOIN chatroom_rooms r ON r.id = m.room_id
+                            WHERE m.room_id = ? AND m.sender IN ('user', 'aion', 'connor'){river_member_clause}
+                              AND (m.created_at > ? OR (m.created_at = ? AND m.rowid >= ?))
+                              AND (m.created_at < ? OR (m.created_at = ? AND m.rowid <= ?))
+                            ORDER BY m.created_at ASC, m.rowid ASC
                             """,
                             (
                                 wid,
@@ -982,12 +1015,13 @@ class AionsHomeFutureLettersHost:
                             ),
                         )).fetchall())
                         next_rows = list(await (await db.execute(
-                            """
-                            SELECT rowid AS _rowid, id, sender, content, attachments, created_at
-                            FROM chatroom_messages
-                            WHERE room_id = ? AND sender IN ('user', 'aion', 'connor')
-                              AND (created_at > ? OR (created_at = ? AND rowid > ?))
-                            ORDER BY created_at ASC, rowid ASC LIMIT ?
+                            f"""
+                            SELECT m.rowid AS _rowid, m.id, m.sender, m.content, m.attachments, m.created_at
+                            FROM chatroom_messages m
+                            JOIN chatroom_rooms r ON r.id = m.room_id
+                            WHERE m.room_id = ? AND m.sender IN ('user', 'aion', 'connor'){river_member_clause}
+                              AND (m.created_at > ? OR (m.created_at = ? AND m.rowid > ?))
+                            ORDER BY m.created_at ASC, m.rowid ASC LIMIT ?
                             """,
                             (wid, last_a["created_at"], last_a["created_at"], last_a["_rowid"], after_n),
                         )).fetchall()) if after_n > 0 else []
