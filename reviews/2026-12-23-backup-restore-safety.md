@@ -1,7 +1,7 @@
 # Riverfold 数据备份与恢复安全专项收口：验收回执
 
 - **日期**：2026-12-23
-- **分支与工作树**：`fix/backup-restore-safety-20261223`（自最新 `main` @ `2255612` 开出，独立 worktree `D:\AionsHome-wt\backup-safety-20261223`）
+- **分支与工作树**：`fix/backup-restore-safety-20261223`（自最新 `main` @ `2255612` 开出，独立 worktree）
 - **范围与边界**：仅处理真实数据备份与恢复安全缺陷，以及架构施工台账（B4/B5 冻结与 B7 按收益拆分原则）登记；**未修改**聊天业务核心、B6、数据库 schema、既有备份包 `format: 1` 格式、归巢（homecoming）协议、静态资源及现役 `aion-chat/data/` 真实数据。未合并 `main`，未部署，未重启现役服务。
 
 ---
