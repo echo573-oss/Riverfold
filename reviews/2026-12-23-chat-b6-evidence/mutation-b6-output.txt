@@ -1,0 +1,38 @@
+P1 [房型] 单聊房成员核对放过原主槽：拦住（test_resident_direct.DirectRoomTests.test_invalid_direct_rooms_are_refused_without_leftovers）
+P2 [分派] 所有单聊都交给 Lumi 回复：拦住（test_resident_direct.DirectReplyTests.test_each_resident_answers_in_its_own_window）
+P3 [分派] Lumi 单聊不再走她原来的入口：拦住（test_resident_direct.DirectReplyTests.test_lumi_direct_chat_still_uses_its_own_path）
+P4 [场景] 新居民不能在单聊里发言：拦住（test_resident_direct.DirectReplyTests.test_each_resident_answers_in_its_own_window）
+P5 [场景] 新居民单聊写成群聊说明：拦住（test_resident_direct.DirectReplyTests.test_each_resident_answers_in_its_own_window）
+P6 [场景] 新居民单聊读进群聊记录：拦住（test_resident_direct_memory.DirectPrivacyCanaryTests.test_direct_prompt_reads_only_its_own_window_and_admissible_memories）
+P7 [时间线] 新居民的单聊来源又只给原第二槽：拦住（test_resident_direct.DirectReplyTests.test_window_only_reads_its_own_records）
+P8 [时间线] 单聊来源不按在场核对（按房型读全部单聊）：拦住（test_resident_direct_memory.DirectPrivacyCanaryTests.test_direct_canaries_do_not_reach_side_paths）
+P9 [记忆受众] 本人单聊记下的事回不到本人单聊：拦住（test_resident_direct_memory.DirectMemoryTests.test_a_note_in_a_direct_room_stays_with_the_resident）
+P10 [记忆受众] 单聊来源的记忆能带进任何房间：拦住（test_resident_direct_memory.DirectMemoryTests.test_a_note_in_a_direct_room_stays_with_the_resident）
+P11 [记忆受众] 同上，圆桌提示词也要拦住：拦住（test_resident_direct_memory.DirectPrivacyCanaryTests.test_direct_canaries_do_not_reach_other_prompts）
+P12 [整理] 单聊与群聊混在一批整理：拦住（test_resident_direct_memory.DirectMemoryTests.test_digest_takes_one_scene_per_batch）
+P13 [整理] 一种场景攒不够就压住另一种：拦住（test_resident_direct_memory.DirectMemoryTests.test_a_scene_short_of_the_minimum_does_not_hold_back_the_other）
+P14 [活跃窗口] 新居民单聊算成 Lumi 的活跃窗口：拦住（test_resident_direct.DirectBoundaryTests.test_resident_window_is_not_lumis_window）
+P15 [整理计时] 新居民单聊给 Lumi 的自动整理计时：拦住（test_resident_direct.DirectBoundaryTests.test_resident_window_is_not_lumis_window）
+P16 [提醒] 新居民的提醒不带登记的名字：拦住（test_resident_direct.DirectLifecycleTests.test_stop_regenerate_edit_resend_and_replay）
+P17 [互动玩法] 新居民单聊里能开互动玩法：拦住（test_resident_direct.DirectBoundaryTests.test_lumi_only_entries_refuse_resident_rooms）
+P18 [生活日记] 新居民单聊里主人的话记进生活日记：拦住（test_resident_direct_memory.DirectPrivacyCanaryTests.test_direct_canaries_do_not_reach_side_paths）
+P19 [正式私聊] Lumi 的正式私聊列表按房型列出所有单聊：拦住（test_resident_direct_memory.DirectPrivacyCanaryTests.test_direct_canaries_do_not_reach_side_paths）
+P20 [正式私聊] 按窗口读 Lumi 正式私聊时不核对是不是她的：拦住（test_resident_direct_memory.DirectPrivacyCanaryTests.test_direct_canaries_do_not_reach_side_paths）
+P21 [搜索] 搜索的“Lumi 私聊”筛选混进别的居民的单聊：拦住（test_resident_direct_memory.DirectPrivacyCanaryTests.test_direct_canaries_do_not_reach_side_paths）
+P22 [人格演化] 人格演化按房型读单聊：拦住（test_resident_direct_memory.DirectPrivacyCanaryTests.test_direct_canaries_do_not_reach_side_paths）
+P23 [朋友圈] 朋友圈上下文按房型读单聊：拦住（test_resident_direct_memory.DirectPrivacyCanaryTests.test_direct_canaries_do_not_reach_side_paths）
+P24 [哨兵] 哨兵记录取最近更新的任意单聊：拦住（test_resident_direct_memory.DirectPrivacyCanaryTests.test_direct_canaries_do_not_reach_side_paths）
+P24b [哨兵] 哨兵的最后发言时间取最近更新的任意单聊：拦住（test_resident_direct_memory.DirectPrivacyCanaryTests.test_direct_canaries_do_not_reach_side_paths）
+P25 [Lumi 整理] Lumi 整理出的记忆记到最近更新的任意单聊名下：拦住（test_resident_direct_memory.DirectPrivacyCanaryTests.test_lumis_digest_never_reads_resident_direct_rooms）
+P26 [未来信] 随机回忆按房型抽单聊：拦住（test_resident_direct_memory.DirectPrivacyCanaryTests.test_future_letters_never_sample_or_expand_resident_direct_rooms）
+P27 [未来信] 原文展开退回旧规则：Lumi 能读任何单聊：拦住（test_resident_direct_memory.DirectPrivacyCanaryTests.test_future_letters_never_sample_or_expand_resident_direct_rooms）
+J1 [页面流式] 新居民的流事件画成 Lumi 的气泡：拦住（test_chatroom_resident_direct_ui.js）
+J2 [页面入口] 收起专属入口的那条规则没了：拦住（test_resident_direct_browser.js）
+J3 [页面入口] 新居民单聊按完整权限显示入口：拦住（test_resident_direct_browser.js）
+J4 [页面入口] 记忆库入口漏了标记：拦住（test_resident_direct_browser.js）
+J5 [页面样式] 新居民气泡不再沿用伴侣那一档：拦住（test_resident_direct_browser.js）
+J6 [生成控制] 停止时认不出新居民正在生成的消息：拦住（test_chatroom_resident_direct_ui.js）
+C1 [对照] 只加一行注释，不应被拦住：未拦住（test_resident_direct）
+C2 [对照] 只加一行注释，不应被拦住：未拦住（test_chatroom_resident_direct_ui.js）
+结果：36/36 与预期一致
+用时 275 秒（2026-12-23）

@@ -1,0 +1,210 @@
+﻿baseline bdd6dae 2026-12-23T16:13:29.0800749+08:00
+=== test_room_direct_reply
+
+== 主站 / unittest ==
+----------------------------------------------------------------------
+Ran 8 tests in 34.164s
+
+OK
+
+
+模块            通过 失败 跳过 耗时     状态
+--            -- -- -- --     --
+主站 / unittest  8  0  0 38.88s 通过
+
+
+META: commit=bdd6dae dirty=false started=2026-12-23T16:13:29.5750844+08:00 exit=0
+RESULT: PASS (39.61s)
+=== test_resident_group
+
+== 主站 / unittest ==
+----------------------------------------------------------------------
+Ran 15 tests in 37.151s
+
+OK
+
+
+模块            通过 失败 跳过 耗时     状态
+--            -- -- -- --     --
+主站 / unittest 15  0  0 38.46s 通过
+
+
+META: commit=bdd6dae dirty=false started=2026-12-23T16:14:09.6424040+08:00 exit=0
+RESULT: PASS (39.01s)
+=== test_resident_memory
+
+== 主站 / unittest ==
+----------------------------------------------------------------------
+Ran 14 tests in 29.550s
+
+OK
+
+
+模块            通过 失败 跳过 耗时     状态
+--            -- -- -- --     --
+主站 / unittest 14  0  0 31.97s 通过
+
+
+META: commit=bdd6dae dirty=false started=2026-12-23T16:14:49.2064129+08:00 exit=0
+RESULT: PASS (32.55s)
+=== test_resident_audience
+
+== 主站 / unittest ==
+----------------------------------------------------------------------
+Ran 10 tests in 22.206s
+
+OK
+
+
+模块            通过 失败 跳过 耗时     状态
+--            -- -- -- --     --
+主站 / unittest 10  0  0 23.43s 通过
+
+
+META: commit=bdd6dae dirty=false started=2026-12-23T16:15:22.2186539+08:00 exit=0
+RESULT: PASS (24.01s)
+=== test_residents
+
+== 主站 / unittest ==
+----------------------------------------------------------------------
+Ran 15 tests in 70.873s
+
+OK
+
+
+模块            通过 失败 跳过 耗时     状态
+--            -- -- -- --     --
+主站 / unittest 15  0  0 72.24s 通过
+
+
+META: commit=bdd6dae dirty=false started=2026-12-23T16:15:46.6735160+08:00 exit=0
+RESULT: PASS (72.89s)
+=== test_resident_runtime
+
+== 主站 / unittest ==
+----------------------------------------------------------------------
+Ran 13 tests in 0.094s
+
+OK
+
+
+模块            通过 失败 跳过 耗时    状态
+--            -- -- -- --    --
+主站 / unittest 13  0  0 4.63s 通过
+
+
+META: commit=bdd6dae dirty=false started=2026-12-23T16:17:00.0299328+08:00 exit=0
+RESULT: PASS (5.22s)
+=== test_resident_context
+
+== 主站 / unittest ==
+----------------------------------------------------------------------
+Ran 1 test in 7.723s
+
+OK
+
+
+模块            通过 失败 跳过 耗时    状态
+--            -- -- -- --    --
+主站 / unittest  1  0  0 8.71s 通过
+
+
+META: commit=bdd6dae dirty=false started=2026-12-23T16:17:05.7040706+08:00 exit=0
+RESULT: PASS (9.34s)
+=== test_resident_life_rooms
+
+== 主站 / unittest ==
+----------------------------------------------------------------------
+Ran 7 tests in 16.522s
+
+OK
+
+
+模块            通过 失败 跳过 耗时     状态
+--            -- -- -- --     --
+主站 / unittest  7  0  0 17.78s 通过
+
+
+META: commit=bdd6dae dirty=false started=2026-12-23T16:17:15.5099846+08:00 exit=0
+RESULT: PASS (18.43s)
+=== test_resident_compat_drill
+
+== 主站 / unittest ==
+----------------------------------------------------------------------
+Ran 4 tests in 100.682s
+
+OK
+
+
+模块            通过 失败 跳过 耗时      状态
+--            -- -- -- --      --
+主站 / unittest  4  0  0 101.94s 通过
+
+
+META: commit=bdd6dae dirty=false started=2026-12-23T16:17:34.3518796+08:00 exit=0
+RESULT: PASS (102.51s)
+=== test_scene_membership
+
+== 主站 / unittest ==
+----------------------------------------------------------------------
+Ran 6 tests in 27.703s
+
+OK
+
+
+模块            通过 失败 跳过 耗时     状态
+--            -- -- -- --     --
+主站 / unittest  6  0  0 29.07s 通过
+
+
+META: commit=bdd6dae dirty=false started=2026-12-23T16:19:17.4363770+08:00 exit=0
+RESULT: PASS (29.74s)
+=== test_scene_migration
+
+== 主站 / unittest ==
+----------------------------------------------------------------------
+Ran 14 tests in 56.477s
+
+OK
+
+
+模块            通过 失败 跳过 耗时     状态
+--            -- -- -- --     --
+主站 / unittest 14  0  0 57.72s 通过
+
+
+META: commit=bdd6dae dirty=false started=2026-12-23T16:19:47.6388690+08:00 exit=0
+RESULT: PASS (58.26s)
+=== test_chat_behavior_golden
+
+== 主站 / unittest ==
+----------------------------------------------------------------------
+Ran 35 tests in 54.174s
+
+OK (expected failures=5)
+
+
+模块            通过 失败 跳过 耗时     状态
+--            -- -- -- --     --
+主站 / unittest 30  0  5 55.15s 通过
+
+
+META: commit=bdd6dae dirty=false started=2026-12-23T16:20:46.3591018+08:00 exit=0
+RESULT: PASS (55.73s)
+=== test_room_sync
+
+== 主站 / unittest ==
+----------------------------------------------------------------------
+Ran 17 tests in 67.444s
+
+OK
+
+
+模块            通过 失败 跳过 耗时     状态
+--            -- -- -- --     --
+主站 / unittest 17  0  0 72.45s 通过
+
+
+META: commit=bdd6dae dirty=false started=2026-12-23T16:21:42.5736558+08:00 exit=0
+RESULT: PASS (73.02s)
+DONE 2026-12-23T16:22:55.6478722+08:00
