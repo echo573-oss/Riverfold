@@ -38,31 +38,20 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
 from config import DATA_DIR, DB_PATH, DIGEST_ANCHOR_PATH, LIVE_DATA_DIR  # noqa: E402
-from backup_attachments import CONNOR_DIR, attachment_coverage, connor_uploads_dir, coverage_totals  # noqa: E402
+from backup_attachments import (  # noqa: E402
+    CONNOR_DIR,
+    VISITOR_LOUNGE_DB,
+    attachment_coverage,
+    connor_uploads_dir,
+    coverage_totals,
+    visitor_lounge_db_path,
+)
+from backup_service import EXTRA_DBS, EXTRA_FILES, _snapshot_database  # noqa: E402
 
 BACKUP_DIR = DATA_DIR / "backups"
-STATE_FILES = (
-    "digest_anchor.json",
-    "digest_anchor.json.bak",
-    "chat_status.json",
-    "chatroom_config.json",
-    "worldbook.json",
-    "location_config.json",
-    "location_status.json",
-    "settings.json",
-    "cam_config.json",
-    "mcp_servers.json",
-    "intimacy_state.json",
-    "intimacy_play_pool.json",
-    "river_navigation.json",
-    "coread_door.json",
-    "study.json",
-    "theater_personas.json",
-    "date_theater_config.json",
-    "wallpaper_config.json",
-    "doudizhu_state.json",
-    "residents.json",
-)
+# 单一来源：与 backup_service.EXTRA_FILES / EXTRA_DBS 保持一致，避免备份与恢复清单漂移。
+STATE_FILES = EXTRA_FILES
+_SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 
 
 def list_bundles(backup_dir: Path | None = None) -> list[Path]:
@@ -97,6 +86,57 @@ def _safe_members(archive: zipfile.ZipFile, target: Path) -> list[zipfile.ZipInf
     return safe
 
 
+def _is_sqlite_file(path: Path) -> bool:
+    try:
+        with path.open("rb") as fh:
+            return fh.read(16) == b"SQLite format 3\x00"
+    except OSError:
+        return False
+
+
+def _db_target_path(target: Path, db_name: str) -> Path:
+    base = target.resolve()
+    if db_name == VISITOR_LOUNGE_DB:
+        return visitor_lounge_db_path(base, LIVE_DATA_DIR)
+    return base / db_name
+
+
+def _backup_db_file(src: Path, dst: Path) -> None:
+    """优先用 SQLite 在线快照备份现有库（保留未刷盘 WAL），坏库或非 SQLite 时回退原样复制。"""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if _is_sqlite_file(src):
+        try:
+            _snapshot_database(src, dst)
+            return
+        except (sqlite3.Error, OSError):
+            dst.unlink(missing_ok=True)
+    shutil.copy2(src, dst)
+    for suffix in _SQLITE_SIDECAR_SUFFIXES:
+        sidecar = Path(f"{src}{suffix}")
+        if sidecar.exists() and sidecar.is_file():
+            shutil.copy2(sidecar, Path(f"{dst}{suffix}"))
+
+
+def _verify_sqlite_file(path: Path) -> str | None:
+    """只读校验恢复后的 SQLite 文件完整性（immutable=1 不在目标目录生成额外 -wal/-shm）。"""
+    if not path.exists() or not path.is_file():
+        return "文件不存在"
+    if not _is_sqlite_file(path):
+        return "不是有效的 SQLite 数据库文件"
+    con: sqlite3.Connection | None = None
+    try:
+        con = sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro&immutable=1", uri=True)
+        rows = con.execute("PRAGMA quick_check").fetchall()
+        if rows != [("ok",)]:
+            return f"quick_check 未通过：{rows[:3]}"
+        return None
+    except sqlite3.Error as exc:
+        return repr(exc)
+    finally:
+        if con is not None:
+            con.close()
+
+
 def backup_current(target_data_dir: Path, stamp: str) -> Path | None:
     """把当前状态另存一份，恢复出错也能退回去。"""
     target_data_dir.mkdir(parents=True, exist_ok=True)
@@ -104,11 +144,9 @@ def backup_current(target_data_dir: Path, stamp: str) -> Path | None:
     out.mkdir(parents=True, exist_ok=True)
     copied = False
     for db_name in _DB_FILENAMES:
-        db = target_data_dir / db_name
+        db = _db_target_path(target_data_dir, db_name)
         if db.exists() and db.is_file():
-            dst = out / db_name
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(db, dst)
+            _backup_db_file(db, out / db_name)
             copied = True
     for name in STATE_FILES:
         src = target_data_dir / name
@@ -121,17 +159,23 @@ def backup_current(target_data_dir: Path, stamp: str) -> Path | None:
 
 
 def verify_bundle(bundle: Path) -> dict:
-    """校验包内 manifest 与各文件 sha256。"""
+    """校验包内 manifest 与各文件 sha256，并拦截重复成员覆盖风险。"""
     with zipfile.ZipFile(bundle) as archive:
         names = archive.namelist()
         if "manifest.json" not in names:
             raise SystemExit("备份包缺少 manifest.json，可能不是有效备份")
+        name_counts: dict[str, int] = {}
+        for member_name in names:
+            name_counts[member_name] = name_counts.get(member_name, 0) + 1
         manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
         problems = []
         for item in manifest.get("files", []):
             member = item.get("name")
             if not member or member not in names:
                 problems.append(f"缺失成员：{member}")
+                continue
+            if name_counts.get(member, 0) > 1:
+                problems.append(f"重复成员：{member}")
                 continue
             digest = hashlib.sha256(archive.read(member)).hexdigest()
             if digest != item.get("sha256"):
@@ -160,6 +204,9 @@ def _restored_path(target: Path, member: str) -> Path:
     if member.startswith(CONNOR_DIR + "/"):
         root = connor_uploads_dir(base, LIVE_DATA_DIR)
         path = root / member.removeprefix(CONNOR_DIR + "/")
+    elif member == VISITOR_LOUNGE_DB:
+        path = visitor_lounge_db_path(base, LIVE_DATA_DIR)
+        root = path.parent
     else:
         root = base
         path = base / member
@@ -172,10 +219,7 @@ _DB_FILENAMES = (
     "chat.db",
     "system_logs.db",
     "system_logs_archive.db",
-    "study.db",
-    "external_activity.db",
-    "qq_social/social.db",
-    "future_letters.db",
+    *EXTRA_DBS,
 )
 _DEFAULT_SERVER_PORT = 8080
 
@@ -214,11 +258,12 @@ def _find_running_server_conflict(
 
 
 def _find_locked_db_files(target_data_dir: Path, db_names: tuple[str, ...] = _DB_FILENAMES) -> list[str]:
-    """在覆盖目标目录前预检目标库及其 WAL/SHM 是否被占用或加锁，避免只覆盖到一半失败。"""
+    """在覆盖目标目录前预检目标库及其 WAL/SHM/JOURNAL 是否被占用或加锁，避免只覆盖到一半失败。"""
     locked: list[str] = []
     for name in db_names:
-        db_path = target_data_dir / name
-        for suffix in ("", "-wal", "-shm"):
+        db_path = _db_target_path(target_data_dir, name)
+        db_locked = False
+        for suffix in ("", *_SQLITE_SIDECAR_SUFFIXES):
             p = Path(f"{db_path}{suffix}")
             if not p.exists() or not p.is_file():
                 continue
@@ -228,7 +273,9 @@ def _find_locked_db_files(target_data_dir: Path, db_names: tuple[str, ...] = _DB
                 os.replace(p, p)
             except OSError:
                 locked.append(p.name)
-        if db_path.exists() and db_path.is_file() and name not in locked:
+                if suffix == "":
+                    db_locked = True
+        if db_path.exists() and db_path.is_file() and not db_locked:
             try:
                 with open(db_path, "rb") as fh:
                     header = fh.read(16)
@@ -296,13 +343,14 @@ def extract_bundle(bundle: Path, target: Path, preserve_dir: Path | None = None)
             shutil.copy2(src, dst)
             extracted_rels.add(rel)
 
-        # 替换了主库文件但包内未附带对应 -wal/-shm 时，清掉旧副文件避免重放到新库
+        # 替换了主/辅助库文件但包内未附带对应 -wal/-shm/-journal 时，清掉旧副文件避免重放到新库
         for db_name in _DB_FILENAMES:
             if db_name in extracted_rels:
-                for suffix in ("-wal", "-shm"):
+                db_dst = _db_target_path(target, db_name)
+                for suffix in _SQLITE_SIDECAR_SUFFIXES:
                     sidecar = f"{db_name}{suffix}"
                     if sidecar not in extracted_rels:
-                        stale = target / sidecar
+                        stale = Path(f"{db_dst}{suffix}")
                         if stale.exists():
                             stale.unlink()
         return manifest
@@ -391,9 +439,13 @@ def restore(
         print("解包后未找到 chat.db，恢复中止")
         return 1
 
-    # 校验恢复出来的库能正常打开
+    # 校验恢复出来的主库与辅助库均完整可读
+    chat_err = _verify_sqlite_file(db_file)
+    if chat_err:
+        print(f"恢复后的主数据库完整性校验失败：{chat_err}")
+        return 1
     try:
-        con = sqlite3.connect(str(db_file))
+        con = sqlite3.connect(f"file:{db_file.resolve().as_posix()}?mode=ro&immutable=1", uri=True)
         try:
             count = con.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
         finally:
@@ -401,6 +453,20 @@ def restore(
     except Exception as exc:  # noqa: BLE001
         print(f"恢复后的数据库无法打开：{exc!r}")
         return 1
+
+    manifest_file_names = {
+        item.get("name") for item in extracted.get("files", []) if isinstance(item, dict)
+    }
+    verified_extra_dbs: list[str] = []
+    for db_name in EXTRA_DBS:
+        if db_name not in manifest_file_names:
+            continue
+        restored_extra = _db_target_path(target_data_dir, db_name)
+        err = _verify_sqlite_file(restored_extra)
+        if err:
+            print(f"恢复后的辅助数据库 {db_name} 完整性校验失败：{err}")
+            return 1
+        verified_extra_dbs.append(db_name)
 
     restored_log_db = target_data_dir / "system_logs.db"
     restored_archive_db = target_data_dir / "system_logs_archive.db"
@@ -476,6 +542,11 @@ def restore(
             return 1
 
     print(f"恢复完成：messages 表 {count} 条，chat.db {db_file.stat().st_size / 1024 / 1024:.1f} MB")
+    if verified_extra_dbs:
+        print(f"  已校验辅助数据库（{len(verified_extra_dbs)} 个）：{', '.join(verified_extra_dbs)}")
+    for skipped in extracted.get("skipped_dbs") or []:
+        if isinstance(skipped, dict):
+            print(f"  警告：备份时跳过可选数据库 {skipped.get('name')}（{skipped.get('error', '')}）")
     def file_available(member: str) -> bool:
         try:
             return _restored_path(target_data_dir, member).is_file()

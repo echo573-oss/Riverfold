@@ -14,6 +14,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import sqlite3
 import ssl
 import tempfile
@@ -1267,6 +1268,463 @@ class ExtendedBackupCoverageTests(unittest.TestCase):
         finally:
             con_restored.close()
         self.assertEqual(groups, {"g1", "g2"})
+
+
+class BackupRestoreSafetyTests(unittest.TestCase):
+    """数据备份与恢复安全专项回归：覆盖相册在线快照、维修室 WAL、小剧场盲区、旁路库与凭据隔离。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="backup-safety-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.db = self.root / "chat.db"
+        _make_db(self.db, rows=4)
+        self.backup_dir = self.root / "backups"
+
+    def test_backup_and_restore_lists_stay_in_sync(self):
+        self.assertEqual(restore_backup.STATE_FILES, backup_service.EXTRA_FILES)
+        for rel_db in backup_service.EXTRA_DBS:
+            self.assertIn(rel_db, restore_backup._DB_FILENAMES)
+        self.assertIn("agent_delegation/delegation.sqlite3", restore_backup._DB_FILENAMES)
+        self.assertIn("agent_delegation/config.json", restore_backup.STATE_FILES)
+
+    def test_album_sqlite_uses_online_snapshot_without_raw_duplicate_or_sidecars(self):
+        album_dir = self.root / "album"
+        (album_dir / "images").mkdir(parents=True, exist_ok=True)
+        (album_dir / "images" / "p1.jpg").write_bytes(b"album-photo-bytes")
+        album_db = album_dir / "album.sqlite3"
+        con = sqlite3.connect(str(album_db))
+        try:
+            con.execute("CREATE TABLE photos (id TEXT PRIMARY KEY, title TEXT)")
+            for i in range(5):
+                con.execute("INSERT INTO photos VALUES (?, ?)", (f"p{i}", f"照片{i}"))
+            con.commit()
+        finally:
+            con.close()
+        # 模拟目录内存在 SQLite 副文件，绝不能被 _add_dir 裸拷进包
+        (album_dir / "album.sqlite3-journal").write_bytes(b"transient-journal")
+        (album_dir / "album.sqlite3-wal").write_bytes(b"transient-wal")
+
+        stop = threading.Event()
+        writer_errors: list[Exception] = []
+
+        def writer():
+            wcon = sqlite3.connect(str(album_db), timeout=15)
+            idx = 100
+            try:
+                while not stop.is_set():
+                    idx += 1
+                    wcon.execute("INSERT OR REPLACE INTO photos VALUES (?, ?)", (f"w{idx}", "写入中"))
+                    wcon.commit()
+                    time.sleep(0.002)
+            except Exception as exc:  # noqa: BLE001
+                writer_errors.append(exc)
+            finally:
+                wcon.close()
+
+        thread = threading.Thread(target=writer, daemon=True)
+        thread.start()
+        try:
+            time.sleep(0.03)
+            with patch.object(backup_service, "DATA_DIR", self.root):
+                result = backup_service.create_snapshot(source_db=self.db, backup_dir=self.backup_dir)
+        finally:
+            stop.set()
+            thread.join(timeout=5)
+
+        self.assertTrue(result.ok, result.error)
+        self.assertFalse(writer_errors, f"相册写入线程异常：{writer_errors}")
+
+        with zipfile.ZipFile(result.path) as archive:
+            names = archive.namelist()
+            self.assertEqual(names.count("album/album.sqlite3"), 1, "album.sqlite3 不得被目录打包重复写入")
+            self.assertIn("album/images/p1.jpg", names)
+            self.assertNotIn("album/album.sqlite3-journal", names)
+            self.assertNotIn("album/album.sqlite3-wal", names)
+
+        manifest = restore_backup.verify_bundle(result.path)
+        self.assertEqual(manifest.get("_problems"), [])
+        self.assertIn("album/album.sqlite3", {f["name"] for f in manifest["files"]})
+
+        # 即使媒体预算耗尽，album/album.sqlite3 仍走 EXTRA_DBS 在线快照保证入包
+        with patch.object(backup_service, "DATA_DIR", self.root), \
+             patch.object(backup_service, "MAX_BUNDLE_BYTES", 1):
+            tight = backup_service.create_snapshot(
+                now=time.time() + 2, source_db=self.db, backup_dir=self.backup_dir
+            )
+        self.assertTrue(tight.ok, tight.error)
+        with zipfile.ZipFile(tight.path) as archive:
+            self.assertEqual(archive.namelist().count("album/album.sqlite3"), 1)
+
+        # 恢复到带旧库与残留 -journal 的目录：应备份旧库、清理旧 journal 并恢复完整可读库
+        target = self.root / "album_restore"
+        (target / "album").mkdir(parents=True, exist_ok=True)
+        (target / "album" / "album.sqlite3").write_bytes(b"old-album-db")
+        (target / "album" / "album.sqlite3-journal").write_bytes(b"stale-journal")
+        code = restore_backup.restore(result.path, target, do_backup_current=True)
+        self.assertEqual(code, 0)
+        self.assertFalse((target / "album" / "album.sqlite3-journal").exists())
+        pre = list(target.glob("pre-restore-*"))
+        self.assertEqual(len(pre), 1)
+        self.assertEqual((pre[0] / "album" / "album.sqlite3").read_bytes(), b"old-album-db")
+        chk = sqlite3.connect(f"file:{(target / 'album' / 'album.sqlite3').as_posix()}?mode=ro", uri=True)
+        try:
+            self.assertEqual(chk.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertGreaterEqual(chk.execute("SELECT COUNT(*) FROM photos").fetchone()[0], 5)
+        finally:
+            chk.close()
+
+    def test_repair_sqlite_wal_snapshot_secret_exclusion_and_restore_safety(self):
+        repair_dir = self.root / "repair-room"
+        (repair_dir / "files").mkdir(parents=True, exist_ok=True)
+        (repair_dir / "codex-home").mkdir(parents=True, exist_ok=True)
+        (repair_dir / "files" / "diag.txt").write_text("诊断附件", encoding="utf-8")
+        # 敏感与运行态文件严禁进入备份包
+        (repair_dir / "pairing-code.txt").write_text("secret-pairing-code", encoding="utf-8")
+        (repair_dir / "codex-home" / "auth.json").write_text('{"token":"secret"}', encoding="utf-8")
+        (repair_dir / "worker.lock").write_bytes(b"lock")
+        (repair_dir / "worker.log").write_text("log", encoding="utf-8")
+
+        repair_db = repair_dir / "repair.sqlite3"
+        writer = sqlite3.connect(str(repair_db))
+        reader = None
+        try:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT)")
+            writer.execute("INSERT INTO tasks VALUES ('t1', '主库已有任务')")
+            writer.commit()
+            # 用活跃只读事务钉住 checkpoint，确保 t2 仅存在于 -wal 文件中
+            reader = sqlite3.connect(str(repair_db))
+            reader.execute("BEGIN")
+            reader.execute("SELECT COUNT(*) FROM tasks").fetchone()
+            writer.execute("INSERT INTO tasks VALUES ('t2', '仅在WAL里的任务')")
+            writer.commit()
+            wal_file = Path(f"{repair_db}-wal")
+            self.assertTrue(wal_file.exists() and wal_file.stat().st_size > 0)
+
+            with patch.object(backup_service, "DATA_DIR", self.root):
+                result = backup_service.create_snapshot(source_db=self.db, backup_dir=self.backup_dir)
+        finally:
+            if reader is not None:
+                reader.close()
+            writer.close()
+
+        self.assertTrue(result.ok, result.error)
+        with zipfile.ZipFile(result.path) as archive:
+            names = archive.namelist()
+            self.assertEqual(names.count("repair-room/repair.sqlite3"), 1)
+            self.assertIn("repair-room/files/diag.txt", names)
+            self.assertNotIn("repair-room/repair.sqlite3-wal", names)
+            self.assertNotIn("repair-room/repair.sqlite3-shm", names)
+            self.assertNotIn("repair-room/pairing-code.txt", names)
+            self.assertNotIn("repair-room/codex-home/auth.json", names)
+            self.assertNotIn("repair-room/worker.lock", names)
+            self.assertNotIn("repair-room/worker.log", names)
+
+        # 目标目录预先存在另一个 WAL 库且有未刷盘 WAL 数据：验证 pre-restore 也能保住旧 WAL、恢复后清掉旧 WAL
+        target = self.root / "repair_restore"
+        target_repair = target / "repair-room" / "repair.sqlite3"
+        target_repair.parent.mkdir(parents=True, exist_ok=True)
+        old_w = sqlite3.connect(str(target_repair))
+        old_r = None
+        try:
+            old_w.execute("PRAGMA journal_mode=WAL")
+            old_w.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT)")
+            old_w.execute("INSERT INTO tasks VALUES ('old1', '旧主库')")
+            old_w.commit()
+            old_r = sqlite3.connect(str(target_repair))
+            old_r.execute("BEGIN")
+            old_r.execute("SELECT COUNT(*) FROM tasks").fetchone()
+            old_w.execute("INSERT INTO tasks VALUES ('old_wal', '旧WAL未刷盘')")
+            old_w.commit()
+            # 1) 写锁占用时必须拒绝恢复，且不破坏目标目录
+            old_w.execute("BEGIN IMMEDIATE")
+            self.assertEqual(restore_backup.restore(result.path, target, do_backup_current=True), 1)
+            old_w.rollback()
+            # 2) 用只读备份快照前先复制一份未 checkpoint 的磁盘形态（或直接把写锁释放、保留读锁测试 pre-restore）
+            old_r.close()
+            old_r = None
+        finally:
+            if old_r is not None:
+                old_r.close()
+            old_w.close()
+
+        # 模拟进程意外退出后磁盘残留未 checkpoint 的旧 WAL（old_wal_only 仅存在于 -wal，不在主文件内）
+        wal_stage = self.root / "wal_stage"
+        wal_stage.mkdir(parents=True, exist_ok=True)
+        stage_db = wal_stage / "repair.sqlite3"
+        shutil.copy2(target_repair, stage_db)
+        old_w2 = sqlite3.connect(str(stage_db))
+        old_r2 = None
+        try:
+            old_w2.execute("PRAGMA journal_mode=WAL")
+            old_r2 = sqlite3.connect(str(stage_db))
+            old_r2.execute("BEGIN")
+            old_r2.execute("SELECT COUNT(*) FROM tasks").fetchone()
+            old_w2.execute("INSERT INTO tasks VALUES ('old_wal2', '恢复前仅在WAL里的记录')")
+            old_w2.commit()
+            for suffix in ("", "-wal", "-shm"):
+                src_part = Path(f"{stage_db}{suffix}")
+                if src_part.exists():
+                    shutil.copy2(src_part, Path(f"{target_repair}{suffix}"))
+        finally:
+            if old_r2 is not None:
+                old_r2.close()
+            old_w2.close()
+        # 确认主文件本身尚未包含 old_wal2，它确实只在 -wal 里
+        raw_chk = sqlite3.connect(f"file:{target_repair.as_posix()}?mode=ro&immutable=1", uri=True)
+        try:
+            self.assertNotIn("old_wal2", {r[0] for r in raw_chk.execute("SELECT id FROM tasks").fetchall()})
+        finally:
+            raw_chk.close()
+        self.assertTrue(Path(f"{target_repair}-wal").exists())
+
+        code = restore_backup.restore(result.path, target, do_backup_current=True)
+        self.assertEqual(code, 0)
+        self.assertFalse(Path(f"{target_repair}-wal").exists())
+        self.assertFalse(Path(f"{target_repair}-shm").exists())
+        self.assertEqual((target / "repair-room" / "files" / "diag.txt").read_text(encoding="utf-8"), "诊断附件")
+
+        pre = list(target.glob("pre-restore-*"))
+        self.assertEqual(len(pre), 1)
+        pre_con = sqlite3.connect(f"file:{(pre[0] / 'repair-room' / 'repair.sqlite3').as_posix()}?mode=ro&immutable=1", uri=True)
+        try:
+            pre_ids = {r[0] for r in pre_con.execute("SELECT id FROM tasks").fetchall()}
+        finally:
+            pre_con.close()
+        self.assertIn("old_wal2", pre_ids, "pre-restore 备份必须捕获未刷盘的旧 WAL 记录")
+
+        chk = sqlite3.connect(f"file:{target_repair.as_posix()}?mode=ro&immutable=1", uri=True)
+        try:
+            self.assertEqual(chk.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            ids = {r[0] for r in chk.execute("SELECT id FROM tasks").fetchall()}
+        finally:
+            chk.close()
+        self.assertEqual(ids, {"t1", "t2"})
+
+    def test_theater_assets_retained_dbs_and_secret_exclusion_roundtrip(self):
+        # 1) 小剧场全套持久化（日志库 + 词库/预设/导演便签/玩家马甲/RP 设置 + 头像目录）
+        tlog = self.root / "theater_system_logs.db"
+        con_t = sqlite3.connect(str(tlog))
+        try:
+            con_t.execute("CREATE TABLE theater_logs (id TEXT PRIMARY KEY, conv_id TEXT, started REAL, header TEXT, payload TEXT)")
+            con_t.execute("INSERT INTO theater_logs VALUES ('tl1', 'c1', 1700000000.0, '{}', '{}')")
+            con_t.commit()
+        finally:
+            con_t.close()
+
+        # 封存但需保留历史数据的 taobao.sqlite3
+        taobao_db = self.root / "taobao.sqlite3"
+        con_tb = sqlite3.connect(str(taobao_db))
+        try:
+            con_tb.execute("CREATE TABLE wishlist (id TEXT PRIMARY KEY, title TEXT)")
+            con_tb.execute("INSERT INTO wishlist VALUES ('w1', '旧心愿')")
+            con_tb.commit()
+        finally:
+            con_tb.close()
+
+        # agent_delegation 库与配置
+        (self.root / "agent_delegation").mkdir(parents=True, exist_ok=True)
+        del_db = self.root / "agent_delegation" / "delegation.sqlite3"
+        con_del = sqlite3.connect(str(del_db))
+        try:
+            con_del.execute("CREATE TABLE runs (id TEXT PRIMARY KEY)")
+            con_del.execute("INSERT INTO runs VALUES ('r1')")
+            con_del.commit()
+        finally:
+            con_del.close()
+        (self.root / "agent_delegation" / "config.json").write_text('{"enabled": true}', encoding="utf-8")
+
+        json_samples = {
+            "theater_personas.json": [{"id": "p1"}],
+            "theater_lorebooks.json": [{"id": "lb1", "name": "世界书"}],
+            "theater_presets.json": [{"id": "pr1", "name": "对话预设"}],
+            "theater_director_notes.json": {"c1": {"note": "慢一点"}},
+            "theater_user_personas.json": [{"id": "u1", "name": "玩家"}],
+            "theater_rp_settings.json": {"reasoning_effort": "medium"},
+            "widget_control_state.json": {"revision": 2},
+            "xhs_lite_config.json": {"enabled": False},
+            "spicy_board_games.json": {"games": {}},
+        }
+        for name, payload in json_samples.items():
+            (self.root / name).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+        dir_samples = {
+            "theater_avatars/char1.webp": b"avatar",
+            "gift_thumbnails/g1.png": b"gift",
+            "english_corner_audio/e1.mp3": b"eng",
+            "cacl/options.json": b'{"ok":true}',
+            "billiards/g1.json": b'{"id":"g1"}',
+            "screenshots/cam1.jpg": b"shot",
+            "music_station/audio/s1.mp3": b"song",
+        }
+        for rel, content in dir_samples.items():
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(content)
+
+        # 凭据/密钥/DPAPI 文件绝不能进备份包
+        secret_files = (
+            "lounge_friends.json",
+            "study_coread_oauth.json",
+            "lounge-context-bridge.key",
+            "form_vault.dpapi",
+            "lan-devices.json",
+        )
+        for name in secret_files:
+            (self.root / name).write_text("DO_NOT_BACKUP_SECRET", encoding="utf-8")
+
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            result = backup_service.create_snapshot(source_db=self.db, backup_dir=self.backup_dir)
+        self.assertTrue(result.ok, result.error)
+
+        with zipfile.ZipFile(result.path) as archive:
+            names = set(archive.namelist())
+            for name in secret_files:
+                self.assertNotIn(f"files/{name}", names, f"敏感文件不应入包：{name}")
+                self.assertNotIn(name, names, f"敏感文件不应入包：{name}")
+
+        target = self.root / "full_restore"
+        code = restore_backup.restore(result.path, target, do_backup_current=False)
+        self.assertEqual(code, 0)
+
+        for name, expected in json_samples.items():
+            self.assertEqual(json.loads((target / name).read_text(encoding="utf-8")), expected)
+        for rel, expected in dir_samples.items():
+            self.assertEqual((target / rel).read_bytes(), expected)
+        self.assertEqual(json.loads((target / "agent_delegation" / "config.json").read_text(encoding="utf-8")), {"enabled": True})
+
+        for db_rel, sql, expect in (
+            ("theater_system_logs.db", "SELECT COUNT(*) FROM theater_logs", 1),
+            ("taobao.sqlite3", "SELECT COUNT(*) FROM wishlist", 1),
+            ("agent_delegation/delegation.sqlite3", "SELECT COUNT(*) FROM runs", 1),
+        ):
+            con = sqlite3.connect(f"file:{(target / db_rel).as_posix()}?mode=ro&immutable=1", uri=True)
+            try:
+                self.assertEqual(con.execute(sql).fetchone()[0], expect)
+            finally:
+                con.close()
+
+    def test_visitor_lounge_db_routes_live_vs_isolated_safely(self):
+        live = self.root / "aion-chat" / "data"
+        live.mkdir(parents=True)
+        live_db = live / "chat.db"
+        _make_db(live_db, rows=2)
+        lounge_db = self.root / "AionsHome-Visitor-Lounge" / "data" / "visitor-lounge.sqlite3"
+        lounge_db.parent.mkdir(parents=True)
+        con = sqlite3.connect(str(lounge_db))
+        try:
+            con.execute("CREATE TABLE visits (id TEXT PRIMARY KEY, topic TEXT)")
+            con.execute("INSERT INTO visits VALUES ('v1', '来串门')")
+            con.commit()
+        finally:
+            con.close()
+
+        with patch.object(backup_service, "LIVE_DATA_DIR", live), \
+             patch.object(backup_service, "DATA_DIR", live):
+            result = backup_service.create_snapshot(source_db=live_db, backup_dir=self.backup_dir)
+        self.assertTrue(result.ok, result.error)
+
+        # 1) 隔离恢复：写到 target/visitor-lounge.sqlite3，不碰正式会客室库
+        isolated = self.root / "isolated_lounge"
+        with patch.object(restore_backup, "LIVE_DATA_DIR", live):
+            self.assertEqual(restore_backup.restore(result.path, isolated, do_backup_current=False), 0)
+        self.assertTrue((isolated / "visitor-lounge.sqlite3").exists())
+        con_iso = sqlite3.connect(f"file:{(isolated / 'visitor-lounge.sqlite3').as_posix()}?mode=ro&immutable=1", uri=True)
+        try:
+            self.assertEqual(con_iso.execute("SELECT topic FROM visits WHERE id='v1'").fetchone()[0], "来串门")
+        finally:
+            con_iso.close()
+
+        # 2) 正式目录恢复：备份旧会客室库并恢复到正式外部路径，不在 live/data 下生成重复副本
+        con_mod = sqlite3.connect(str(lounge_db))
+        try:
+            con_mod.execute("UPDATE visits SET topic='已修改'")
+            con_mod.commit()
+        finally:
+            con_mod.close()
+        with patch.object(restore_backup, "LIVE_DATA_DIR", live):
+            self.assertEqual(restore_backup.restore(result.path, live, do_backup_current=True), 0)
+        self.assertFalse((live / "visitor-lounge.sqlite3").exists())
+        con_live = sqlite3.connect(f"file:{lounge_db.as_posix()}?mode=ro&immutable=1", uri=True)
+        try:
+            self.assertEqual(con_live.execute("SELECT topic FROM visits WHERE id='v1'").fetchone()[0], "来串门")
+        finally:
+            con_live.close()
+        pre = list(live.glob("pre-restore-*"))
+        self.assertEqual(len(pre), 1)
+        con_pre = sqlite3.connect(f"file:{(pre[0] / 'visitor-lounge.sqlite3').as_posix()}?mode=ro&immutable=1", uri=True)
+        try:
+            self.assertEqual(con_pre.execute("SELECT topic FROM visits WHERE id='v1'").fetchone()[0], "已修改")
+        finally:
+            con_pre.close()
+
+    def test_verify_rejects_duplicate_members_and_restore_rejects_corrupt_extra_db(self):
+        # 1) 包内若有同名重复成员（例如目录裸拷覆盖在线快照），verify_bundle 必须拦截
+        self.backup_dir.mkdir(parents=True, exist_ok=True)
+        dup_bundle = self.backup_dir / "dup.zip"
+        chat_bytes = self.db.read_bytes()
+        with zipfile.ZipFile(dup_bundle, "w") as zf:
+            zf.writestr("chat.db", chat_bytes)
+            zf.writestr("album/album.sqlite3", chat_bytes)
+            zf.writestr("album/album.sqlite3", b"corrupt-raw-copy")
+            zf.writestr("manifest.json", json.dumps({
+                "format": 1,
+                "files": [
+                    {"name": "chat.db", "sha256": hashlib.sha256(chat_bytes).hexdigest()},
+                    {"name": "album/album.sqlite3", "sha256": hashlib.sha256(chat_bytes).hexdigest()},
+                ],
+            }))
+        checked = restore_backup.verify_bundle(dup_bundle)
+        self.assertTrue(any("重复成员" in p for p in checked.get("_problems", [])))
+        self.assertEqual(restore_backup.restore(dup_bundle, self.root / "dup_target", do_backup_current=False), 1)
+
+        # 2) sha256 一致但辅助库内容损坏时，restore 必须验出并失败
+        bad_bundle = self.backup_dir / "corrupt-extra.zip"
+        bad_bytes = b"SQLite format 3\x00" + b"\xff" * 4096
+        with zipfile.ZipFile(bad_bundle, "w") as zf:
+            zf.writestr("chat.db", chat_bytes)
+            zf.writestr("album/album.sqlite3", bad_bytes)
+            zf.writestr("manifest.json", json.dumps({
+                "format": 1,
+                "files": [
+                    {"name": "chat.db", "sha256": hashlib.sha256(chat_bytes).hexdigest()},
+                    {"name": "album/album.sqlite3", "sha256": hashlib.sha256(bad_bytes).hexdigest()},
+                ],
+            }))
+        self.assertEqual(restore_backup.restore(bad_bundle, self.root / "bad_target", do_backup_current=False), 1)
+
+    def test_failed_extra_db_snapshot_is_recorded_and_not_smuggled_by_dir_copy(self):
+        album_dir = self.root / "album"
+        album_dir.mkdir(parents=True, exist_ok=True)
+        (album_dir / "album.sqlite3").write_bytes(b"not-a-valid-sqlite-database")
+        (album_dir / "ok.jpg").write_bytes(b"img")
+
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            result = backup_service.create_snapshot(source_db=self.db, backup_dir=self.backup_dir)
+        self.assertTrue(result.ok, result.error)
+        with zipfile.ZipFile(result.path) as archive:
+            names = set(archive.namelist())
+            self.assertNotIn("album/album.sqlite3", names, "快照失败的坏库不得由目录打包裸拷混入")
+            self.assertIn("album/ok.jpg", names)
+            manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        skipped = manifest.get("skipped_dbs") or []
+        self.assertTrue(any(item.get("name") == "album/album.sqlite3" for item in skipped))
+
+    def test_media_budget_prioritizes_core_uploads_over_music_station(self):
+        (self.root / "uploads").mkdir(parents=True, exist_ok=True)
+        (self.root / "uploads" / "core.jpg").write_bytes(b"a" * 60)
+        (self.root / "music_station" / "audio").mkdir(parents=True, exist_ok=True)
+        (self.root / "music_station" / "audio" / "heavy.mp3").write_bytes(b"b" * 100)
+
+        with patch.object(backup_service, "DATA_DIR", self.root), \
+             patch.object(backup_service, "MAX_BUNDLE_BYTES", 80):
+            result = backup_service.create_snapshot(source_db=self.db, backup_dir=self.backup_dir)
+        self.assertTrue(result.ok, result.error)
+        with zipfile.ZipFile(result.path) as archive:
+            names = set(archive.namelist())
+            self.assertIn("uploads/core.jpg", names)
+            self.assertNotIn("music_station/audio/heavy.mp3", names)
 
 
 if __name__ == "__main__":

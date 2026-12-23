@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 CONNOR_DIR = "connor_uploads"
+VISITOR_LOUNGE_DB = "visitor-lounge.sqlite3"
 _ROUTES = (
     ("/uploads/album/", "album/images"),
     ("/uploads/", "uploads"),
@@ -21,9 +22,18 @@ _PATH_FIELDS = ("url", "src", "path", "image_url", "audio_url", "thumbnail_url")
 
 def connor_uploads_dir(data_dir: Path, live_data_dir: Path) -> Path:
     """正式目录沿用外部附件位置；独立恢复目录不向正式附件目录写入。"""
-    if data_dir.resolve() == live_data_dir.resolve():
-        return live_data_dir.parent.parent / "Connor-Codex" / "uploads"
-    return data_dir / CONNOR_DIR
+    live = live_data_dir.resolve()
+    if data_dir.resolve() == live:
+        return live.parent.parent / "Connor-Codex" / "uploads"
+    return data_dir.resolve() / CONNOR_DIR
+
+
+def visitor_lounge_db_path(data_dir: Path, live_data_dir: Path) -> Path:
+    """正式目录沿用独立会客室库位置；独立恢复与测试目录不碰正式会客室库。"""
+    live = live_data_dir.resolve()
+    if data_dir.resolve() == live:
+        return live.parent.parent / "AionsHome-Visitor-Lounge" / "data" / VISITOR_LOUNGE_DB
+    return data_dir.resolve() / VISITOR_LOUNGE_DB
 
 
 def _attachment_members(value):

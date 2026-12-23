@@ -37,21 +37,37 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from config import DATA_DIR, DB_PATH, DIGEST_ANCHOR_PATH, LIVE_DATA_DIR
-from backup_attachments import CONNOR_DIR, attachment_coverage, connor_uploads_dir, coverage_totals
+from backup_attachments import (
+    CONNOR_DIR,
+    VISITOR_LOUNGE_DB,
+    attachment_coverage,
+    connor_uploads_dir,
+    coverage_totals,
+    visitor_lounge_db_path,
+)
 from automatic_task_status import record as record_task_status
 
 # ── 常量 ──────────────────────────────────────────
 
 BACKUP_DIR = DATA_DIR / "backups"
+_SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 # 辅助数据库（相对主库所在目录，存在才做 SQLite 在线快照，绝不直接 copy）
+# 其中 visitor-lounge.sqlite3 在正式布局下位于仓库旁路目录 AionsHome-Visitor-Lounge/data/。
 EXTRA_DBS = (
     "study.db",
     "external_activity.db",
     "qq_social/social.db",
     "future_letters.db",
     "agent_delegation/delegation.sqlite3",
+    "album/album.sqlite3",
+    "repair-room/repair.sqlite3",
+    "theater_system_logs.db",
+    "taobao.sqlite3",
+    VISITOR_LOUNGE_DB,
 )
 # 快照里除了数据库还要带上这些；附件和锚点必须与 db 同时间点。
+# 注：凭据、密钥、OAuth、DPAPI 与设备鉴权文件（如 lounge_friends.json、study_coread_oauth*.json、
+# form_vault.dpapi、lounge-context-bridge.key、lan-devices.json）严禁纳入明文备份包。
 EXTRA_FILES = (
     "digest_anchor.json",
     "digest_anchor.json.bak",
@@ -69,14 +85,23 @@ EXTRA_FILES = (
     "coread_door.json",
     "study.json",
     "theater_personas.json",
+    "theater_lorebooks.json",
+    "theater_presets.json",
+    "theater_director_notes.json",
+    "theater_user_personas.json",
+    "theater_rp_settings.json",
     "date_theater_config.json",
     "wallpaper_config.json",
     "doudizhu_state.json",
+    "widget_control_state.json",
+    "xhs_lite_config.json",
+    "spicy_board_games.json",
     "agent_delegation/config.json",
     # 居民登记与库里的成员、署名成对：缺了它，引用新居民的房间恢复后会被拒绝。
     "residents.json",
 )
-# 目录按重要度从高到低排列，受 MAX_BUNDLE_BYTES 总预算约束（不纳入可再生缓存目录）。
+# 目录按重要度从高到低排列，受 MAX_BUNDLE_BYTES 总预算约束（不纳入可再生缓存目录与密钥目录）。
+# 其中包含受管 SQLite 数据库的目录（如 album/），数据库本体由 EXTRA_DBS 走在线快照，打包目录时自动跳过裸库与副文件。
 EXTRA_DIRS = (
     "uploads",
     CONNOR_DIR,
@@ -88,7 +113,15 @@ EXTRA_DIRS = (
     "themes",
     "songs",
     "future_letters_attachments",
+    "theater_avatars",
+    "repair-room/files",
     "agent_delegation/artifacts",
+    "gift_thumbnails",
+    "english_corner_audio",
+    "cacl",
+    "billiards",
+    "screenshots",
+    "music_station",
 )
 # 凭据管理器里的目标名（Windows Credential Manager）
 CRED_TARGET = "AionsHome:chat-backup:webdav"
@@ -279,13 +312,31 @@ def _system_log_counts(log_db: Path, archive_db: Path) -> dict[str, int]:
     return counts
 
 
+def _extra_db_source_path(db_parent: Path, rel_db: str) -> Path:
+    """解析辅助数据库在磁盘上的源路径。"""
+    if rel_db == VISITOR_LOUNGE_DB:
+        return visitor_lounge_db_path(db_parent, LIVE_DATA_DIR)
+    return db_parent / rel_db
+
+
+def _managed_db_arcnames() -> frozenset[str]:
+    """返回所有由在线快照接管的数据库及其 SQLite 副文件包内路径，防止目录打包裸拷覆盖。"""
+    names: set[str] = set()
+    for rel in ("chat.db", "system_logs.db", "system_logs_archive.db", *EXTRA_DBS):
+        names.add(rel)
+        for suffix in _SQLITE_SIDECAR_SUFFIXES:
+            names.add(f"{rel}{suffix}")
+    return frozenset(names)
+
+
 def _snapshot_database(source: Path, target: Path) -> None:
     """用 SQLite 在线备份 API 生成一致性副本。
 
-    这是本模块最关键的一步：journal_mode=delete 的库在写入过程中被直接 copy，
-    拿到的副本可能是撕裂的。``Connection.backup()`` 在库内部保证快照一致性。
+    这是本模块最关键的一步：无论 rollback journal（journal_mode=delete）还是 WAL 模式，
+    运行中直接 copy 文件都可能拿到撕裂副本或遗漏未刷盘的 WAL 帧。
+    ``Connection.backup()`` 在 SQLite 内部保证单文件一致性快照。
     """
-    src = sqlite3.connect(str(source))
+    src = sqlite3.connect(str(source), timeout=15)
     dst = sqlite3.connect(str(target))
     try:
         src.backup(dst)
@@ -302,8 +353,15 @@ def _add_file(archive: zipfile.ZipFile, src: Path, arcname: str) -> int:
     return src.stat().st_size
 
 
-def _add_dir(archive: zipfile.ZipFile, src: Path, arc_prefix: str, budget: int) -> int:
-    """把目录加进压缩包，累计体积超过 budget 就停止。"""
+def _add_dir(
+    archive: zipfile.ZipFile,
+    src: Path,
+    arc_prefix: str,
+    budget: int,
+    *,
+    skip_arcnames: frozenset[str] = frozenset(),
+) -> int:
+    """把目录加进压缩包，累计体积超过 budget 就停止；自动跳过受管 SQLite 库与副文件。"""
     written = 0
     if not src.exists() or not src.is_dir():
         return 0
@@ -314,11 +372,14 @@ def _add_dir(archive: zipfile.ZipFile, src: Path, arc_prefix: str, budget: int) 
         if written >= budget:
             break
         rel = path.relative_to(src).as_posix()
+        arcname = f"{arc_prefix}/{rel}"
+        if arcname in skip_arcnames or arcname.endswith(_SQLITE_SIDECAR_SUFFIXES):
+            continue
         try:
             size = path.stat().st_size
             if size > budget - written:
                 continue
-            archive.write(path, f"{arc_prefix}/{rel}")
+            archive.write(path, arcname)
         except Exception:
             continue
         written += size
@@ -366,6 +427,7 @@ def create_snapshot(
         log_db_copy = out_dir / f".tmp-syslog-{stamp}"
         archive_db_copy = out_dir / f".tmp-syslog-archive-{stamp}"
         extra_db_copies: list[tuple[str, Path]] = []
+        skipped_dbs: list[dict[str, str]] = []
         state_copies: list[tuple[str, Path]] = []
         try:
             # 一致切点：状态文件（digest_anchor.json 等）先于数据库快照读取。整理只在记忆提交后推进
@@ -380,7 +442,7 @@ def create_snapshot(
             _snapshot_database(db_path, db_copy)
 
             for rel_db in EXTRA_DBS:
-                src_extra = db_path.parent / rel_db
+                src_extra = _extra_db_source_path(db_path.parent, rel_db)
                 if not src_extra.exists() or not src_extra.is_file():
                     continue
                 safe_tag = rel_db.replace("/", "_").replace("\\", "_")
@@ -390,6 +452,7 @@ def create_snapshot(
                     extra_db_copies.append((rel_db, tmp_extra))
                 except Exception as exc:  # noqa: BLE001
                     print(f"[backup] 可选数据库 {rel_db} 快照跳过：{exc!r}", flush=True)
+                    skipped_dbs.append({"name": rel_db, "error": repr(exc)})
                     if tmp_extra.exists():
                         tmp_extra.unlink(missing_ok=True)
 
@@ -440,10 +503,11 @@ def create_snapshot(
                     )
 
                 budget = MAX_BUNDLE_BYTES
+                managed_db_arcnames = _managed_db_arcnames()
                 for dname in include_dirs:
                     src = (connor_uploads_dir(db_path.parent, LIVE_DATA_DIR)
                            if dname == CONNOR_DIR else DATA_DIR / dname)
-                    used = _add_dir(archive, src, dname, budget)
+                    used = _add_dir(archive, src, dname, budget, skip_arcnames=managed_db_arcnames)
                     budget -= used
                     if budget <= 0:
                         break
@@ -464,6 +528,8 @@ def create_snapshot(
                     "files": files_meta,
                     "attachment_coverage": coverage,
                 }
+                if skipped_dbs:
+                    manifest["skipped_dbs"] = skipped_dbs
                 archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
         finally:
             for tmp_file in (db_copy, log_db_copy, archive_db_copy, *(p for _, p in extra_db_copies),
