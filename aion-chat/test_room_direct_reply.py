@@ -6,18 +6,24 @@
   见 test_chatroom_stream_safety）。
 - 浏览器结果与书房引用：单聊按私聊作用域取，群聊按群聊。
 - 玩具指令：执行后落库的消息带玩具胶囊，刷新后还在（K12）。
-- 房型与回复入口必须一致：单聊入口不会写进群聊房，群聊入口也不会写进单聊房。
+- 房型与回复入口必须一致：单聊入口不会写进群聊房，群聊入口也不会写进单聊房；新居民单聊尚未开放（B6），
+  即使成员表放行，回复核也不拿群聊范围的上下文去单聊房里回复。
+- 房间里只有一个回复核：单聊入口只是薄包装，别的函数不能自己消费模型流、执行标签或接工具。
 
 沿用 test_room_sync 的合成库夹具：落库、补读登记与广播走真实管线；模型、上下文构造与外部动作是替身，
 不联网、不调用模型。
 """
+import ast
 import asyncio
 import json
 import unittest
+import uuid
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import ai_providers
 import config
+import resident_scenes as scenes
 import residents
 from routes import chatroom as room_routes
 from test_room_sync import _RoomSyncCase
@@ -251,6 +257,53 @@ class RoomKindTests(_ReplyCase):
                 self.assertTrue(queue.empty())
         self.assertEqual((self.cli_calls, self.api_calls), ([], []))
         self.assertEqual(await self.rows("SELECT id FROM chatroom_messages ORDER BY id"), before)
+
+    async def test_new_resident_direct_chat_is_not_open_yet(self):
+        """单聊房只属于原第二槽（resident_scenes._check_shape）。新居民单聊是 B6 的事：即使成员表被放宽，
+        回复核也在准备上下文之前拒绝，不拿群聊范围的上下文和群聊说明去单聊房里回复。"""
+        newcomer = residents.Resident("新来的", str(uuid.uuid4()), route="blue")
+        directory = residents.Directory([residents.Resident("甲", residents.PRIMARY),
+                                         residents.Resident("乙", residents.COMPANION), newcomer])
+        roster = scenes.Roster("d", scenes.DIRECT, 0, (scenes.Stint(scenes.OWNER, 0, 0),
+                                                       scenes.Stint(newcomer.id, 1, 0)))
+        scene_context = AsyncMock(return_value=([], {}))
+        queue = asyncio.Queue()
+        with patch.object(residents, "DIRECTORY", directory), \
+                patch.object(room_routes, "_room_roster", AsyncMock(return_value=roster)), \
+                patch.object(room_routes, "scene_group_context", scene_context):
+            with self.assertRaises(residents.IdentityError):
+                await room_routes._reply_resident(newcomer.id, "d", [], 30, "你好", queue, scene=scenes.DIRECT)
+        scene_context.assert_not_awaited()
+        self.assertTrue(queue.empty())
+        self.assertEqual((self.cli_calls, self.api_calls), ([], []))
+
+
+class SingleReplyCoreTests(unittest.TestCase):
+    """B2 之后房间里只有一个回复核（_reply_resident）：防止以后再长出一份单聊或群聊的回复流程副本。"""
+
+    def test_room_reply_core_is_the_only_reply_pipeline(self):
+        tree = ast.parse(Path(room_routes.__file__).read_text(encoding="utf-8"))
+        functions = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+        def callers(name):
+            return {fn.name for fn in functions.values()
+                    if any(isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == name
+                           for c in ast.walk(fn))}
+
+        # 消费模型流、执行回复里的标签、厨房收尾、接工具与浏览器结果，都只在回复核里各做一次。
+        for step in ("_consume_chatroom_realtime_stream", "_process_model_reply", "finish_kitchen_reply",
+                     "_maybe_inject_room_mcp_context", "_maybe_handle_connor_browser_context"):
+            self.assertEqual(callers(step), {"_reply_resident"}, step)
+        # 单聊入口只是薄包装：整个函数体就是交给回复核，并声明单聊场景。
+        wrapper = functions["_generate_connor_reply"]
+        body = [stmt for stmt in wrapper.body
+                if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))]
+        self.assertEqual(len(body), 1)
+        self.assertIsInstance(body[0], ast.Return)
+        self.assertIsInstance(body[0].value, ast.Await)
+        call = body[0].value.value
+        self.assertEqual(ast.unparse(call.func), "_reply_resident")
+        self.assertEqual({k.arg: ast.unparse(k.value) for k in call.keywords}.get("scene"), "scenes.DIRECT")
 
 
 if __name__ == "__main__":

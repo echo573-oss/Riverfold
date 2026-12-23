@@ -191,21 +191,23 @@ class MCPChatroomWiringTests(unittest.TestCase):
     def test_three_room_reply_paths_call_mcp_guard(self):
         source = (Path(__file__).resolve().parent / "routes" / "chatroom.py").read_text(encoding="utf-8")
         module = ast.parse(source)
-        # 群聊回复（原两人与新居民）已并入同一个回复核 _reply_resident；_reply_aion / _reply_connor 只是原名入口。
-        targets = {"_generate_connor_reply", "_reply_resident"}
+        # 群聊（原两人与新居民）与 Lumi 单聊都已并入同一个回复核 _reply_resident（B2）；
+        # _reply_aion / _reply_connor / _generate_connor_reply 只是原名入口。工具接入只在回复核里接一次，
+        # 其他函数都不能自己接（防止再长出一份回复流程）。
         functions = {node.name: node for node in module.body if isinstance(node, ast.AsyncFunctionDef)}
         found = {}
-        for name in targets & set(functions):
+        for name, node in functions.items():
             calls = [
-                call for call in ast.walk(functions[name])
+                call for call in ast.walk(node)
                 if isinstance(call, ast.Call)
                 and isinstance(call.func, ast.Name)
                 and call.func.id == "_maybe_inject_room_mcp_context"
             ]
-            found[name] = calls
-        self.assertEqual(set(found), targets)
-        self.assertTrue(all(len(found[name]) == 1 for name in targets))
-        for name in ("_reply_aion", "_reply_connor"):
+            if calls:
+                found[name] = calls
+        self.assertEqual(set(found), {"_reply_resident"})
+        self.assertEqual(len(found["_reply_resident"]), 1)
+        for name in ("_reply_aion", "_reply_connor", "_generate_connor_reply"):
             self.assertTrue(any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
                                 and call.func.id == "_reply_resident" for call in ast.walk(functions[name])), name)
         # 扩员房只开放群聊发言：回复核里的工具接入只在原获准范围（full）里。

@@ -45,9 +45,11 @@ def _uses_name(fn, name):
 
 class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
     async def test_every_route_wrapper_forwards_status_as_activity(self):
-        """私聊回复核心只有一个流式包装（B1 之前发送、编辑重发、重新生成各一个）；房间三条路径不变。
+        """私聊回复核心只有一个流式包装（B1 之前发送、编辑重发、重新生成各一个）；房间也只剩回复核里的一个
+        （B2 把 Lumi 单聊并入 _reply_resident 之前单聊另有一个），原获准范围与扩员房两条路各核一次。
 
-        三个私聊入口都真的把命令行状态转给客户端，由 test_private_reply_entries 的接线金样逐个入口验证。
+        三个私聊入口都真的把命令行状态转给客户端，由 test_private_reply_entries 的接线金样逐个入口验证；
+        Lumi 单聊经回复核转发状态，由 test_room_direct_reply 与行为金样从入口验证。
         """
         import ast
         from pathlib import Path
@@ -96,7 +98,7 @@ class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(''.join(chunks), 'reply')
                     self.assertEqual(queue.qsize(), 1)
                 checked[filename] = checked.get(filename, 0) + 1
-        self.assertEqual(checked, {'chat.py': 1, 'chatroom.py': 3})
+        self.assertEqual(checked, {'chat.py': 1, 'chatroom.py': 2})
 
     async def test_stopped_reply_is_saved_with_checked_prefix_and_reason(self):
         async with aiosqlite.connect(":memory:") as db:
