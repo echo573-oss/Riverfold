@@ -1,0 +1,23 @@
+基线 34bcb44 对比 667a4ee
+- private：30 个场景，逐字相同
+- lumi：18 个场景，17 个有变化，去掉 K4 三个字段后不一致的 0 个
+    edit-tags：新增 {'sender': 3, 'message_id': 1, 'roster_version': 1}
+    fault-postprocess：新增 {'sender': 3, 'message_id': 1, 'roster_version': 1}
+    fault-sync-reply：新增 {'sender': 3, 'message_id': 1, 'roster_version': 1}
+    pet-unavailable：新增 {'sender': 3, 'message_id': 1, 'roster_version': 1}
+    regen-followup：新增 {'sender': 3, 'message_id': 1, 'roster_version': 1}
+    regen-tags：新增 {'sender': 3, 'message_id': 1, 'roster_version': 1}
+    send-duplicate：新增 {'sender': 3, 'message_id': 1, 'roster_version': 1}
+    send-empty：新增 {'sender': 2, 'roster_version': 1}
+    send-error：新增 {'sender': 2, 'roster_version': 1}
+    send-followup：新增 {'sender': 3, 'message_id': 1, 'roster_version': 1}
+    send-memsearch：新增 {'sender': 3, 'message_id': 1, 'roster_version': 1}
+    send-plain：新增 {'sender': 3, 'message_id': 1, 'roster_version': 1}
+    send-stop：新增 {'sender': 2, 'message_id': 1, 'roster_version': 1}
+    send-tags：新增 {'sender': 3, 'message_id': 1, 'roster_version': 1}
+    send-tags2：新增 {'sender': 3, 'message_id': 1, 'roster_version': 1}
+    send-weather：新增 {'sender': 3, 'message_id': 1, 'roster_version': 1}
+    send-whisper：新增 {'sender': 3, 'message_id': 1, 'roster_version': 1}
+- group：11 个场景，逐字相同
+结论：只有已批准的 K4 变化
+exit=0

@@ -836,17 +836,6 @@ def _drop_tools(prefix):
     return mask
 
 
-def _drop_stream_keys(prefix, keys):
-    def mask(sc):
-        for request in sc["requests"]:
-            for event in request.get("sse", []):
-                if str(event.get("type", "")).startswith(prefix):
-                    for key in keys:
-                        event.pop(key, None)
-        return sc
-    return mask
-
-
 _SOURCE_TIME = {"source_start_ts", "source_end_ts"}
 
 
@@ -880,10 +869,8 @@ def _chain(*masks):
 
 # K1～K3（房间消息与补读事件不同事务、停止半截不登记、重复确认推进游标）已在 B3 修复，
 # 对应场景照录进金样，行为由 RoomSyncTests 与 InvariantTests 钉住。
+# K4（Lumi 单聊流事件不带发言者）已在 B2 修复，钉子见 KnownDefectTests.test_K4_lumi_stream_events_name_their_sender。
 KNOWN_DEFECTS = {
-    "K4": dict(batch="B2", mask=_drop_stream_keys("connor_", ("sender", "message_id", "roster_version")),
-               scenarios={"lumi": ALL},
-               title="Lumi 单聊的 connor_start/_chunk/_done 不带发言者 sender（群聊带；流事件应带稳定的发言者与消息 ID）"),
     "K9": dict(batch="独立小修", mask=_drop_frames("pet_command"),
                scenarios={"lumi": ["pet-unavailable"], "group": ["pet-unavailable"]},
                title="房间里桌宠未开启时仍广播 pet_command（私聊会先检查桌宠是否可用）"),
@@ -1130,11 +1117,14 @@ class RoomSyncTests(unittest.TestCase):
 class KnownDefectTests(unittest.TestCase):
     """按正确行为写的期望失败。修好后会“意外通过”而失败：届时删条目、去掉标记、重录金样。"""
 
-    @unittest.expectedFailure
     def test_K4_lumi_stream_events_name_their_sender(self):
+        """B2 已修：Lumi 单聊的流事件与群聊同一形状，带稳定的发言者与消息 ID，开始事件带成员版本。"""
         events = [e for e in _sse(trace("lumi")["send-plain"])
                   if e["type"] in ("connor_start", "connor_chunk", "connor_done")]
         self.assertEqual({e.get("sender") for e in events}, {"connor"})
+        start = next(e for e in events if e["type"] == "connor_start")
+        self.assertIsInstance(start.get("roster_version"), int)
+        self.assertEqual({e.get("message_id") for e in events if e["type"] == "connor_chunk"}, {start["id"]})
 
     def test_K5_private_commit_failure_reaches_the_client(self):
         """B1 已修：回复与兜底都没能落库时，客户端收到失败提示，可以重试。"""

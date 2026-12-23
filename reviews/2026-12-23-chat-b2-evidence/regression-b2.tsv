@@ -1,0 +1,58 @@
+module	suite	passed	failed	skipped	seconds	status	run	failures	attribution
+test_room_direct_reply	unittest	8	0	0	36.88	通过	前台		
+test_chat_behavior_golden	unittest	30	0	5	51.22	通过（5 个期望失败：K9×2、K10×2、K16）	前台		
+test_resident_context	unittest	1	0	0	7.20	通过	前台		
+test_mcp_chat	unittest	20	0	0	3.59	通过	前台		
+test_chat_stream_safety	unittest	5	0	0	3.84	通过	前台		
+test_chatroom_stream_safety	unittest	19	0	0	6.07	通过	前台		
+test_chatroom_reply_scope_type	unittest	3	0	0	3.90	通过	前台		
+test_model_audio_input	unittest	22	0	1	4.09	通过（1 个既有跳过）	前台		
+test_window_toc	unittest	29	0	0	70.08	通过	前台		
+test_generation_control	unittest	11	0	0	5.89	通过	前台		
+test_chatroom_mentions	unittest	10	0	0	7.69	通过	前台		
+test_chatroom_voice_connor_model	unittest	6	0	0	7.21	通过	前台		
+test_active_memory_search_chatroom	unittest	12	0	0	4.46	通过	后台		
+test_active_window_persistence	unittest	8	0	0	8.32	通过	后台		
+test_ai_message_edit	unittest	2	0	0	6.36	通过	后台		
+test_antigravity_acp	unittest	16	0	0	6.36	通过	后台		
+test_antigravity_cli	unittest	59	0	0	11.93	通过	后台		
+test_autonomy_wake_delivery	unittest	10	0	0	51.00	通过	后台		
+test_camera_connor_runtime	unittest	1	0	0	3.67	通过	后台		
+test_camera_snapshot_attachment	unittest	7	0	0	6.30	通过	后台		
+test_chatroom_image_retry	unittest	2	0	0	4.95	通过	后台		
+test_chatroom_video_upload	unittest	1	0	0	3.90	通过	后台		
+test_chatroom_wechat_system_display	unittest	8	0	0	5.37	通过	后台		
+test_codex_usage_logging	unittest	1	0	0	3.58	通过	后台		
+test_codex_verbosity_settings	unittest	6	0	0	8.33	通过	后台		
+test_compositions	unittest	9	0	0	7.71	通过	后台		
+test_context_blocks	unittest	42	0	0	4.87	通过	后台		
+test_document_attachments	unittest	6	0	0	14.96	通过	后台		
+test_doudizhu	unittest	16	0	0	3.34	通过	后台		
+test_elevenlabs_voice	unittest	30	0	0	8.48	通过	后台		
+test_idle_autonomy_actions	unittest	22	3	0	5.21	失败	后台	ERROR: test_aion_private_idle_message_saves_link_preview_attachments (test_idle_autonomy_actions.IdleAutonomyWebRoamTests.test_aion_private_idle_message_saves_link_preview_attachments) | FAIL: test_action_selection_returns_complete_chat_text_without_clipping (test_idle_autonomy_actions.IdleAutonomyPrivateChatTests.test_action_selection_returns_complete_chat_text_without_clipping) | FAIL: test_selecting_peer_chat_requires_no_opening_text (test_idle_autonomy_actions.IdleAutonomyRoleChatTests.test_selecting_peer_chat_requires_no_opening_text) | FAILED (failures=2, errors=1)	基线 f4dc5ba 干净工作树上同样 3 例失败（同一用例、同一错误）；第二批第四轮证据早已记为既有失败
+test_image_anchors	unittest	13	0	0	5.89	通过	后台		
+test_image_gen	unittest	4	0	0	4.89	通过	后台		
+test_lounge_visit_status	pytest	8	0	0	5.47	通过	后台		
+test_memory_coverage	unittest	17	0	0	5.33	通过	后台		
+test_memory_library	unittest	17	0	0	20.77	通过	后台		
+test_memory_search_evidence	unittest	7	0	0	9.70	通过	后台		
+test_memory_write_policy	unittest	19	0	0	4.94	通过	后台		
+test_miband_ai_commands	unittest	6	0	0	3.13	通过	后台		
+test_miband_background_commands	unittest	4	0	0	4.16	通过	后台		
+test_moments_chat_followup	unittest	6	0	0	3.98	通过	后台		
+test_outdoor_loading_sync	unittest	7	0	0	4.10	通过	后台		
+test_outdoor_loading_sync_behavior	unittest	4	0	0	4.33	通过	后台		
+test_pat	unittest	14	0	0	6.31	通过	后台		
+test_phone_camera_alert_audio	unittest	7	0	0	2.18	通过	后台		
+test_prompt_optimizations	unittest	7	1	0	18.01	失败	后台	FAIL: test_private_memory_search_uses_transcript_note_and_labeled_timeline (test_prompt_optimizations.PromptOptimizationTests.test_private_memory_search_uses_transcript_note_and_labeled_timeline) | FAILED (failures=1)	基线 f4dc5ba 同一用例同样失败；已登记于 optimization-backlog §11
+test_resident_compat_drill	unittest	4	0	0	73.94	通过	后台		
+test_rps	unittest	10	0	0	15.05	通过	后台		
+test_schedule_connor_runtime	unittest	1	0	0	3.23	通过	后台		
+test_schedule_stream_safety	unittest	3	0	0	3.44	通过	后台		
+test_schedule_wechat_bridge	unittest	6	0	0	3.58	通过	后台		
+test_svakom_ai	pytest	8	1	0	11.87	失败	后台		基线 f4dc5ba 同一用例同样失败（test_real_private_and_group_prompt_assembly）；已登记于 optimization-backlog §11
+test_system_logs	unittest	29	0	0	23.21	通过	后台		
+test_system_message_roles	unittest	9	0	0	4.59	通过	后台		
+test_web_search_reply_prompts	unittest	5	0	0	8.05	通过	后台		
+test_widget_control	unittest	10	0	0	1.20	通过	后台		
+test_window_cross_messages_toggle	unittest	18	0	0	45.75	通过	后台		
