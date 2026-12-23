@@ -39,7 +39,8 @@ class PromptOptimizationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("中文优先，英文可选", expressive_voice.PROMPT_ELEVENLABS)
         self.assertIn("不重复正文已有内容", expressive_voice.PROMPT_ELEVENLABS)
         self.assertIn("[轻叹]", expressive_voice.PROMPT_ELEVENLABS)
-        self.assertIn("在 [] 内使用中文", expressive_voice.PROMPT_ELEVENLABS)
+        self.assertIn("在 [] 内使用简短的中文表演指导", expressive_voice.PROMPT_ELEVENLABS)
+        self.assertIn("避免抽象心理描写", expressive_voice.PROMPT_ELEVENLABS)
         self.assertNotIn("优先用英语", expressive_voice.PROMPT_ELEVENLABS)
         self.assertNotIn("soft moan", expressive_voice.PROMPT_ELEVENLABS)
 
