@@ -74,8 +74,8 @@
   - **前端两槽转账校验（第三批替换）**：[chatroom.js](../aion-chat/static/chatroom.js) 的 `crTransferProblem` 暂复刻了两槽收款人规则（后端已独立核验），第三批改造通用居民界面时替换。
   - **测试超时孙进程硬隔离（R3 后续按需）**：`test-runner-python.py` 单用例超时当前用 `psutil` 尽力终止派生子进程，`release-check.py` 与 `cli_delegate.py` 超时已改为 `taskkill /PID ... /T /F` 清理进程树；如后续仍遇到 Node / Playwright / Gradle 孙进程残留，再评估引入 Windows Job Object 硬隔离。
 
-### 11. 聊天回复核心与房间同步收敛（B1 / B3 遗留与后续待办）
-- **已完成交付**：B3（房间消息写入与补读事件同事务，修复 K1～K3）与 B1（岚私聊三入口收敛为单一回复核心，修复 K5/K7/K8/K11 并落地 P1 空回复按失败处理）已独立复审并合流进 `main`，为 B2（Lumi 单聊并入共用回复核）提供稳定基线。
+### 11. 聊天回复核心与房间同步收敛（B1 / B2 / B3 遗留与后续待办）
+- **已完成交付**：B3（房间消息写入与补读事件同事务，修复 K1～K3）、B1（岚私聊三入口收敛为单一回复核心，修复 K5/K7/K8/K11 并落地 P1 空回复按失败处理）与 B2（Lumi 单聊并入房间回复核 `_reply_resident`，修复 K4/K12，新增 `test_room_direct_reply.py` 及单一回复核守护）均已独立复审并合流进 `main`，通用回复流程改动点已收敛为 2 处（`routes/chat.py::_run_private_reply` 与 `routes/chatroom.py::_reply_resident`）。
 - **产品规则与策略待办（已确认不扩大本轮范围）**：
   - **P4（岚私聊重新生成不下发应用监督指令）**：当前保持现状（[routes/chat.py](../aion-chat/routes/chat.py) `issue_app_supervision=False`，指令文字照常清洗、日志记跳过），后续如需支持安全重试需先定义幂等规则。
   - **重发 / 重新生成时的有副作用动作重复执行策略（O1 延伸）**：当前除私聊重新生成的应用监督外，编辑重发与重新生成仍会重新执行新回复里的设备控制与外部写入动作（玩具、手环、抱枕、HOME、瑞幸下单、微信消息、转账等）；是否统一收敛为“重新生成不重复执行有副作用动作”作为独立产品与工程待办。
@@ -94,7 +94,12 @@
     - 新增 [worktree.py](../scripts/worktree.py) 统一管理独立工作树创建、环境初始化（`.venv` / 会客室 `.venv` Junction、`local.properties`、`sherpa-onnx-1.13.8.aar` 硬链接或复制）、状态查看与先摘联接的安全清理；修复 `cli_delegate.py` 清理含 NTFS Junction 工作树时的误删风险；`run-tests.ps1` Android 预检新增 AAR 缺失检测。
     - 零用例拦截、UTF-16/UTF-8 BOM 解码、报告 Git 元信息与心跳清理、`guard-check.py` / `release-check.py` 失败拒假绿及统一凭据扫描已加固。
     - 已修复 3 处纯夹具漂移：`test_chatroom_reply_failure_ui.js`（补 `currentRoom`）、`test_codex_verbosity_settings.py`（替身补 `include_audio`）、`test_memory_search_evidence.py`（测试库补 `ensure_sync_events`）。
+  - **B2 独立复审登记的非阻断跟进项（不阻断合流，后续按需处理）**：
+    - `routes/chatroom.py` 中 `codex_workspace = actor == residents.COMPANION` 仍按身份而非线路属性/能力授权判断，后续在线路与能力解耦时一并收敛；
+    - `scripts/guard-baseline.json` 残留 1 条已删除的旧 `_generate_connor_reply` 副本对应的失效 `identity_branch` 欠账记录（实测命中欠账已从 589 降至 588），后续整理基线时顺手清理；
+    - `test_room_direct_reply.py::SingleReplyCoreTests` 当前运行于 `-Profile fast` 并检查 5 个高层管线辅助函数，未在 `guard-check.py --staged` 中拦截新增函数直接调用 `stream_ai`/`_stream_connor_model`，后续按需补强；`test_chat_stream_safety.py` 夹具 `env` 中残留未用的 `'room'` 与 `'connor_messages'` 键可顺手清理。
   - **剩余已知基线失败与存量 JS 测试格式待迁（未改断言，待对应业务域核实）**：
+    - `test_idle_autonomy_actions.py`（3 例既有基线失败，在干净 `f4dc5ba` 与 `9e0ce61` 均原样复现，本次独立复审补登）：`test_aion_private_idle_message_saves_link_preview_attachments`（`_FakeCursor` 缺 `rowcount`，`insert_private_message` 校验写入行数报 `AttributeError`）、`test_action_selection_returns_complete_chat_text_without_clipping`（提示词文案断言漂移）、`test_selecting_peer_chat_requires_no_opening_text`（返回值新增 `outcome`/`available_actions` 等字段）。
     - `test_prompt_optimizations.py::test_private_memory_search_uses_transcript_note_and_labeled_timeline`（断言 `transcript_notes` 数为 1，实测 0，疑为私聊记忆检索上下文构造变更）。
     - `test_relay_provider_errors.py::test_custom_openai_sends_standard_chat_completions_payload`（实际载荷含 `stream_options: {'include_usage': True}`，需确认是否更新契约期望）。
     - `test_svakom_ai.py::test_real_private_and_group_prompt_assembly`（断言 `svakom_ai.manager.broadcast` 被调用 3 次，实测 0 次，需排查广播入口迁移或真回归）。
