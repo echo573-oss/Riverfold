@@ -1,7 +1,7 @@
 """新居民的私有记忆：显式记下、按来源批次整理、带进房间前的来源核对。
 
 归属只由规范 ID 决定（memory_store.owner_binding / coverage_key），不看房间、名字或模型输出；
-能带进哪里只看来源：群聊来源按目的房成员当时在场核对，单聊来源只回到本人与主人的单聊里
+能带进哪里只看来源：群聊来源按目的房成员当时在场核对，单聊来源只回到只有本人与主人的房间
 （memory_audience）。写入前在同一事务里重查授权，记忆与覆盖登记一起提交，同样的输入重放不会多写。
 整理的模型计算在事务外；提交时若竞争者已登记了同一批来源，就丢弃这次结果、按剩余来源重算。
 原两人沿用各自原有的记忆写口与整理，不经过这里。
@@ -53,7 +53,7 @@ async def _vector(content: str) -> tuple[bytes | None, str]:
 
 async def _visible(db, actor: str, message_ids, destination: str | None = None) -> set[str]:
     """这些聊天室消息里本人当时可见的（群聊与本人的单聊）；给了目的房时还要能带进目的房：
-    群聊来源要目的房现有成员当时都在场（本房历史除外），单聊来源只带进本人与主人的单聊。"""
+    群聊来源要目的房现有成员当时都在场（本房历史除外），单聊来源只带进只有本人与主人的房间。"""
     dest = await memory_audience.destination(db, destination, actor) if destination else memory_audience.PRIVATE
     return await memory_audience.visible_ids(db, actor, message_ids, dest)
 
@@ -234,7 +234,7 @@ async def digest(actor: str, *, minimum: int = AUTO_MINIMUM, call_model=None) ->
 
 async def scene_memories(actor: str, room_id: str, query_text: str, *, limit: int = 6) -> list[dict]:
     """本人记忆里能带进这个房间的几条：每条来源都要本人当时可见、目的房现有成员当时也都在场，
-    单聊来源只带进本人与主人的单聊。
+    单聊来源只带进只有本人与主人的房间。
 
     缺来源的不带；本房的历史按读者规则（与时间线一致）。
     """
