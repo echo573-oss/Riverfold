@@ -37,21 +37,38 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from config import DATA_DIR, DB_PATH, DIGEST_ANCHOR_PATH, LIVE_DATA_DIR
-from backup_attachments import CONNOR_DIR, attachment_coverage, connor_uploads_dir, coverage_totals
+from backup_attachments import (
+    CONNOR_DIR,
+    VISITOR_LOUNGE_DB,
+    attachment_coverage,
+    connor_uploads_dir,
+    coverage_totals,
+    visitor_lounge_db_path,
+)
 from automatic_task_status import record as record_task_status
 
 # ── 常量 ──────────────────────────────────────────
 
 BACKUP_DIR = DATA_DIR / "backups"
+_SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 # 辅助数据库（相对主库所在目录，存在才做 SQLite 在线快照，绝不直接 copy）
+# 其中 visitor-lounge.sqlite3 在正式布局下位于仓库旁路目录 AionsHome-Visitor-Lounge/data/。
 EXTRA_DBS = (
     "study.db",
     "external_activity.db",
     "qq_social/social.db",
     "future_letters.db",
     "agent_delegation/delegation.sqlite3",
+    "album/album.sqlite3",
+    "repair-room/repair.sqlite3",
+    "theater_system_logs.db",
+    "taobao.sqlite3",
+    VISITOR_LOUNGE_DB,
 )
 # 快照里除了数据库还要带上这些；附件和锚点必须与 db 同时间点。
+# 注：专用凭据、密钥、OAuth、DPAPI 与设备鉴权文件（如 lounge_friends.json、study_coread_oauth*.json、
+# form_vault.dpapi、lounge-context-bridge.key、lan-devices.json、含小红书登录 cookie 的
+# xhs_lite_config.json）严禁纳入明文备份包。settings.json 等混合配置里的接口密钥目前仍随包（见优化待办）。
 EXTRA_FILES = (
     "digest_anchor.json",
     "digest_anchor.json.bak",
@@ -69,14 +86,22 @@ EXTRA_FILES = (
     "coread_door.json",
     "study.json",
     "theater_personas.json",
+    "theater_lorebooks.json",
+    "theater_presets.json",
+    "theater_director_notes.json",
+    "theater_user_personas.json",
+    "theater_rp_settings.json",
     "date_theater_config.json",
     "wallpaper_config.json",
     "doudizhu_state.json",
+    "widget_control_state.json",
+    "spicy_board_games.json",
     "agent_delegation/config.json",
     # 居民登记与库里的成员、署名成对：缺了它，引用新居民的房间恢复后会被拒绝。
     "residents.json",
 )
-# 目录按重要度从高到低排列，受 MAX_BUNDLE_BYTES 总预算约束（不纳入可再生缓存目录）。
+# 目录按重要度从高到低排列，受 MAX_BUNDLE_BYTES 总预算约束（不纳入可再生缓存目录与密钥目录）。
+# 其中包含受管 SQLite 数据库的目录（如 album/），数据库本体由 EXTRA_DBS 走在线快照，打包目录时自动跳过裸库与副文件。
 EXTRA_DIRS = (
     "uploads",
     CONNOR_DIR,
@@ -88,7 +113,15 @@ EXTRA_DIRS = (
     "themes",
     "songs",
     "future_letters_attachments",
+    "theater_avatars",
+    "repair-room/files",
     "agent_delegation/artifacts",
+    "gift_thumbnails",
+    "english_corner_audio",
+    "cacl",
+    "billiards",
+    "screenshots",
+    "music_station",
 )
 # 凭据管理器里的目标名（Windows Credential Manager）
 CRED_TARGET = "AionsHome:chat-backup:webdav"
@@ -123,12 +156,17 @@ class SnapshotResult:
     sha256: str = ""
     message_counts: dict[str, int] = field(default_factory=dict)
     error: str = ""
+    # 备份包已生成但有内容未入包（可选库快照失败、媒体超预算或读取失败）；同步写入 manifest["incomplete_reasons"]
+    warnings: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
         if not self.ok:
             return f"备份失败：{self.error}"
         stamp = datetime.fromtimestamp(self.created_at).strftime("%Y-%m-%d %H:%M:%S")
-        return f"备份完成 {self.path.name}（{self.size_bytes / 1024 / 1024:.1f} MB，{stamp}）"
+        text = f"备份完成 {self.path.name}（{self.size_bytes / 1024 / 1024:.1f} MB，{stamp}）"
+        if self.warnings:
+            text += "；备份不完整：" + "；".join(self.warnings)
+        return text
 
 
 # ── 凭据 ──────────────────────────────────────────
@@ -279,13 +317,31 @@ def _system_log_counts(log_db: Path, archive_db: Path) -> dict[str, int]:
     return counts
 
 
+def _extra_db_source_path(db_parent: Path, rel_db: str) -> Path:
+    """解析辅助数据库在磁盘上的源路径。"""
+    if rel_db == VISITOR_LOUNGE_DB:
+        return visitor_lounge_db_path(db_parent, LIVE_DATA_DIR)
+    return db_parent / rel_db
+
+
+def _managed_db_arcnames() -> frozenset[str]:
+    """返回所有由在线快照接管的数据库及其 SQLite 副文件包内路径，防止目录打包裸拷覆盖。"""
+    names: set[str] = set()
+    for rel in ("chat.db", "system_logs.db", "system_logs_archive.db", *EXTRA_DBS):
+        names.add(rel)
+        for suffix in _SQLITE_SIDECAR_SUFFIXES:
+            names.add(f"{rel}{suffix}")
+    return frozenset(names)
+
+
 def _snapshot_database(source: Path, target: Path) -> None:
     """用 SQLite 在线备份 API 生成一致性副本。
 
-    这是本模块最关键的一步：journal_mode=delete 的库在写入过程中被直接 copy，
-    拿到的副本可能是撕裂的。``Connection.backup()`` 在库内部保证快照一致性。
+    这是本模块最关键的一步：无论 rollback journal（journal_mode=delete）还是 WAL 模式，
+    运行中直接 copy 文件都可能拿到撕裂副本或遗漏未刷盘的 WAL 帧。
+    ``Connection.backup()`` 在 SQLite 内部保证单文件一致性快照。
     """
-    src = sqlite3.connect(str(source))
+    src = sqlite3.connect(str(source), timeout=15)
     dst = sqlite3.connect(str(target))
     try:
         src.backup(dst)
@@ -302,8 +358,23 @@ def _add_file(archive: zipfile.ZipFile, src: Path, arcname: str) -> int:
     return src.stat().st_size
 
 
-def _add_dir(archive: zipfile.ZipFile, src: Path, arc_prefix: str, budget: int) -> int:
-    """把目录加进压缩包，累计体积超过 budget 就停止。"""
+def _add_dir(
+    archive: zipfile.ZipFile,
+    src: Path,
+    arc_prefix: str,
+    budget: int,
+    *,
+    skip_arcnames: frozenset[str] = frozenset(),
+    omitted: dict[str, int] | None = None,
+) -> int:
+    """把目录加进压缩包，累计体积不超过 budget；自动跳过受管 SQLite 库与副文件。
+
+    放不进预算或读取失败的文件不静默丢弃，按个数与字节数累计进 ``omitted``
+    （``budget_files`` / ``budget_bytes`` / ``error_files``），供 manifest 记录遗漏。
+    """
+    stats = omitted if omitted is not None else {}
+    for key in ("budget_files", "budget_bytes", "error_files"):
+        stats.setdefault(key, 0)
     written = 0
     if not src.exists() or not src.is_dir():
         return 0
@@ -311,15 +382,23 @@ def _add_dir(archive: zipfile.ZipFile, src: Path, arc_prefix: str, budget: int) 
     for path in sorted(src.rglob("*")):
         if not path.is_file() or not path.resolve().is_relative_to(root):
             continue
-        if written >= budget:
-            break
         rel = path.relative_to(src).as_posix()
+        arcname = f"{arc_prefix}/{rel}"
+        if arcname in skip_arcnames or arcname.endswith(_SQLITE_SIDECAR_SUFFIXES):
+            continue
         try:
             size = path.stat().st_size
-            if size > budget - written:
-                continue
-            archive.write(path, f"{arc_prefix}/{rel}")
+        except OSError:
+            stats["error_files"] += 1
+            continue
+        if size > budget - written:
+            stats["budget_files"] += 1
+            stats["budget_bytes"] += size
+            continue
+        try:
+            archive.write(path, arcname)
         except Exception:
+            stats["error_files"] += 1
             continue
         written += size
     return written
@@ -366,6 +445,7 @@ def create_snapshot(
         log_db_copy = out_dir / f".tmp-syslog-{stamp}"
         archive_db_copy = out_dir / f".tmp-syslog-archive-{stamp}"
         extra_db_copies: list[tuple[str, Path]] = []
+        skipped_dbs: list[dict[str, str]] = []
         state_copies: list[tuple[str, Path]] = []
         try:
             # 一致切点：状态文件（digest_anchor.json 等）先于数据库快照读取。整理只在记忆提交后推进
@@ -380,7 +460,7 @@ def create_snapshot(
             _snapshot_database(db_path, db_copy)
 
             for rel_db in EXTRA_DBS:
-                src_extra = db_path.parent / rel_db
+                src_extra = _extra_db_source_path(db_path.parent, rel_db)
                 if not src_extra.exists() or not src_extra.is_file():
                     continue
                 safe_tag = rel_db.replace("/", "_").replace("\\", "_")
@@ -390,6 +470,7 @@ def create_snapshot(
                     extra_db_copies.append((rel_db, tmp_extra))
                 except Exception as exc:  # noqa: BLE001
                     print(f"[backup] 可选数据库 {rel_db} 快照跳过：{exc!r}", flush=True)
+                    skipped_dbs.append({"name": rel_db, "error": repr(exc)})
                     if tmp_extra.exists():
                         tmp_extra.unlink(missing_ok=True)
 
@@ -440,13 +521,39 @@ def create_snapshot(
                     )
 
                 budget = MAX_BUNDLE_BYTES
+                managed_db_arcnames = _managed_db_arcnames()
+                media_omissions: list[dict] = []
+                # 预算用尽后仍逐目录走完，只计数不入包，保证每个被截断的目录都有遗漏记录。
                 for dname in include_dirs:
                     src = (connor_uploads_dir(db_path.parent, LIVE_DATA_DIR)
                            if dname == CONNOR_DIR else DATA_DIR / dname)
-                    used = _add_dir(archive, src, dname, budget)
+                    omitted: dict[str, int] = {}
+                    used = _add_dir(archive, src, dname, budget, skip_arcnames=managed_db_arcnames,
+                                    omitted=omitted)
                     budget -= used
-                    if budget <= 0:
-                        break
+                    if omitted["budget_files"] or omitted["error_files"]:
+                        media_omissions.append({"dir": dname, **omitted})
+
+                incomplete_reasons: list[str] = []
+                if skipped_dbs:
+                    incomplete_reasons.append(
+                        f"{len(skipped_dbs)} 个数据库快照失败未入包（"
+                        + "、".join(item["name"] for item in skipped_dbs) + "）"
+                    )
+                if media_omissions:
+                    over = sum(item["budget_files"] for item in media_omissions)
+                    errors = sum(item["error_files"] for item in media_omissions)
+                    parts = []
+                    if over:
+                        parts.append(f"超出 {MAX_BUNDLE_BYTES // (1024 * 1024)} MB 媒体预算 {over} 个")
+                    if errors:
+                        parts.append(f"读取失败 {errors} 个")
+                    incomplete_reasons.append(
+                        "媒体文件未入包：" + "，".join(parts) + "（"
+                        + "、".join(item["dir"] for item in media_omissions) + "）"
+                    )
+                for reason in incomplete_reasons:
+                    print(f"[backup] 备份不完整：{reason}", flush=True)
 
                 members = set(archive.namelist())
                 coverage = attachment_coverage(db_copy, members.__contains__)
@@ -463,7 +570,17 @@ def create_snapshot(
                     "system_log_counts": log_counts,
                     "files": files_meta,
                     "attachment_coverage": coverage,
+                    "media_budget": {
+                        "limit_bytes": MAX_BUNDLE_BYTES,
+                        "used_bytes": MAX_BUNDLE_BYTES - budget,
+                    },
                 }
+                if skipped_dbs:
+                    manifest["skipped_dbs"] = skipped_dbs
+                if media_omissions:
+                    manifest["media_omissions"] = media_omissions
+                if incomplete_reasons:
+                    manifest["incomplete_reasons"] = incomplete_reasons
                 archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
         finally:
             for tmp_file in (db_copy, log_db_copy, archive_db_copy, *(p for _, p in extra_db_copies),
@@ -485,6 +602,7 @@ def create_snapshot(
         size_bytes=size,
         sha256=_sha256_file(bundle),
         message_counts=counts,
+        warnings=incomplete_reasons,
     )
 
 
@@ -1197,7 +1315,10 @@ async def _do_one_backup(remote_dir: str = REMOTE_DIR, reason: str = "", *, auto
         print(f"{label} {result.summary()}", flush=True)
         if result.ok and result.path:
             if automatic:
-                await record_task_status('backup', 'success', '本地备份已保存。')
+                if result.warnings:
+                    await record_task_status('backup', 'partial', '本地备份已保存，但有内容未入包。')
+                else:
+                    await record_task_status('backup', 'success', '本地备份已保存。')
             stage = 'backup_nas'
             result.message_counts["nas_sync"] = 0
             removed = await asyncio.to_thread(prune_backups)

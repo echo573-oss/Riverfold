@@ -87,6 +87,21 @@ class AutomaticTaskStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.item('backup')['status'], 'success')
         self.assertEqual(self.item('backup_nas')['status'], 'failed')
 
+    async def test_incomplete_local_backup_is_reported_partial_not_success(self):
+        snapshot = backup_service.SnapshotResult(
+            ok=True, path=self.status_path.parent / 'sample.zip', warnings=['媒体文件未入包：超出预算 1 个（music_station）'],
+        )
+        with patch.object(backup_service, 'create_snapshot', return_value=snapshot), patch.object(
+            backup_service, 'prune_backups', return_value=[]
+        ), patch.object(backup_service, 'upload_to_nas', return_value=(False, '缺少 NAS 凭据')), patch.object(
+            backup_service, 'prune_nas', return_value=(0, '')
+        ), patch.object(backup_service, 'sync_log_archive_to_nas', return_value={}):
+            result = await backup_service._do_one_backup(automatic=True)
+        self.assertTrue(result.ok)
+        self.assertEqual(self.item('backup')['status'], 'partial')
+        self.assertIsNone(self.item('backup')['last_success_at'])
+        self.assertIn('备份不完整', result.summary())
+
     def test_api_is_read_only_and_local_only(self):
         app = FastAPI()
         app.include_router(router)
