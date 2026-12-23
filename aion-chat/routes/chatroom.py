@@ -5611,7 +5611,7 @@ def _scene_reply_text(text: str) -> str:
 
 
 async def _write_scene_notes(actor, room_id, version, msg_id, msgs, notes, query_text) -> None:
-    """新居民在群聊里记下的事：回复落库后与覆盖登记同一事务写入，不在房里公布内容；
+    """新居民在群聊或自己的单聊里记下的事：回复落库后与覆盖登记同一事务写入，不在房里公布内容；
     写入失败只记日志，不影响已经发出的回复。"""
     items = []
     for note in notes:
