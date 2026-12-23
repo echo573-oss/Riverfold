@@ -5520,9 +5520,10 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
         clean_text = f"{clean_text}\n\n[{safety_notice}]".strip()
     reply = _rewrite_connor_paths(clean_text)
     saved_imgs = await _extract_and_save_images(reply)
+    # 执行过的玩具指令随回复落库，刷新后胶囊还在（K12，与群聊相同）。
     msg = await _save_msg(
         room_id, "connor", reply, connor_msg_id,
-        attachments=saved_imgs + _music_attachments_from_triggered(triggered) + _luckin_attachments_from_triggered(triggered) + kitchen_atts,
+        attachments=saved_imgs + _music_attachments_from_triggered(triggered) + _luckin_attachments_from_triggered(triggered) + _toy_attachments_from_triggered(triggered) + kitchen_atts,
         auto_tts=not safety_notice and tts_from_model and not (tts_enabled and tts_connor_voice and clean_text),
         reasoning_content=usage_meta.get("reasoning_content", "").strip(),
     )

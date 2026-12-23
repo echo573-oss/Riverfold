@@ -229,9 +229,8 @@ class ToyCapsuleTests(_ReplyCase):
     async def test_group_toy_command_keeps_its_capsule(self):
         await self._check("g")
 
-    @unittest.expectedFailure
     async def test_K12_direct_toy_command_keeps_its_capsule(self):
-        """K12：单聊照样执行玩具指令，落库却不带胶囊，刷新后胶囊消失（群聊会带）。"""
+        """B2 已修（K12）：单聊执行的玩具指令随回复落库，刷新后胶囊还在（修复前只执行、不落附件）。"""
         await self._check("d")
 
 
