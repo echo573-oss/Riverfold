@@ -190,3 +190,81 @@ test('residents share the companion styles and Lumi-only entries fold with one r
     assert.match(html, new RegExp(`class="settings-inline-row ${section}"[^>]*data-full-access-only|class="settings-section-compact ${section}"[^>]*data-full-access-only`));
   }
 });
+
+test('offline cache skips resident direct rooms and expanded rooms', () => {
+  const ctx = renderer(null);
+  assert.equal(ctx.crSupportsOfflineCache(DIRECT), false);
+  assert.equal(ctx.crSupportsOfflineCache({ id: 'exp', type: 'group', members: [{ id: 'user' }, { id: 'aion' }, { id: MAN }] }), false);
+  assert.equal(ctx.crSupportsOfflineCache({ id: 'd', type: 'connor_1v1', members: [{ id: 'user' }, { id: 'connor' }] }), true);
+  assert.equal(ctx.crSupportsOfflineCache({ id: 'g', type: 'group', members: [{ id: 'user' }, { id: 'aion' }, { id: 'connor' }] }), true);
+});
+
+test('saving settings in a resident direct room only patches context_limit', async () => {
+  const apiCalls = [];
+  const fetchCalls = [];
+  const nodes = {
+    saveSettingsBtn: { disabled: false, textContent: '保存' },
+    setContextLimit: { value: '50' },
+    setAiRounds: { value: '3' },
+    setReplyOrder: { value: 'connor' },
+    setAionModel: { value: 'red' },
+    setConnorModel: { value: 'blue' },
+    setReasoningEffort: { value: 'high', dataset: { initial: 'low' } },
+    fieldReasoningEffort: { style: { display: '' } },
+    setAi302Effort: { value: 'high', dataset: { initial: 'low' } },
+    fieldAi302Effort: { style: { display: '' } },
+    setFableCache: { value: 'on', dataset: { initial: 'off' } },
+    fieldFableCache: { style: { display: '' } },
+    setCodexVerbosity: { value: 'high' },
+    setIncludeCrossMessages: { checked: false },
+    setIncludePeerDm: { checked: false },
+    setTtsEnabled: { checked: true },
+    setTtsAionVoice: { value: 'va' },
+    setTtsConnorVoice: { value: 'vc' },
+  };
+  const ctx = {
+    currentRoom: { ...DIRECT, title: '和 小满 私聊' },
+    rooms: [{ ...DIRECT, title: '和 小满 私聊' }],
+    chatroomModel: 'red', chatroomConnorModel: 'blue', chatroomModels: [],
+    roomTitleEl: { textContent: '' },
+    document: { getElementById: id => nodes[id] || null },
+    crAmbientReadInputs: () => ({ ambient_voice_enabled: true }),
+    api: async (p, opts) => { apiCalls.push([p, JSON.parse(opts.body)]); return { ok: true, room: { context_limit: 50 }, config: {} }; },
+    fetch: async (...args) => { fetchCalls.push(args); return { ok: true }; },
+    renderRoomList() {}, crSaveSettingsSnapshot() {}, closeSettings() {}, toast() {},
+    crApplyAmbientVoiceConfig() { throw new Error('should not mutate ambient config'); },
+    crSendTTSState() { throw new Error('should not mutate TTS state'); },
+    updateHeaderActions() {}, crAmbientSyncRunning: async () => {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    block('function crIsResident', 'function crCanRateAiMsg')
+    + block('async function saveSettings()', 'async function triggerDigest()'),
+    ctx,
+  );
+  await ctx.saveSettings();
+  assert.deepEqual(apiCalls, [['/rooms/man/settings', { context_limit: 50 }]]);
+  assert.deepEqual(fetchCalls, []);
+  assert.equal(ctx.currentRoom.context_limit, 50);
+});
+
+test('reading companion skips resident direct and expanded rooms when selecting Lumi/group targets', async () => {
+  const rcSource = fs.readFileSync(path.join(ROOT, 'static', 'reading-companion.js'), 'utf8');
+  const start = rcSource.indexOf('    // 获取 chatroom rooms');
+  const end = rcSource.indexOf('    if (askTarget === \'connor\'', start);
+  assert.ok(start > 0 && end > start);
+  const ctx = {
+    replyConnorRoomId: null,
+    replyGroupRoomId: null,
+    api: async () => [
+      { id: 'man', type: 'connor_1v1', members: [{ id: 'user' }, { id: MAN }] },
+      { id: 'exp', type: 'group', members: [{ id: 'user' }, { id: 'aion' }, { id: 'connor' }, { id: MAN }] },
+      { id: 'lumi', type: 'connor_1v1', members: [{ id: 'user' }, { id: 'connor' }] },
+      { id: 'grp', type: 'group', members: [{ id: 'user' }, { id: 'aion' }, { id: 'connor' }] },
+    ],
+  };
+  vm.createContext(ctx);
+  await vm.runInContext(`(async () => { ${rcSource.slice(start, end)} })()`, ctx);
+  assert.equal(ctx.replyConnorRoomId, 'lumi');
+  assert.equal(ctx.replyGroupRoomId, 'grp');
+});

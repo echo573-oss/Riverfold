@@ -696,9 +696,13 @@ async function openReplyPanel() {
     try {
       const rooms = await api('GET', '/api/chatroom/rooms');
       if (rooms) {
+        const isConnorDirect = r => r.type === 'connor_1v1'
+          && (!Array.isArray(r.members) || r.members.some(m => m && m.id === 'connor'));
+        const isLegacyGroup = r => r.type === 'group'
+          && (!Array.isArray(r.members) || r.members.every(m => m && (m.id === 'user' || m.id === 'aion' || m.id === 'connor')));
         for (const r of rooms) {
-          if (r.type === 'connor_1v1' && !replyConnorRoomId) replyConnorRoomId = r.id;
-          if (r.type === 'group' && !replyGroupRoomId) replyGroupRoomId = r.id;
+          if (isConnorDirect(r) && !replyConnorRoomId) replyConnorRoomId = r.id;
+          if (isLegacyGroup(r) && !replyGroupRoomId) replyGroupRoomId = r.id;
         }
       }
     } catch(e) {}

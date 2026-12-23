@@ -392,6 +392,32 @@ class DirectBoundaryTests(_DirectCase):
         # 群聊里的悄悄话照旧投递到 Lumi 自己的单聊，不落到新居民的单聊里。
         self.assertEqual(await room_routes._get_or_create_connor_private_room(), "d")
 
+    async def test_floating_chat_skips_resident_direct_rooms(self):
+        from routes import floating_chat
+        await self.send("d", "先在 Lumi 单聊说一句")
+        await self.send(self.man, "再在新居民单聊说一句")
+        with patch.object(floating_chat, "get_chatroom_names", return_value=("读者", "甲", "乙")), \
+                patch.object(floating_chat, "get_chatroom_config", return_value={"aion_model": "red", "connor_model": "blue"}):
+            ctx = await floating_chat.get_context()
+        self.assertEqual(ctx["target"], {"type": "chatroom", "id": "d"})
+
+    async def test_cacl_and_working_memory_reject_resident_direct_for_connor(self):
+        import cacl
+        import cacl_material
+        import native_working_memory
+        await self.send("d", "Lumi 单聊原文")
+        await self.send(self.man, "小满单聊原文")
+        (lumi_user, _, _), _ = await self.messages("d")
+        (man_user, _, _), _ = await self.messages(self.man)
+        self.assertTrue(cacl.private_open(("room", "d", "connor")))
+        self.assertFalse(cacl.private_open(("room", self.man, "connor")))
+        self.assertEqual(cacl.local_sources(("room", self.man, "connor"), [f"u{man_user}"]), ({}, ""))
+        self.assertIn(f"u{lumi_user}", cacl.local_sources(("room", "d", "connor"), [f"u{lumi_user}"])[0])
+        self.assertEqual(cacl_material.history(("room", self.man, "connor"), 10), [])
+        self.assertTrue(cacl_material.history(("room", "d", "connor"), 10))
+        self.assertEqual(await native_working_memory._snapshot(("room", self.man, "connor"), ()), ((), {}))
+        self.assertEqual((await native_working_memory._snapshot(("room", "d", "connor"), ()))[0][0], scenes.DIRECT)
+
 
 if __name__ == "__main__":
     unittest.main()

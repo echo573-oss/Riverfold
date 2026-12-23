@@ -48,7 +48,8 @@ def get_chatroom_config():
 
 @router.get("/context")
 async def get_context():
-    target = await last_active_window()
+    # 悬浮窗客户端只展示与接收原两人（FloatingChatSession 仅认 aion/connor）：跳过新居民单聊与扩员群聊。
+    target = await last_active_window(report=True)
     if not target:
         raise HTTPException(409, "请先在聊天窗口发送一条消息")
     private = target["type"] == "private"

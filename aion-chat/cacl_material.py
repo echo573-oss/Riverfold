@@ -53,6 +53,22 @@ def excerpt(text, query, size):
     return text[start:start + size]
 
 
+def is_connor_direct(db, scope, *, require_cross=False):
+    """单聊房型里还有别的居民的单聊：成员表存在时只认第二 AI 自己的单聊房。"""
+    cross = " AND r.include_cross_messages=1" if require_cross else ""
+    has_members = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chatroom_members'"
+    ).fetchone() is not None
+    if not has_members:
+        return db.execute(f"SELECT 1 FROM chatroom_rooms r WHERE r.id=? AND r.type='connor_1v1'{cross}", (scope,)).fetchone()
+    return db.execute(
+        f"SELECT 1 FROM chatroom_rooms r WHERE r.id=? AND r.type='connor_1v1'{cross} "
+        "AND EXISTS (SELECT 1 FROM chatroom_members dm WHERE dm.room_id=r.id "
+        "AND dm.member_id='connor' AND dm.left_seq IS NULL)",
+        (scope,),
+    ).fetchone()
+
+
 def history(key, limit, before=None):
     """只取同一私聊的对话双方，不含工具和系统消息。返回从新到旧的行。"""
     kind, scope, actor = key
@@ -63,9 +79,7 @@ def history(key, limit, before=None):
     else:
         return []
     with closing(sqlite3.connect(config.DB_PATH.as_uri() + "?mode=ro", uri=True, timeout=.05)) as db:
-        if kind == "room" and not db.execute(
-            "SELECT 1 FROM chatroom_rooms WHERE id=? AND type='connor_1v1'", (scope,)
-        ).fetchone():
+        if kind == "room" and not is_connor_direct(db, scope):
             return []
         return db.execute(
             f"SELECT id,{role},content,created_at FROM {table} WHERE {parent}=? AND {role} IN ('user',?) "

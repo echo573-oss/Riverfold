@@ -3543,7 +3543,9 @@ function crFetchRoomMessages(options = {}) {
       // A live create/edit/delete crossed this request. Re-read instead of
       // guessing whether the HTTP snapshot or the event is newer.
       if (revision !== crMessageRevision) continue;
-      window.AionOfflineChat?.page('room:' + roomId, currentRoom.title, msgs, {limit: 100, roomType: currentRoom.type});
+      if (crSupportsOfflineCache(currentRoom)) {
+        window.AionOfflineChat?.page('room:' + roomId, currentRoom.title, msgs, {limit: 100, roomType: currentRoom.type});
+      }
       if (!options.snapshot && !options.replaceHistory && (isSending || isAiChatting || isReplyOnce)) {
         msgs.forEach(crApplyReceivedMessage);
         return true;
@@ -3603,7 +3605,9 @@ async function loadOlderMessages() {
     if (currentRoom?.id === room.id) loadingOlder = false;
   }
   if (currentRoom?.id !== room.id) return;
-  window.AionOfflineChat?.page('room:' + room.id, currentRoom.title, msgs, {older: true});
+  if (crSupportsOfflineCache(room)) {
+    window.AionOfflineChat?.page('room:' + room.id, currentRoom.title, msgs, {older: true});
+  }
   if (!msgs || !msgs.length) {
     noMoreMessages = true;
     loadingOlder = false;
@@ -4064,6 +4068,12 @@ function crDirectPartner(room = currentRoom) {
 // 新居民单聊只开放聊天（与服务端的缩减范围一致）；群聊与 Lumi 单聊保持原样。
 function crRoomAccess(room = currentRoom) {
   return crIsResident(crDirectPartner(room)) ? 'chat' : 'full';
+}
+
+// Android 离线聊天副本目前只识别原两人的发送者标识与房型投影；含新居民的房间不写入离线副本，避免离线时认错人。
+function crSupportsOfflineCache(room = currentRoom) {
+  if (!room || crRoomAccess(room) !== 'full') return false;
+  return !(room.members || []).some(member => member && crIsResident(member.id));
 }
 
 function crCanRateAiMsg(msg) {
@@ -6278,8 +6288,10 @@ async function saveSettings() {
     next302.fable_cache = cache.value;
   const nextCodexVerbosity = document.getElementById('setCodexVerbosity')?.value || '';
   const ambient = crAmbientReadInputs();
-  const payload = {
-      context_limit: parseInt(document.getElementById('setContextLimit').value) || 30,
+  const chatOnly = crRoomAccess(currentRoom) === 'chat';
+  const contextLimit = parseInt(document.getElementById('setContextLimit').value) || 30;
+  const payload = chatOnly ? { context_limit: contextLimit } : {
+      context_limit: contextLimit,
       ai_chat_rounds: parseInt(document.getElementById('setAiRounds').value) || 1,
       include_cross_messages: !!document.getElementById('setIncludeCrossMessages')?.checked,
       ...(currentRoom?.type === 'connor_1v1'
@@ -6313,46 +6325,48 @@ async function saveSettings() {
       result = { ok: true, ...checked };
     }
 
-    chatroomModel = result.config?.aion_model || nextAionModel;
-    chatroomConnorModel = result.config?.connor_model || nextConnorModel;
-    if (next302.fable_cache) {
-      const response = await fetch('/api/settings', {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fable_cache: next302.fable_cache }),
-      });
-      if (!response.ok) throw new Error('302.AI 模型选项未保存');
-      for (const row of chatroomModels) {
-        if (row.fable_cache && next302.fable_cache) row.fable_cache = next302.fable_cache;
+    if (!chatOnly) {
+      chatroomModel = result.config?.aion_model || nextAionModel;
+      chatroomConnorModel = result.config?.connor_model || nextConnorModel;
+      if (next302.fable_cache) {
+        const response = await fetch('/api/settings', {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fable_cache: next302.fable_cache }),
+        });
+        if (!response.ok) throw new Error('302.AI 模型选项未保存');
+        for (const row of chatroomModels) {
+          if (row.fable_cache && next302.fable_cache) row.fable_cache = next302.fable_cache;
+        }
       }
+      for (const [field, value] of [['reasoning_effort', nextReasoningEffort], ['ai302_effort', next302.ai302_effort]]) {
+        if (!value || (field === 'reasoning_effort' && value === initialEffort)) continue;
+        const response = await fetch('/api/settings/siwc_reasoning_effort', {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scope: 'room', window_id: roomId, native: field === 'ai302_effort', reasoning_effort: value }),
+        });
+        if (!response.ok) throw new Error('推理强度未保存');
+        if (result.config) result.config[field] = value;
+        if (result.room) result.room[field] = value;
+      }
+      if (nextCodexVerbosity && ['low', 'medium', 'high'].includes(nextCodexVerbosity)) {
+        localStorage.setItem('aion_codex_verbosity', nextCodexVerbosity);
+        if (result.config) result.config.codex_verbosity = nextCodexVerbosity;
+        await fetch('/api/settings/codex_verbosity', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ codex_verbosity: nextCodexVerbosity }),
+        }).catch(() => {});
+      }
+      crTtsEnabled = !!(result.config?.tts_enabled ?? payload.tts_enabled);
+      crTtsAionVoice = result.config?.tts_aion_voice ?? payload.tts_aion_voice;
+      crTtsConnorVoice = result.config?.tts_connor_voice ?? payload.tts_connor_voice;
+      chatroomReplyOrder = result.config?.reply_order || nextReplyOrder;
+      crApplyAmbientVoiceConfig(result.config || payload);
+      crTtsPlaybackActiveAt = Date.now() / 1000;
+      crSendTTSState();
+      updateHeaderActions();
+      crAmbientSyncRunning().catch(() => {});
     }
-    for (const [field, value] of [['reasoning_effort', nextReasoningEffort], ['ai302_effort', next302.ai302_effort]]) {
-      if (!value || (field === 'reasoning_effort' && value === initialEffort)) continue;
-      const response = await fetch('/api/settings/siwc_reasoning_effort', {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scope: 'room', window_id: roomId, native: field === 'ai302_effort', reasoning_effort: value }),
-      });
-      if (!response.ok) throw new Error('推理强度未保存');
-      if (result.config) result.config[field] = value;
-      if (result.room) result.room[field] = value;
-    }
-    if (nextCodexVerbosity && ['low', 'medium', 'high'].includes(nextCodexVerbosity)) {
-      localStorage.setItem('aion_codex_verbosity', nextCodexVerbosity);
-      if (result.config) result.config.codex_verbosity = nextCodexVerbosity;
-      await fetch('/api/settings/codex_verbosity', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ codex_verbosity: nextCodexVerbosity }),
-      }).catch(() => {});
-    }
-    crTtsEnabled = !!(result.config?.tts_enabled ?? payload.tts_enabled);
-    crTtsAionVoice = result.config?.tts_aion_voice ?? payload.tts_aion_voice;
-    crTtsConnorVoice = result.config?.tts_connor_voice ?? payload.tts_connor_voice;
-    chatroomReplyOrder = result.config?.reply_order || nextReplyOrder;
-    crApplyAmbientVoiceConfig(result.config || payload);
-    crTtsPlaybackActiveAt = Date.now() / 1000;
-    crSendTTSState();
-    updateHeaderActions();
-    crAmbientSyncRunning().catch(() => {});
 
     currentRoom = { ...currentRoom, ...(result.room || {}), context_limit: result.room?.context_limit || payload.context_limit };
     rooms = rooms.map(room => room.id === roomId ? { ...room, ...currentRoom } : room);
@@ -6941,7 +6955,9 @@ const crSseMessageIds = {};
 
 function crApplyReceivedMessage(msg) {
   if (!currentRoom || !msg?.id || msg.room_id !== currentRoom.id) return;
-  window.AionOfflineChat?.live('room:' + msg.room_id, currentRoom.title, msg);
+  if (crSupportsOfflineCache(currentRoom) && !crIsResident(msg.sender)) {
+    window.AionOfflineChat?.live('room:' + msg.room_id, currentRoom.title, msg);
+  }
   crFinalMessageIds.add(msg.id);
   if (crFinalMessageIds.size > 500) crFinalMessageIds.delete(crFinalMessageIds.values().next().value);
   const old = crMessagesById[msg.id];
