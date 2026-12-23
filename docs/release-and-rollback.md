@@ -31,7 +31,7 @@
    & .\.venv\Scripts\python.exe aion-chat\scripts\restore_backup.py --bundle 'D:\备份\升级前备份.zip' --target 'D:\Temp\aionshome-restore-check'
    ```
 
-2. 核对工具输出的完整性、消息计数和附件缺失提示，确认副本结构版本能配合目标代码。聊天库与同一份备份的 `digest_anchor.json` 必须成对，不能从不同日期拼；所需附件和其他使用中的独立库也要按各自备份范围确认。
+2. 核对工具输出的完整性、消息计数、辅助库校验结果和附件缺失提示，确认副本结构版本能配合目标代码。聊天库与同一份备份的 `digest_anchor.json` 必须成对，不能从不同日期拼；`backup_service.py` 会通过 SQLite 在线快照纳入受管辅助库（含 `album/album.sqlite3`、`repair-room/repair.sqlite3`、`theater_system_logs.db`、`taobao.sqlite3`、`visitor-lounge.sqlite3` 等，自动排除凭据与密钥文件），`restore_backup.py` 会同步校验恢复后的辅助库完整性并清理旧 `-wal`/`-shm`/`-journal` 副文件。
 3. **正式恢复前先确认会覆盖哪些数据及能接受丢失到哪个时间点。** 确认后按原流程停服务，另外保留当前库、锚点和附件完整副本，再用同一工具恢复到明确指定的正式数据目录；不要使用 `--no-backup-current`，不要趁服务运行时覆盖数据库。恢复后启动小家，检查运行版本以及最近的聊天、记忆和附件。
 
 门禁不读取已识别的私人附件、图片、日记和备份内容；不证明历史提交从未出现过凭据。依赖锁、离线安装和真机回归不在这里一并验收。
