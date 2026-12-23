@@ -143,6 +143,7 @@ const AVATARS = {
 };
 
 function getChatroomAvatar(sender) {
+  if (crIsResident(sender)) return crSenderAvatar(sender);
   const fallback = AVATARS[sender] || AVATARS.user;
   const roleKey = sender === 'aion' ? 'aion_group' : (sender === 'connor' ? 'connor' : 'user');
   return window.AionSkin ? window.AionSkin.getAvatar(roleKey, fallback) : fallback;
@@ -158,9 +159,18 @@ window.addEventListener('aion-skin-changed', () => {
 let crUserName = '我';
 let crAiName = 'AI';
 let crConnorName = '第二AI';
+// 新居民的显示名：来自房间成员投影与可单聊居民列表（服务端按居民登记给出），不按 ID 显示。
+const crResidentNames = {};
 
 function crName(sender) {
-  return { user: crUserName || '我', aion: crAiName || 'AI', connor: crConnorName || '第二AI' }[sender] || sender;
+  return { user: crUserName || '我', aion: crAiName || 'AI', connor: crConnorName || '第二AI' }[sender]
+    || crResidentNames[sender] || (crIsResident(sender) ? '居民' : sender);
+}
+
+function crRememberResidentNames(members) {
+  for (const member of members || []) {
+    if (member && crIsResident(member.id) && member.name) crResidentNames[member.id] = member.name;
+  }
 }
 
 window.AionRps?.bind({
@@ -168,7 +178,8 @@ window.AionRps?.bind({
   composer: document.getElementById('rpsComposer'),
   getContext: () => ({ scope: 'chatroom', source_id: currentRoom?.id,
     names: { user: crName('user'), aion: crName('aion'), connor: crName('connor') },
-    actors: currentRoom?.type === 'connor_1v1' ? ['connor'] : ['aion', 'connor'] }),
+    actors: currentRoom?.type === 'connor_1v1'
+      ? [crDirectPartner()].filter(id => !crIsResident(id)) : ['aion', 'connor'] }),
   getOptions: () => ({ model: chatroomModel, connor_model: chatroomConnorModel,
     tts_enabled: crTtsEnabled, tts_aion_voice: crTtsAionVoice,
     tts_connor_voice: crTtsConnorVoice, whisper_mode: crWhisperMode }),
@@ -290,7 +301,7 @@ function crSenderForTTSMsg(msgId) {
   if (stored) return stored;
   if (String(msgId || "").endsWith("_a")) return "aion";
   if (String(msgId || "").endsWith("_c")) return "connor";
-  return currentRoom?.type === "connor_1v1" ? "connor" : "aion";
+  return crDirectPartner() || "aion";
 }
 
 function crNotifyVoiceCallTTSStart(msgId, seq, item) {
@@ -796,10 +807,10 @@ function crFinishTTSForMsg(msgId, createdAt, targetClientId) {
 
 window.ChatroomVoiceCallAdapter = {
   getDefaultSpeakerName() {
-    return currentRoom?.type === "connor_1v1" ? crName("connor") : crName("aion");
+    return crName(crDirectPartner() || "aion");
   },
   getSpeakerName(sender) {
-    return crName(sender || (currentRoom?.type === "connor_1v1" ? "connor" : "aion"));
+    return crName(sender || crDirectPartner() || "aion");
   },
   speakerForMessage(msgId) {
     return crSenderForTTSMsg(msgId);
@@ -3072,7 +3083,13 @@ function updateHeaderActions() {
 
 async function loadRooms() {
   rooms = await api('/rooms');
+  for (const room of rooms) crRememberResidentNames(room.members);
   renderRoomList();
+}
+
+// 当前窗口能用哪些功能：新居民单聊只开放聊天，原两人的专属功能按 data-full-access-only 收起。
+function crApplyRoomAccess() {
+  document.body.dataset.roomAccess = crRoomAccess(currentRoom);
 }
 
 let activeTab = 'group';
@@ -3096,7 +3113,9 @@ function crApplyRoomSurface(type) {
   activeTab = type === 'connor_1v1' ? type : 'group';
   const lumi = activeTab === 'connor_1v1';
   document.body.dataset.chatroomSurface = lumi ? 'lumi' : 'group';
-  document.title = lumi ? 'Lumi 私聊' : '聊天室';
+  // 单聊列表里有新居民的窗口时不再只叫“Lumi 私聊”。
+  const residentsHere = rooms.some(room => crIsResident(crDirectPartner(room)));
+  document.title = lumi ? (residentsHere ? '私聊' : 'Lumi 私聊') : '聊天室';
   const title = document.getElementById('chatroomListTitle');
   if (title) title.textContent = document.title;
   const url = new URL(location.href);
@@ -3135,14 +3154,77 @@ function renderRoomList() {
   }
 }
 
-async function createRoom(type) {
+async function crDirectCandidates() {
+  try {
+    const list = await api('/residents');
+    if (!Array.isArray(list)) return [];
+    crRememberResidentNames(list);
+    return list;
+  } catch (e) {
+    return [];
+  }
+}
+
+// 有新居民可选时先选单聊对象（底部操作表，沿用 image-save-menu 的样式）；只有 Lumi 时照旧直接建。
+function crPickDirectResident(candidates) {
+  document.querySelector('.image-save-menu-overlay')?.remove();
+  const overlay = document.createElement('div');
+  overlay.className = 'image-save-menu-overlay';
+  const sheet = document.createElement('div');
+  sheet.className = 'image-save-menu';
+  sheet.setAttribute('role', 'dialog');
+  sheet.setAttribute('aria-label', '选择私聊对象');
+  const close = () => overlay.remove();
+  for (const candidate of candidates) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = `和 ${crName(candidate.id)} 私聊`;
+    button.addEventListener('click', () => {
+      close();
+      createRoom('connor_1v1', candidate.id);
+    });
+    sheet.appendChild(button);
+  }
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.textContent = '取消';
+  cancel.addEventListener('click', close);
+  sheet.appendChild(cancel);
+  overlay.appendChild(sheet);
+  overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+  overlay.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+  document.body.appendChild(overlay);
+  requestAnimationFrame(() => overlay.classList.add('active'));
+  sheet.querySelector('button')?.focus();
+}
+
+// 从群聊进入某位居民的私聊：有单聊窗口就切过去，没有再新建。
+async function crOpenResidentDirect(resident) {
+  const existing = rooms.filter(room => crDirectPartner(room) === resident)
+    .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))[0];
+  if (existing) {
+    await selectRoom(existing.id);
+    return;
+  }
+  await createRoom('connor_1v1', resident);
+}
+
+async function createRoom(type, resident = '') {
+  if (type === 'connor_1v1' && !resident) {
+    const candidates = await crDirectCandidates();
+    if (candidates.some(candidate => crIsResident(candidate.id))) {
+      crPickDirectResident(candidates);
+      return;
+    }
+  }
   const now = new Date();
   const dateStr = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
   const label = type === 'connor_1v1' ? '私聊' : '群聊';
-  const title = `${label} ${dateStr}`;
+  const withResident = type === 'connor_1v1' && crIsResident(resident);
+  const title = withResident ? `和 ${crName(resident)} 私聊` : `${label} ${dateStr}`;
   const result = await api('/rooms', {
     method: 'POST',
-    body: JSON.stringify({ title, type }),
+    body: JSON.stringify(withResident ? { title, type, resident } : { title, type }),
   });
   if (result.error) {
     // connor_1v1 已存在，直接切过去
@@ -3169,6 +3251,7 @@ async function deleteRoom(roomId) {
   await api(`/rooms/${roomId}`, { method: 'DELETE' });
   if (currentRoom && currentRoom.id === roomId) {
     currentRoom = null;
+    crApplyRoomAccess();
     renderEmptyChat();
     if (typeof window !== 'undefined') window.WindowTocUI?.setScope?.('');
   }
@@ -3352,6 +3435,8 @@ async function selectRoom(roomId) {
     crCloseSystemLog();
   }
   currentRoom = room;
+  crRememberResidentNames(room.members);
+  crApplyRoomAccess();
   oldestMsgTs = null;
   oldestMsgId = "";
   newestMsgTs = null;
@@ -3406,6 +3491,8 @@ async function refreshCurrentChatroomFromServer(options = {}) {
       const room = rooms.find(r => r.id === roomId);
       if (room) {
         currentRoom = room;
+        crRememberResidentNames(room.members);
+        crApplyRoomAccess();
         roomTitleEl.textContent = room.title;
         if (activeTab !== room.type) switchTab(room.type);
         else renderRoomList();
@@ -3618,7 +3705,7 @@ function crMsgSelector(msgId) {
 const CR_LEGACY_COMMAND_SYSTEM_NOTICE_RE = /^(?:🎵\s+.+点了一首|(?:⏰|📅|👀)\s*【[^】]+】设定了|📊\s+.+查看了用户动态|💾\s+.+记住了)/;
 
 function crIsAiSender(sender) {
-  return sender === 'aion' || sender === 'connor';
+  return sender === 'aion' || sender === 'connor' || crIsResident(sender);
 }
 
 function crSystemNoticeAfterMsgId(m) {
@@ -3890,7 +3977,7 @@ function renderMessages(msgs) {
     messagesEl.innerHTML = `
       <div class="empty-state">
         <div class="icon">${currentRoom.type === 'connor_1v1' ? '🤖' : '👥'}</div>
-        <div>${currentRoom.type === 'connor_1v1' ? `和 ${esc(crConnorName)} 开始私聊吧` : '三人群聊，开始吧'}</div>
+        <div>${currentRoom.type === 'connor_1v1' ? `和 ${esc(crName(crDirectPartner()))} 开始私聊吧` : '三人群聊，开始吧'}</div>
       </div>`;
     if (typeof crHistoryPager !== 'undefined') crHistoryPager?.updateButton();
     return;
@@ -3916,8 +4003,12 @@ function crMsgMenuHtml(sender, msgId, opts = {}) {
     : sender === 'user'
     ? `<button onclick="editChatroomMsg('${msgId}');closeMsgMenus()">\u7f16\u8f91</button>`
     : `<button onclick="regenerateChatroomMsg('${msgId}');closeMsgMenus()">\u91cd\u65b0\u751f\u6210</button>`;
-  const branchHtml = !opts.deleteOnly && currentRoom?.type === 'connor_1v1' && (sender === 'user' || sender === 'connor')
+  // 分支聊天与回到这里属于 Lumi 的人格实验室，只在她自己的单聊里出现。
+  const branchHtml = !opts.deleteOnly && crDirectPartner() === 'connor' && (sender === 'user' || sender === 'connor')
     ? `<button onclick="timeTravelChatroomMsg('${msgId}');closeMsgMenus()">回到这里</button><button onclick="branchChatroomMsg('${msgId}');closeMsgMenus()">分支聊天</button>` : '';
+  // 从圆桌进入某位新居民的私聊：收在这位居民消息的“…”菜单里。
+  const directHtml = !opts.deleteOnly && currentRoom?.type === 'group' && crIsResident(sender)
+    ? `<button onclick="crOpenResidentDirect('${sender}');closeMsgMenus()">私聊</button>` : '';
   return `
     <div class="msg-menu-wrap">
       <button class="msg-menu-btn" onclick="toggleMsgMenu(event)">\u22ef</button>
@@ -3925,11 +4016,54 @@ function crMsgMenuHtml(sender, msgId, opts = {}) {
         ${editHtml}
         ${actionHtml}
         ${branchHtml}
+        ${directHtml}
         ${copyHtml}
         ${starHtml}
         <button class="danger" onclick="deleteMsg('${msgId}', this)">\u5220\u9664</button>
       </div>
     </div>`;
+}
+
+// ── 居民身份展示（与消息菜单放在一起，渲染消息的各处共用） ──
+// 新居民的稳定 ID 是规范 UUID；页面只显示名字和头像，样式沿用伴侣那一档（resident 类）。
+function crIsResident(sender) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(sender || ''));
+}
+
+function crSenderClass(sender) {
+  return crIsResident(sender) ? 'resident' : sender;
+}
+
+function crSenderAvatar(sender) {
+  if (crIsResident(sender)) {
+    const skinned = typeof window !== 'undefined' ? window.AionSkin?.getAvatar(sender, '') : '';
+    return skinned || crResidentInitialAvatar(sender);
+  }
+  return (typeof window !== 'undefined' ? window.AionSkin?.getAvatar(sender === 'aion' ? 'aion_group' : (sender === 'connor' ? 'connor' : 'user'), AVATARS[sender] || AVATARS.user) : null) || AVATARS[sender] || AVATARS.user;
+}
+
+// 主题里没给这位居民配头像时：用名字的第一个字，底色按居民 ID 固定；换皮肤可以按居民 ID 覆盖。
+function crResidentInitialAvatar(sender) {
+  const initial = Array.from(String(crName(sender) || '').trim())[0] || '居';
+  let hash = 0;
+  for (const ch of String(sender)) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  const hue = hash % 360;
+  const glyph = initial.replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="hsl(${hue},32%,58%)"/>`
+    + `<text x="32" y="42" font-size="28" text-anchor="middle" fill="hsl(${hue},40%,96%)" font-family="sans-serif">${glyph}</text></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+// 单聊对象以房间的成员投影为准；没有投影的旧数据按原第二槽处理（与服务端建房默认一致）。
+function crDirectPartner(room = currentRoom) {
+  if (room?.type !== 'connor_1v1') return '';
+  const partner = (room.members || []).find(member => member && member.id !== 'user');
+  return partner?.id || 'connor';
+}
+
+// 新居民单聊只开放聊天（与服务端的缩减范围一致）；群聊与 Lumi 单聊保持原样。
+function crRoomAccess(room = currentRoom) {
+  return crIsResident(crDirectPartner(room)) ? 'chat' : 'full';
 }
 
 function crCanRateAiMsg(msg) {
@@ -3965,7 +4099,7 @@ async function copyChatroomMsg(msgId) {
 
 function branchChatroomMsg(msgId, modalOptions) {
   const msg = crMessagesById[msgId];
-  if (!msg || !currentRoom || currentRoom.type !== 'connor_1v1') return;
+  if (!msg || !currentRoom || currentRoom.type !== 'connor_1v1' || crDirectPartner() !== 'connor') return;
   if (!window.PersonaLabController || typeof window.PersonaLabController.openBranchModal !== 'function') {
     toast('分支组件未就绪');
     return;
@@ -4099,7 +4233,8 @@ function crMsgSenderLineHtml(sender, name, msgId, msg = null, opts = {}) {
     ? `<span class="message-time">${esc(timeStr(msg.created_at))}</span>`
     : '';
   const replyFailed = (msg?.attachments || []).some(att => att.type === 'chatroom_reply_failure');
-  const ttsHtml = opts.tts && sender !== 'user' && msgId && !replyFailed
+  // 重听只给有音色的原两人；新居民没有开放语音。
+  const ttsHtml = opts.tts && (sender === 'aion' || sender === 'connor') && msgId && !replyFailed
     ? `<button class="tts-replay-btn" onclick="crReplayTTS('${msgId}', this)" title="重听语音">🔊</button>`
     : '';
   const memoryHtml = opts.memory && msgId
@@ -4107,7 +4242,7 @@ function crMsgSenderLineHtml(sender, name, msgId, msg = null, opts = {}) {
     : '';
   const starBadge = starred ? '<span class="msg-star-badge">✨</span>' : '';
   if (sender !== 'user') {
-    return `<div class="sender-line"><span class="sender-label ${sender}">${esc(name)}</span>${reasoningHtml}${timeHtml}${menuHtml}${feedbackHtml}${ttsHtml}${memoryHtml}${starBadge}</div>`;
+    return `<div class="sender-line"><span class="sender-label ${crSenderClass(sender)}">${esc(name)}</span>${reasoningHtml}${timeHtml}${menuHtml}${feedbackHtml}${ttsHtml}${memoryHtml}${starBadge}</div>`;
   }
   return `<div class="sender-line user-line">${menuHtml}${timeHtml}<span class="sender-label user">${esc(name)}</span>${starBadge}</div>`;
 }
@@ -4119,7 +4254,7 @@ function crEnsureMsgMenu(row, sender, msgId) {
   const senderLines = Array.from(content.querySelectorAll('.sender-line'));
   if (senderLines.length) {
     const line = senderLines[0];
-    if (sender !== 'user' && !line.querySelector('.tts-replay-btn')) {
+    if ((sender === 'aion' || sender === 'connor') && !line.querySelector('.tts-replay-btn')) {
       line.insertAdjacentHTML('beforeend', `<button class="tts-replay-btn" onclick="crReplayTTS('${msgId}', this)" title="重听语音">🔊</button>`);
     }
     if (crMemoryRecordMsgIds.has(msgId) && !line.querySelector('.memory-record-hint')) {
@@ -4129,7 +4264,7 @@ function crEnsureMsgMenu(row, sender, msgId) {
   }
   const name = crName(sender);
   const senderLine = crMsgSenderLineHtml(sender, name, msgId, { id: msgId, sender }, {
-    tts: sender !== 'user',
+    tts: sender === 'aion' || sender === 'connor',
     memory: crMemoryRecordMsgIds.has(msgId),
   });
   if (!senderLine) return;
@@ -4187,9 +4322,10 @@ function crMessageContentItemsWithInlinePats(raw, isUser, notices, attachments) 
 let crProactiveCompanionshipStatus = { aion: false, connor: false };
 
 function crRenderProactiveOrbit() {
+  // 主动陪伴只属于原两人：新居民的单聊里不显示 Lumi 的主动状态。
   const visibleActors = currentRoom?.type === 'group'
     ? ['aion', 'connor']
-    : (currentRoom?.type === 'connor_1v1' ? ['connor'] : []);
+    : (crDirectPartner() === 'connor' ? ['connor'] : []);
   window.ProactiveOrbit?.applyStatus(crProactiveCompanionshipStatus, visibleActors);
 }
 
@@ -4227,7 +4363,9 @@ function crBubbleUnitHtml({ sender, name, avatar, msgId, msg, html, showHeader, 
 }
 
 function crMessageUnitHtml({ sender, name, avatar, senderLine, contentHtml, extraClass = '' }) {
-  const avatarHtml = `<div class="msg-avatar-col"><img class="avatar" src="${avatar}" alt="${esc(name)}" data-pat-target="${sender}" role="button" tabindex="0" title="双击拍拍" aria-label="双击拍拍" draggable="false"></div>`;
+  // 拍一拍只对主人与原两人开放；新居民的头像只展示（换皮肤刷新仍按 data-pat-target 找到它）。
+  const patAttrs = crIsResident(sender) ? '' : ' role="button" tabindex="0" title="双击拍拍" aria-label="双击拍拍"';
+  const avatarHtml = `<div class="msg-avatar-col"><img class="avatar" src="${avatar}" alt="${esc(name)}" data-pat-target="${sender}"${patAttrs} draggable="false"></div>`;
   if (sender === 'user') {
     return `<div class="message-unit ${sender} user-message-unit${extraClass}">
       <div class="message-header user-message-header">
@@ -4237,7 +4375,7 @@ function crMessageUnitHtml({ sender, name, avatar, senderLine, contentHtml, extr
       <div class="unit-content">${contentHtml}</div>
     </div>`;
   }
-  return `<div class="message-unit ${sender} ai-message-unit${extraClass}">
+  return `<div class="message-unit ${crSenderClass(sender)} ai-message-unit${extraClass}">
     <div class="message-header">
       ${avatarHtml}
       ${senderLine}
@@ -4286,7 +4424,7 @@ function crRenderMessageItems(items, { sender, name, avatar, msgId, msg, fmt, is
       ? `<div class="inner-monologue-line">${esc(item.text)}</div>`
       : `<div class="bubble ${isUser ? '' : 'ai-message-content '}markdown-body">${crMarkdownMessageHtml(item.text, isUser)}</div>`
   ).join('');
-  const flowHtml = `<div class="message-text-flow ${sender}">${contentHtml}</div>`;
+  const flowHtml = `<div class="message-text-flow ${crSenderClass(sender)}">${contentHtml}</div>`;
   const wrappedFlowHtml = !isUser && marginaliaNote && window.ChatMarginalia?.wrapHtml
     ? window.ChatMarginalia.wrapHtml(flowHtml, marginaliaNote, { msgId, sender })
     : flowHtml;
@@ -4417,7 +4555,7 @@ function msgHTML(m, nextMessage = null) {
   }
 
   const name = crName(sender);
-  const avatar = (typeof window !== 'undefined' ? window.AionSkin?.getAvatar(sender === 'aion' ? 'aion_group' : (sender === 'connor' ? 'connor' : 'user'), AVATARS[sender] || AVATARS.user) : null) || AVATARS[sender] || AVATARS.user;
+  const avatar = crSenderAvatar(sender);
   const isUser = sender === 'user';
   const originalRaw = m.content || '';
   const inlineToy = !isUser && window.SystemNoticeUI?.splitInlineToyCommands?.(originalRaw);
@@ -4489,7 +4627,7 @@ function msgHTML(m, nextMessage = null) {
   const msgId = m.id || '';
 
   return `
-    <div class="message-row ${sender}" data-msg-id="${msgId}" tabindex="0" onclick="MessageRowFocus.focusRowFromClick(event, this)">
+    <div class="message-row ${crSenderClass(sender)}" data-msg-id="${msgId}" tabindex="0" onclick="MessageRowFocus.focusRowFromClick(event, this)">
       <div class="msg-body">
         <div class="msg-content">
           ${hasWishFulfillmentAtt || hasDateSummaryAtt ? attHtml : ''}
@@ -5100,7 +5238,7 @@ function startStreamingBubble(sender, id) {
   streamingText = '';
   streamingLookup = null;
   const name = crName(sender);
-  const avatar = (typeof window !== 'undefined' ? window.AionSkin?.getAvatar(sender === 'aion' ? 'aion_group' : (sender === 'connor' ? 'connor' : 'user'), AVATARS[sender] || AVATARS.user) : null) || AVATARS[sender] || AVATARS.user;
+  const avatar = crSenderAvatar(sender);
   const liveContentClass = sender === 'user' ? 'bubble markdown-body' : 'bubble ai-message-content markdown-body';
   const createdAt = Date.now() / 1000;
   const senderLine = crMsgSenderLineHtml(sender, name, id, { id, sender, created_at: createdAt }, { tts: false });
@@ -5110,7 +5248,9 @@ function startStreamingBubble(sender, id) {
   if (typing) typing.remove();
 
   const row = document.createElement('div');
-  row.className = `message-row ${sender}`;
+  row.className = `message-row ${crSenderClass(sender)}`;
+  // 新居民的行只有 resident 样式类：收尾时靠这里认回是谁在说。
+  if (crIsResident(sender) && row.dataset) row.dataset.sender = sender;
   row.id = `streaming-${id}`;
   const liveMessageUnit = crMessageUnitHtml({
     sender,
@@ -5209,9 +5349,9 @@ function endStreamingBubble(messageOrAttachments) {
 
   // 流结束后一次性排版 Markdown，避免未闭合标记在流式阶段闪烁。
   if (streamingBubble && (streamingText || lookup)) {
-    const sender = streamRow?.classList.contains('connor') ? 'connor' : (streamRow?.classList.contains('aion') ? 'aion' : 'user');
+    const sender = crStreamRowSender(streamRow);
     const name = crName(sender);
-    const avatar = (typeof window !== 'undefined' ? window.AionSkin?.getAvatar(sender === 'aion' ? 'aion_group' : (sender === 'connor' ? 'connor' : 'user'), AVATARS[sender] || AVATARS.user) : null) || AVATARS[sender] || AVATARS.user;
+    const avatar = crSenderAvatar(sender);
     const msgId = streamRow?.id?.startsWith('streaming-') ? streamRow.id.replace('streaming-', '') : '';
     const stack = streamingBubble.closest('.message-stack') || streamingBubble.closest('.msg-content');
     const isUser = sender === 'user';
@@ -5235,13 +5375,18 @@ function endStreamingBubble(messageOrAttachments) {
   if (streamRow && streamRow.id && streamRow.id.startsWith('streaming-')) {
     const msgId = streamRow.id.replace('streaming-', '');
     streamRow.setAttribute('data-msg-id', msgId);
-    const sender = streamRow.classList.contains('connor') ? 'connor' : (streamRow.classList.contains('aion') ? 'aion' : 'user');
+    const sender = crStreamRowSender(streamRow);
     crEnsureMsgMenu(streamRow, sender, msgId);
     if (crMemoryRecordMsgIds.has(msgId)) crApplyMemoryHint(msgId);
     crShowToyCapsule(msgId, crToyCommandsFromAttachments(attachments));
   }
   streamingBubble = null;
   streamingText = '';
+}
+
+// 流式行是谁在说：新居民记在 data-sender（样式类只有 resident），原两人与主人按样式类认。
+function crStreamRowSender(row) {
+  return row?.dataset?.sender || (row?.classList.contains('connor') ? 'connor' : (row?.classList.contains('aion') ? 'aion' : 'user'));
 }
 
 // ── [MEMORY] 记忆录入提示 ──
@@ -5377,7 +5522,10 @@ function crHandleReplyFailure(data) {
 }
 
 function handleSSE(data) {
-  const sender = /^(aion|connor)_/.exec(data.type)?.[1];
+  const prefix = /^(aion|connor|resident)_/.exec(data.type)?.[1];
+  // 新居民的流事件统一用 resident_ 前缀，是谁在说看事件里的 sender；认不出的居民事件不处理。
+  const sender = prefix === 'resident' ? (crIsResident(data.sender) ? data.sender : '') : prefix;
+  if (prefix === 'resident' && !sender) return;
   if (sender) {
     if (data.type.endsWith('_start')) crSseMessageIds[sender] = data.id;
     // A final message can arrive through native push before the old SSE catches up.
@@ -5414,15 +5562,18 @@ function handleSSE(data) {
       endStreamingBubble(data.message);
       break;
     case 'connor_start':
-      crRememberTTSMsgSender(data.id, 'connor');
-      appendTyping(crName('connor'));
-      pendingStreamSender = 'connor';
+    case 'resident_start':
+      crRememberTTSMsgSender(data.id, sender);
+      appendTyping(crName(sender));
+      pendingStreamSender = sender;
       pendingStreamId = data.id;
       break;
     case 'connor_status':
-      updateTypingStatus(crName('connor'), data.text, data.kitchen_lookup);
+    case 'resident_status':
+      updateTypingStatus(crName(sender), data.text, data.kitchen_lookup);
       break;
     case 'connor_chunk':
+    case 'resident_chunk':
       if (pendingStreamSender && !streamingBubble) {
         startStreamingBubble(pendingStreamSender, pendingStreamId);
         pendingStreamSender = null;
@@ -5432,14 +5583,17 @@ function handleSSE(data) {
       break;
     case 'connor_reset':
     case 'aion_reset':
-      resetStreamingBubble(data.type === 'connor_reset' ? 'connor' : 'aion');
+    case 'resident_reset':
+      resetStreamingBubble(sender);
       break;
     case 'connor_failed':
     case 'aion_failed':
+    case 'resident_failed':
     case 'error':
       crHandleReplyFailure(data);
       break;
     case 'connor_done':
+    case 'resident_done':
       pendingStreamSender = null;
       pendingStreamId = null;
       // 用服务端清理后的干净文本替换流式累积的原始文本
@@ -5447,7 +5601,7 @@ function handleSSE(data) {
         data.message.content = crStripScheduleCommands(data.message.content);
         if (streamingBubble) streamingText = data.message.content;
       }
-      if (data.message?.id) crRememberTTSMsgSender(data.message.id, 'connor');
+      if (data.message?.id) crRememberTTSMsgSender(data.message.id, sender);
       endStreamingBubble(data.message);
       // 如果 connor_done 带了 message 且没有流式气泡（兼容旧路径），追加消息
       if (data.message
@@ -6721,14 +6875,17 @@ function crOpenToyControls() {
 
 function renderEmptyChat() {
   const lumi = activeTab === 'connor_1v1';
-  roomTitleEl.textContent = lumi ? 'Lumi 私聊' : '聊天室';
+  // 单聊列表里有新居民的窗口时，不再只写 Lumi。
+  const who = rooms.some(room => crIsResident(crDirectPartner(room))) ? '' : 'Lumi ';
+  roomTitleEl.textContent = lumi ? `${who}私聊` : '聊天室';
   currentRoom = null;
+  crApplyRoomAccess();
   composer.style.display = 'none';
   updateHeaderActions();
   messagesEl.innerHTML = `
     <div class="empty-state">
       <div class="icon">💬</div>
-      <div>${lumi ? '选择或创建一个 Lumi 私聊窗口' : '选择或创建一个群聊开始吧'}</div>
+      <div>${lumi ? `选择或创建一个${who ? ` ${who}` : ''}私聊窗口` : '选择或创建一个群聊开始吧'}</div>
     </div>`;
 }
 
@@ -8531,6 +8688,10 @@ function crCloseWhisper() { document.getElementById('crWhisperModal').classList.
 let crTransferTarget = 'connor'; // 'connor' | 'aion'
 
 function crTransferProblem(text) {
+  // 钱包只为原两人开设：新居民单聊里手写的转账在发送前就提示，服务端同样会拒绝。
+  if (crRoomAccess() === 'chat' && /\[转账(?:给[^：:]+?)?[：:]\s*-?\d+(?:\.\d+)?\s*元\]/.test(text)) {
+    return '这位居民暂时不能收转账。';
+  }
   const direct = currentRoom?.type === 'connor_1v1';
   const names = direct ? [crConnorName] : [crConnorName, crAiName];
   const label = name => name.trim().toLowerCase();

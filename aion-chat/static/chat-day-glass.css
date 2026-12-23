@@ -157,7 +157,7 @@ body[data-theme="light"] .msg-row.user .msg-bubble,
 body[data-theme="light"] .message-row.user .msg-content .bubble,
 body[data-theme="light"] .msg-row.assistant .msg-bubble,
 body[data-theme="light"] .message-row.aion .msg-content .bubble,
-body[data-theme="light"] .message-row.connor .msg-content .bubble {
+body[data-theme="light"] .message-row:is(.connor, .resident) .msg-content .bubble {
   border-color: rgba(99, 79, 77, 0.16);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 4px 16px rgba(94, 62, 75, 0.09);
   backdrop-filter: blur(12px) saturate(1.1);
@@ -184,7 +184,7 @@ body[data-theme="light"] .assistant-message-unit .private-ai-message-content:not
   box-shadow: 0 2px 8px rgba(60, 80, 66, 0.06);
 }
 
-body[data-theme="light"] .message-row.connor .msg-content .bubble {
+body[data-theme="light"] .message-row:is(.connor, .resident) .msg-content .bubble {
   background: var(--connor-bg);
 }
 

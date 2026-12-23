@@ -179,6 +179,8 @@ test('old background toy tags in either AI reply become folded display-only noti
 function renderStreamingMessage(sender = 'aion') {
   const source = fs.readFileSync(path.join(ROOT, 'static', 'chatroom.js'), 'utf8');
   const rendererSource = [
+    // 居民身份展示（样式类、头像）与消息菜单放在同一段，渲染流式行也要用到。
+    functionBlock(source, 'function crMsgMenuHtml', 'function crCanRateAiMsg'),
     functionBlock(source, 'function crMessageUnitHtml', 'const CR_MESSAGE_SPECIAL_TOKEN_RE'),
     functionBlock(source, 'function startStreamingBubble', 'function crStripScheduleCommands'),
   ].join('\n');

@@ -68,20 +68,20 @@ class ChatGenerationControl {
     const owner = generation || (this.active?.id === id ? this.active : null);
     if (owner && this.isCurrent(owner)) {
       if (event.type === 'preparing') this.onPreparing?.(event.sender || '', owner);
-      if (/^(start|aion_start|connor_start|done|error|stream_error|aion_failed|connor_failed)$/.test(event.type)) this.onPreparing?.(null, owner);
+      if (/^(start|aion_start|connor_start|resident_start|done|error|stream_error|aion_failed|connor_failed|resident_failed)$/.test(event.type)) this.onPreparing?.(null, owner);
       if (event.type === 'reply_timing') {
         owner.timing.backend = event;
         console.info('[reply-timing] backend', event);
       }
-      const phase = /^(start|aion_start|connor_start)$/.test(event.type) ? event.type
-        : (/^(chunk|aion_chunk|connor_chunk|replace|snapshot)$/.test(event.type) && event.content ? event.type + '_first' : null);
+      const phase = /^(start|aion_start|connor_start|resident_start)$/.test(event.type) ? event.type
+        : (/^(chunk|aion_chunk|connor_chunk|resident_chunk|replace|snapshot)$/.test(event.type) && event.content ? event.type + '_first' : null);
       if (phase && owner.timing[phase] == null) {
         owner.timing[phase] = this.elapsed(owner);
         console.info('[reply-timing] browser', { generation_id: owner.id, surface: this.surface,
           phase, elapsed_ms: owner.timing[phase], response_headers_ms: owner.timing.response_headers_ms });
       }
     }
-    if (generation && /^(start|aion_start|connor_start)$/.test(event.type) && event.id) {
+    if (generation && /^(start|aion_start|connor_start|resident_start)$/.test(event.type) && event.id) {
       generation.messageIds.add(event.id);
     }
     return true;
