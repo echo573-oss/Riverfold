@@ -4,7 +4,8 @@
 - 原消息按发生时受众：读者本人当时在场，作者写下时也在场；
 - 目的地是读者与主人的私聊（room_id 为空）时，读者见过的都能带；
 - 目的地是聊天室时，本房消息按读者规则；别的群聊消息要目的房现有成员（主人与读者除外）当时都在场；
-  私聊来源（岚的私聊、Lumi 单聊、实验室）只在原获准共享范围内带，即只有主人与原两人的房间；
+  私聊来源（岚的私聊、单聊、实验室）只在原获准共享范围内带，即只有主人与原两人的房间，或只有
+  主人与读者本人的房间（新居民的单聊记忆因此只回到他自己的单聊里）；
 - 记忆要每条来源都能带；没有精确来源（或来源已删）的记忆按它的时间范围核对，没有时间范围就看
   写下之前：这段时间里只要有一条读者见过、而目的房现有成员缺席的别房群聊消息，就不带。
 """
@@ -21,19 +22,22 @@ from database import get_db
 @dataclass(frozen=True)
 class Destination:
     room_id: str | None = None
-    # 私聊来源能否带入：读者自己的私聊，或只有主人与原两人的房间。
+    # 私聊来源能否带入：读者自己的私聊，只有主人与原两人的房间，或只有主人与读者本人的房间。
     shared: bool = True
 
 
 PRIVATE = Destination()
 
 
-async def destination(db, room_id: str | None) -> Destination:
+async def destination(db, room_id: str | None, reader: str) -> Destination:
+    """目的窗口对这位读者的受众。只有主人与读者本人的房间（读者自己的单聊）也能带私聊来源：读者能
+    读到的私聊来源只有自己在场的单聊（history_filter），带进只有主人和读者的窗口不会多出任何读者。
+    与原两人房同一条“目的房现有成员”规则，群聊若只剩主人和读者也一样。"""
     # 成员表还没建的旧库谈不上扩员或缺席，与读者私聊一样不加限制（同 resident_scenes.expanded）。
     if not room_id or not await scenes.has_members(db):
         return PRIVATE
-    current = await scenes.roster(db, room_id)
-    return Destination(room_id, set(current.ids) <= set(scenes.SCENE_BASE))
+    members = set((await scenes.roster(db, room_id)).ids)
+    return Destination(room_id, members <= set(scenes.SCENE_BASE) or members <= {scenes.OWNER, reader})
 
 
 def message_sql(reader: str, dest: Destination = PRIVATE) -> tuple[str, tuple]:
@@ -46,15 +50,12 @@ def message_sql(reader: str, dest: Destination = PRIVATE) -> tuple[str, tuple]:
             (dest.room_id, dest.room_id))
 
 
-async def visible_ids(db, reader: str, message_ids, dest: Destination = PRIVATE, *,
-                      group_only: bool = False) -> set[str]:
+async def visible_ids(db, reader: str, message_ids, dest: Destination = PRIVATE) -> set[str]:
     """这些聊天室消息 ID 里，读者当时可见、且能带进目的地的。"""
     ids = [str(i) for i in dict.fromkeys(message_ids) if i]
     if not ids:
         return set()
     where, params = message_sql(reader, dest)
-    if group_only:
-        where = f"({where} AND r.type='{scenes.GROUP}')"
     rows = await (await db.execute(
         "SELECT m.id FROM chatroom_messages m JOIN chatroom_rooms r ON r.id=m.room_id "
         f"WHERE m.id IN (SELECT value FROM json_each(?)) AND {where}", (json.dumps(ids), *params))).fetchall()
@@ -130,5 +131,5 @@ async def admit(reader: str, memories, room_id: str | None, *, db=None) -> list:
     if db is None:
         async with get_db() as own:
             return await admit(reader, memories, room_id, db=own)
-    dest = await destination(db, room_id)
+    dest = await destination(db, room_id, reader)
     return [m for m in memories if await admits(db, reader, m, dest)]

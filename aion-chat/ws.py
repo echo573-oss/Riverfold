@@ -62,18 +62,35 @@ def _with_notification_sender(event: dict) -> dict:
             data["sender_name"] = sender_name
         return enriched
 
-    # Keep chatroom `sender` as the canonical role ID ("aion"/"connor") for web and floating UI.
+    # Keep chatroom `sender` as the canonical role ID ("aion"/"connor"/居民 ID) for web and floating UI.
     sender = str(data.get("sender") or "").strip().lower()
     if sender in ("aion", "connor") and not str(data.get("sender_name") or "").strip():
         data["sender_name"] = _current_chatroom_ai_name(sender)
+    elif _resident_sender(sender) and not str(data.get("sender_name") or "").strip():
+        # 新居民的提醒显示登记的名字，不把稳定 ID 露给用户。
+        import residents
+        data["sender_name"] = residents.display_name(sender)
     return enriched
+
+
+def _resident_sender(sender: str) -> bool:
+    """聊天室里原两人之外的登记居民（停用的也按原名显示）；主人与系统不在居民目录里。"""
+    import residents
+    if not sender or sender in residents.LEGACY_IDS:
+        return False
+    try:
+        residents.DIRECTORY.history(sender)
+    except residents.IdentityError:
+        return False
+    return True
 
 
 async def _with_notification_room_type(event: dict) -> dict:
     if event.get("type") != "chatroom_msg_created":
         return event
     data = event.get("data")
-    if not isinstance(data, dict) or not data.get("room_id") or data.get("sender") not in ("aion", "connor"):
+    if not isinstance(data, dict) or not data.get("room_id") or (
+            data.get("sender") not in ("aion", "connor") and not _resident_sender(str(data.get("sender") or ""))):
         return event
     try:
         from database import get_db

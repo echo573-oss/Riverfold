@@ -81,7 +81,8 @@ class ChatroomVoiceConnorModelTests(unittest.IsolatedAsyncioTestCase):
                 "_load_room_and_messages",
                 new=fake_load_room_and_messages,
             ),
-            patch.object(chatroom_routes, "_room_roster", new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, "group"))),
+            # 成员表与房型一致：单聊房的单聊对象由成员表决定（B6），不再按房型推导。
+            patch.object(chatroom_routes, "_room_roster", new=AsyncMock(side_effect=lambda room_id, *_a, **_k: scene_migration.default_roster(room_id, room_type))),
             patch.object(
                 chatroom_routes,
                 "record_chatroom_active",

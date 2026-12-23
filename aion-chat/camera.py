@@ -223,25 +223,38 @@ async def async_get_last_aion_timeline_user_msg_time(conv_id: str = None) -> flo
             if row and row["created_at"]:
                 latest_ts = max(latest_ts, float(row["created_at"]))
 
-        cur = await db.execute(
-            "SELECT id FROM chatroom_rooms "
-            "WHERE type='group' ORDER BY updated_at DESC LIMIT 1"
-        )
-        room = await cur.fetchone()
-        if room:
+        if await scenes.has_members(db):
+            # 只看岚当时在场能看到的群聊消息；岚离场后或不在场的群聊不算她的互动时间。
             cur = await db.execute(
-                "SELECT created_at FROM chatroom_messages "
-                "WHERE room_id=? AND sender='user' "
-                "ORDER BY created_at DESC LIMIT 1",
-                (room["id"],),
+                "SELECT m.created_at FROM chatroom_messages m "
+                "JOIN chatroom_rooms r ON r.id = m.room_id "
+                f"WHERE {scenes.history_filter(residents.PRIMARY, scenes.GROUP)} AND m.sender='user' "
+                "ORDER BY m.created_at DESC LIMIT 1"
             )
             row = await cur.fetchone()
             if row and row["created_at"]:
                 latest_ts = max(latest_ts, float(row["created_at"]))
+        else:
+            cur = await db.execute(
+                "SELECT id FROM chatroom_rooms "
+                "WHERE type='group' ORDER BY updated_at DESC LIMIT 1"
+            )
+            room = await cur.fetchone()
+            if room:
+                cur = await db.execute(
+                    "SELECT created_at FROM chatroom_messages "
+                    "WHERE room_id=? AND sender='user' "
+                    "ORDER BY created_at DESC LIMIT 1",
+                    (room["id"],),
+                )
+                row = await cur.fetchone()
+                if row and row["created_at"]:
+                    latest_ts = max(latest_ts, float(row["created_at"]))
 
+        # 与哨兵看的记录一致：只取第二 AI 自己的单聊，别的居民的单聊不算。
+        connor_direct = await scenes.direct_room_filter(db, residents.COMPANION)
         cur = await db.execute(
-            "SELECT id FROM chatroom_rooms "
-            "WHERE type='connor_1v1' ORDER BY updated_at DESC LIMIT 1"
+            f"SELECT r.id FROM chatroom_rooms r WHERE {connor_direct} ORDER BY r.updated_at DESC LIMIT 1"
         )
         connor_room = await cur.fetchone()
         if connor_room:
@@ -289,9 +302,10 @@ async def async_get_recent_aion_timeline_text(
             )
             rows.extend(dict(r) for r in await cur.fetchall())
 
+        # 只取第二 AI 自己的单聊；别的居民的单聊不给哨兵看。
+        connor_direct = await scenes.direct_room_filter(db, residents.COMPANION)
         cur = await db.execute(
-            "SELECT id FROM chatroom_rooms "
-            "WHERE type='connor_1v1' ORDER BY updated_at DESC LIMIT 1"
+            f"SELECT r.id FROM chatroom_rooms r WHERE {connor_direct} ORDER BY r.updated_at DESC LIMIT 1"
         )
         connor_room = await cur.fetchone()
         if connor_room:
@@ -304,20 +318,33 @@ async def async_get_recent_aion_timeline_text(
             )
             rows.extend(dict(r) for r in await cur.fetchall())
 
-        cur = await db.execute(
-            "SELECT id FROM chatroom_rooms "
-            "WHERE type='group' ORDER BY updated_at DESC LIMIT 1"
-        )
-        room = await cur.fetchone()
-        if room:
+        if await scenes.has_members(db):
+            # 只取岚当时在场可见的群聊消息；岚离场后或不在场的群聊不给哨兵看。
             cur = await db.execute(
-                "SELECT '群聊' AS source, sender, content, created_at "
-                "FROM chatroom_messages "
-                "WHERE room_id=? AND sender IN ('user','aion','connor') "
-                "ORDER BY created_at DESC LIMIT ?",
-                (room["id"], limit),
+                "SELECT '群聊' AS source, m.sender, m.content, m.created_at "
+                "FROM chatroom_messages m "
+                "JOIN chatroom_rooms r ON r.id = m.room_id "
+                f"WHERE {scenes.history_filter(residents.PRIMARY, scenes.GROUP)} "
+                "AND m.sender IN ('user','aion','connor') "
+                "ORDER BY m.created_at DESC LIMIT ?",
+                (limit,),
             )
             rows.extend(dict(r) for r in await cur.fetchall())
+        else:
+            cur = await db.execute(
+                "SELECT id FROM chatroom_rooms "
+                "WHERE type='group' ORDER BY updated_at DESC LIMIT 1"
+            )
+            room = await cur.fetchone()
+            if room:
+                cur = await db.execute(
+                    "SELECT '群聊' AS source, sender, content, created_at "
+                    "FROM chatroom_messages "
+                    "WHERE room_id=? AND sender IN ('user','aion','connor') "
+                    "ORDER BY created_at DESC LIMIT ?",
+                    (room["id"], limit),
+                )
+                rows.extend(dict(r) for r in await cur.fetchall())
 
     rows.sort(key=lambda r: r.get("created_at") or 0)
     rows = rows[-limit:]
@@ -1598,9 +1625,11 @@ class CameraMonitor:
                         "room_id": room["id"],
                         "room_type": room["type"],
                     }
+            # 回落到第二 AI 自己最近的单聊，不落到别的居民的单聊里。
+            connor_direct = await scenes.direct_room_filter(db, residents.COMPANION)
             cur = await db.execute(
-                "SELECT id, type FROM chatroom_rooms "
-                "WHERE type='connor_1v1' ORDER BY updated_at DESC LIMIT 1"
+                f"SELECT r.id, r.type FROM chatroom_rooms r WHERE {connor_direct} "
+                "ORDER BY r.updated_at DESC LIMIT 1"
             )
             room = await cur.fetchone()
             return (

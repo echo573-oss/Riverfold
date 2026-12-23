@@ -160,6 +160,9 @@ async def _snapshot(key, ids):
             audience = await (await db.execute(sql, (scope,))).fetchone()
             allowed = {"private"} if kind == "private" else {"group"}
             if kind == "room" and actor == "connor":
+                import resident_scenes as scenes
+                if audience and audience[0] == scenes.DIRECT and not await scenes.owns_direct(db, scope, actor):
+                    return (), {}
                 allowed.add("connor_1v1")
             if not audience or actor not in ("aion", "connor") or audience[0] not in allowed:
                 return (), {}

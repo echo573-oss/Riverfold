@@ -10,7 +10,7 @@ import sqlite3
 import time
 from typing import Literal
 
-from cacl_material import excerpt, history, moods, samples, scenes, terms
+from cacl_material import excerpt, history, is_connor_direct, moods, samples, scenes, terms
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -126,7 +126,7 @@ def local_sources(key, ids):
         if not audience or audience[0] not in ({"private"} if private else {"group", "connor_1v1"}):
             return {}, ""
         group = audience[0] == "group"
-        if not group and not private and actor != "connor":
+        if not group and not private and (actor != "connor" or not is_connor_direct(db, scope)):
             return {}, ""
         queries = {"u": ("messages", "conv_id=? AND role='user'") if private else
                    ("chatroom_messages", "room_id=? AND sender='user'")}
@@ -412,8 +412,7 @@ def private_open(key):
         if kind == "private" and actor == "aion":
             return db.execute("SELECT 1 FROM conversations WHERE id=? AND include_group_messages=1", (scope,)).fetchone()
         if kind == "room" and actor == "connor":
-            return db.execute("SELECT 1 FROM chatroom_rooms WHERE id=? AND type='connor_1v1' AND include_cross_messages=1",
-                              (scope,)).fetchone()
+            return is_connor_direct(db, scope, require_cross=True)
 
 
 def sources(key, ids):

@@ -171,6 +171,12 @@ async def enqueue_event(event: dict, *, wake=True) -> bool:
         return False
     scope = 'private' if private else 'chatroom'
     async with get_db() as db:
+        if not private:
+            import resident_scenes as scenes
+            # 日记会被岚与 Lumi 读到（写信时）：房里有原两人之外的居民（扩员群聊、新居民单聊）时
+            # 不记，按写下时的受众，不把那里的话带给不在场的居民。
+            if await scenes.expanded(db, parent):
+                return False
         await db.execute('INSERT OR IGNORE INTO life_diary_jobs '
                          '(source_id,scope,parent_id,message_id,source_ts,content) VALUES (?,?,?,?,?,?)',
                          (f'{scope}:{msg_id}', scope, parent, msg_id, ts, text))

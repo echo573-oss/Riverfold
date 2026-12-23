@@ -417,7 +417,7 @@ async def search_actor_memories(
     dest = memory_audience.PRIVATE
     if destination:
         async with get_db() as db:
-            dest = await memory_audience.destination(db, destination)
+            dest = await memory_audience.destination(db, destination, actor)
     if any(request.study or request.history or request.source_id for request in limited):
         combined = []
         for request in limited:

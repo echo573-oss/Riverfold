@@ -1,8 +1,9 @@
 """新居民的私有记忆：显式记下、按来源批次整理、带进房间前的来源核对。
 
-归属只由规范 ID 决定（memory_store.owner_binding / coverage_key），不看房间、名字或模型输出。
-写入前在同一事务里重查授权，记忆与覆盖登记一起提交，同样的输入重放不会多写。整理的模型计算
-在事务外；提交时若竞争者已登记了同一批来源，就丢弃这次结果、按剩余来源重算。
+归属只由规范 ID 决定（memory_store.owner_binding / coverage_key），不看房间、名字或模型输出；
+能带进哪里只看来源：群聊来源按目的房成员当时在场核对，单聊来源只回到只有本人与主人的房间
+（memory_audience）。写入前在同一事务里重查授权，记忆与覆盖登记一起提交，同样的输入重放不会多写。
+整理的模型计算在事务外；提交时若竞争者已登记了同一批来源，就丢弃这次结果、按剩余来源重算。
 原两人沿用各自原有的记忆写口与整理，不经过这里。
 """
 from __future__ import annotations
@@ -51,9 +52,10 @@ async def _vector(content: str) -> tuple[bytes | None, str]:
 
 
 async def _visible(db, actor: str, message_ids, destination: str | None = None) -> set[str]:
-    """这些群聊消息里本人当时可见的；给了目的房时还要求目的房现有成员当时都在场（本房历史除外）。"""
-    dest = memory_audience.Destination(destination) if destination else memory_audience.PRIVATE
-    return await memory_audience.visible_ids(db, actor, message_ids, dest, group_only=True)
+    """这些聊天室消息里本人当时可见的（群聊与本人的单聊）；给了目的房时还要能带进目的房：
+    群聊来源要目的房现有成员当时都在场（本房历史除外），单聊来源只带进只有本人与主人的房间。"""
+    dest = await memory_audience.destination(db, destination, actor) if destination else memory_audience.PRIVATE
+    return await memory_audience.visible_ids(db, actor, message_ids, dest)
 
 
 def _chatroom_ids(source_ids) -> list[str]:
@@ -62,7 +64,7 @@ def _chatroom_ids(source_ids) -> list[str]:
 
 async def write_explicit(actor: str, room_id: str, *, version: int, reply_msg_id: str,
                          trigger_msg_id: str | None, items, now: float | None = None) -> list[str]:
-    """一位新居民在群聊里显式记下的事：写前重查本人仍在房且成员未变，记忆与覆盖同一事务。"""
+    """一位新居民在群聊或自己的单聊里显式记下的事：写前重查本人仍在房且成员未变，记忆与覆盖同一事务。"""
     _new_resident(actor)
     items = [(kind, content.strip()) for kind, content in items if content and content.strip()]
     if not items:
@@ -99,25 +101,39 @@ async def write_explicit(actor: str, room_id: str, *, version: int, reply_msg_id
     return written
 
 
-async def _pending(db, actor: str, owner: str, limit: int) -> list[dict]:
-    """本人在场期间、尚未登记整理过的群聊消息，按全局序号排队。"""
+_UNCOVERED = ("m.sender != 'system' AND NOT EXISTS (SELECT 1 FROM memory_message_coverage c "
+              "WHERE c.owner_id = ? AND c.message_id = 'chatroom:' || m.id)")
+
+
+async def _pending(db, actor: str, owner: str, limit: int, minimum: int = 1) -> list[dict]:
+    """本人在场期间、尚未登记整理过的聊天室消息（群聊与本人的单聊），按全局序号排队。
+
+    一批只取同一种场景：单聊整理出的记忆只回到本人的单聊，和群聊混在一批里，整理出的群聊记忆
+    会因为带着单聊来源而回不到群聊。最早有待整理消息的场景先排；它攒不够 minimum 条时看另一种，
+    不让一边压住另一边。都不够时返回空。
+    """
     await ensure_coverage_schema(db)
     db.row_factory = aiosqlite.Row
-    rows = await (await db.execute(
-        "SELECT m.id, m.room_id, m.sender, m.content, m.created_at, m.seq FROM chatroom_messages m "
-        "JOIN chatroom_rooms r ON r.id = m.room_id "
-        f"WHERE {scenes.history_filter(actor, scenes.GROUP)} AND m.sender != 'system' "
-        "AND NOT EXISTS (SELECT 1 FROM memory_message_coverage c "
-        "WHERE c.owner_id = ? AND c.message_id = 'chatroom:' || m.id) "
-        "ORDER BY m.seq LIMIT ?", (owner, limit))).fetchall()
-    batch = []
-    for row in rows:
-        item = dict(row)
-        # 未登记的作者整批中止：既不越权读入，也不跳过它推进。
-        scenes.require_known_author(item["sender"])
-        item["_source_id"] = f"chatroom:{item['id']}"
-        batch.append(item)
-    return batch
+    heads = await (await db.execute(
+        "SELECT r.type AS kind, MIN(m.seq) AS head FROM chatroom_messages m JOIN chatroom_rooms r ON r.id = m.room_id "
+        f"WHERE {scenes.history_filter(actor)} AND {_UNCOVERED} GROUP BY r.type ORDER BY head", (owner,))).fetchall()
+    for head in heads:
+        rows = await (await db.execute(
+            "SELECT m.id, m.room_id, m.sender, m.content, m.created_at, m.seq FROM chatroom_messages m "
+            "JOIN chatroom_rooms r ON r.id = m.room_id "
+            f"WHERE {scenes.history_filter(actor, head['kind'])} AND {_UNCOVERED} "
+            "ORDER BY m.seq LIMIT ?", (owner, limit))).fetchall()
+        if len(rows) < minimum:
+            continue
+        batch = []
+        for row in rows:
+            item = dict(row)
+            # 未登记的作者整批中止：既不越权读入，也不跳过它推进。
+            scenes.require_known_author(item["sender"])
+            item["_source_id"] = f"chatroom:{item['id']}"
+            batch.append(item)
+        return batch
+    return []
 
 
 def _prompt(actor: str, batch: list[dict]) -> str:
@@ -204,8 +220,8 @@ async def digest(actor: str, *, minimum: int = AUTO_MINIMUM, call_model=None) ->
     route = resident_runtime.binding_route(actor)
     for _ in range(ATTEMPTS):
         async with get_db() as db:
-            batch = await _pending(db, actor, owner, BATCH_LIMIT)
-        if not batch or len(batch) < max(1, minimum):
+            batch = await _pending(db, actor, owner, BATCH_LIMIT, max(1, minimum))
+        if not batch:
             return {"ok": True, "processed": 0, "created": 0, "message": "没有足够的新消息需要整理"}
         raw = await (call_model or _call)(route, _prompt(actor, batch))
         items = _items(raw, batch)
@@ -217,7 +233,8 @@ async def digest(actor: str, *, minimum: int = AUTO_MINIMUM, call_model=None) ->
 
 
 async def scene_memories(actor: str, room_id: str, query_text: str, *, limit: int = 6) -> list[dict]:
-    """本人记忆里能带进这个房间的几条：每条来源都要本人当时可见、目的房现有成员当时也都在场。
+    """本人记忆里能带进这个房间的几条：每条来源都要本人当时可见、目的房现有成员当时也都在场，
+    单聊来源只带进只有本人与主人的房间。
 
     缺来源的不带；本房的历史按读者规则（与时间线一致）。
     """

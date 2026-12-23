@@ -1,0 +1,130 @@
+// B6：真实聊天室页面里的新居民单聊（合成房间与合成流事件，不连接在线服务、不调用模型）。
+// 桌面与手机两个视口：从“+ 私聊”选对象、打开新居民单聊、发一句看流式气泡，原两人的专属入口收起；
+// 切回 Lumi 单聊时一切照旧。
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const { chromium } = require(process.env.PLAYWRIGHT_PATH || 'playwright');
+
+const MAN = '6f1f6b1e-2d1c-4a5e-9b3c-1e2f3a4b5c6d';
+const ROOMS = [
+  { id: 'd', type: 'connor_1v1', title: '和 乙 私聊', updated_at: 2,
+    members: [{ id: 'user', name: '读者' }, { id: 'connor', name: '乙' }] },
+  { id: 'm', type: 'connor_1v1', title: '和 小满 私聊', updated_at: 3,
+    members: [{ id: 'user', name: '读者' }, { id: MAN, name: '小满' }] },
+  { id: 'g', type: 'group', title: '群聊', updated_at: 1,
+    members: [{ id: 'user', name: '读者' }, { id: 'aion', name: '甲' }, { id: 'connor', name: '乙' }] },
+];
+const LUMI_ONLY = ['猜拳', '语音通话', '密语时刻', '转账', '写信'];
+
+function sse(events) {
+  return events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('');
+}
+
+test('新居民单聊在真实页面上按名字头像显示、只开放聊天，Lumi 单聊不变', async () => {
+  const browser = await chromium.launch({ headless: true, channel: 'chrome' });
+  try {
+    for (const width of [390, 1280]) {
+      const page = await browser.newPage({ viewport: { width, height: 844 } });
+      page.setDefaultTimeout(6000);
+      const posted = [];
+      await page.routeWebSocket('**/*', () => {});
+      await page.route('**/*', route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== 'http://resident.test') return route.abort();
+        const key = url.pathname;
+        if (key === '/chatroom' || key.startsWith('/static/')) {
+          const file = path.join(__dirname, key === '/chatroom' ? 'static/chatroom.html' : key);
+          if (fs.existsSync(file)) return route.fulfill({ path: file });
+        }
+        if (request.method() === 'POST') posted.push([key, request.postDataJSON?.() || null]);
+        if (key === '/api/chatroom/rooms/m/send') {
+          const message = { id: 'cm_1_rabcdefabcdef', room_id: 'm', sender: MAN, content: '纸船漂远了。',
+            created_at: Date.now() / 1000, attachments: [] };
+          return route.fulfill({ contentType: 'text/event-stream', body: sse([
+            { type: 'preparing', sender: MAN },
+            { type: 'resident_start', id: message.id, sender: MAN, roster_version: 0 },
+            { type: 'resident_chunk', content: '纸船漂远了。', sender: MAN, msg_id: message.id },
+            { type: 'resident_done', message, sender: MAN },
+            { type: 'done' },
+          ]) });
+        }
+        const json = key === '/api/chatroom/rooms' ? ROOMS
+          : key === '/api/chatroom/residents' ? [{ id: 'connor', name: '乙' }, { id: MAN, name: '小满' }]
+          : key === '/api/chatroom/config' ? { ai_name: '甲', connor_name: '乙', user_name: '读者' }
+          : key.endsWith('/messages') || ['/api/models', '/api/conversations'].includes(key) ? [] : {};
+        return route.fulfill({ json });
+      });
+
+      await page.goto('http://resident.test/chatroom?room=m');
+      await page.waitForFunction(() => currentRoom?.id === 'm' && crStartupModelsReady);
+      assert.equal(await page.evaluate(() => document.body.dataset.roomAccess), 'chat');
+      assert.match(await page.locator('#messages .empty-state').innerText(), /和 小满 开始私聊吧/);
+
+      // 原两人的专属入口收起，基础聊天入口照常。
+      await page.locator('.plus-btn').click();
+      for (const label of LUMI_ONLY) {
+        assert.equal(await page.locator('#crPlusMenu .plus-menu-item').filter({ hasText: label }).isVisible(), false, label);
+      }
+      for (const label of ['上传附件', '语音消息']) {
+        assert.equal(await page.locator('#crPlusMenu .plus-menu-item').filter({ hasText: label }).isVisible(), true, label);
+      }
+      await page.evaluate(() => crClosePlusMenu());
+      const hidden = await page.evaluate(() => ['crOpenPersona()', 'crOpenWalletPanel()', 'openMemory()'].map(handler =>
+        getComputedStyle(document.querySelector(`[onclick="${handler}"]`)).display));
+      assert.deepEqual(hidden, ['none', 'none', 'none']);
+
+      // 发一句：新居民的流式回复进同一个气泡，按名字、头像与伴侣同档样式显示。
+      await page.locator('#input').fill('今天折了什么？');
+      await page.locator('#sendBtn').click();
+      const row = page.locator('#messages .message-row.resident').last();
+      await row.waitFor();
+      assert.match(await row.innerText(), /纸船漂远了/);
+      assert.equal(await row.locator('.sender-label').first().innerText(), '小满');
+      assert.match(await row.locator('img.avatar').first().getAttribute('src'), /^data:image\/svg\+xml/);
+      assert.equal(await row.locator('.tts-replay-btn').count(), 0);
+      // 与伴侣同一档样式：同一页面里放一条 Lumi 的消息作对照，行、气泡与名字的计算样式一致。
+      const looks = await page.evaluate(() => {
+        const holder = document.createElement('div');
+        holder.innerHTML = msgHTML({ id: 'c-look', sender: 'connor', content: '对照', attachments: [], starred: 0 });
+        const added = document.getElementById('messages').appendChild(holder.firstElementChild);
+        const pick = selector => {
+          const target = document.querySelector(`#messages ${selector}`);
+          const bubble = getComputedStyle(target.querySelector('.msg-content .bubble'));
+          const label = getComputedStyle(target.querySelector('.sender-label'));
+          return [getComputedStyle(target).alignSelf, bubble.backgroundColor, bubble.color, bubble.borderRadius,
+            bubble.boxShadow, label.color];
+        };
+        const result = [pick('.message-row.resident'), pick('.message-row.connor')];
+        added.remove();
+        return result;
+      });
+      assert.deepEqual(looks[0], looks[1]);
+      assert.ok(posted.some(([key, body]) => key === '/api/chatroom/rooms/m/send' && body?.content === '今天折了什么？'));
+      assert.doesNotMatch(await page.locator('#messages').innerText(), new RegExp(MAN));
+
+      // 切回 Lumi 单聊：入口与样式照旧。
+      await page.evaluate(() => selectRoom('d'));
+      await page.waitForFunction(() => currentRoom?.id === 'd');
+      assert.equal(await page.evaluate(() => document.body.dataset.roomAccess), 'full');
+      await page.locator('.plus-btn').click();
+      for (const label of LUMI_ONLY) {
+        assert.equal(await page.locator('#crPlusMenu .plus-menu-item').filter({ hasText: label }).isVisible(), true, label);
+      }
+      await page.evaluate(() => crClosePlusMenu());
+
+      // “+ 私聊”有新居民可选时先选对象：底部操作表列出 Lumi 与小满。
+      await page.evaluate(() => createRoom('connor_1v1'));
+      const sheet = page.locator('.image-save-menu-overlay .image-save-menu');
+      await sheet.waitFor();
+      assert.deepEqual(await sheet.locator('button').allInnerTexts(), ['和 乙 私聊', '和 小满 私聊', '取消']);
+      await sheet.locator('button').filter({ hasText: '取消' }).click();
+      assert.equal(await page.locator('.image-save-menu-overlay').count(), 0);
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});

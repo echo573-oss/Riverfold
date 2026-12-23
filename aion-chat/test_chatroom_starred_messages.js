@@ -31,6 +31,8 @@ function loadRenderer() {
   ].join('\n');
 
   const context = {
+    // 菜单按当前房间决定分支聊天等入口；没有打开房间时就是 null（夹具跟上页面状态）。
+    currentRoom: null,
     document: {readyState: 'loading', addEventListener() {}},
     crMemoryRecordMsgIds: new Set(),
     crMsgFeedbackHtml: () => '',

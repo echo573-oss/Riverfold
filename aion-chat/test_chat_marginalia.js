@@ -61,6 +61,8 @@ function loadChatroomRenderer() {
     functionBlock(source, 'function crPrivateWhisperNoteHtml', 'let crMsgFeedbackPopover'),
   ].join('\n');
   const context = {
+    // 消息菜单按当前房间决定入口；渲染单条消息时没有打开的房间（夹具跟上页面状态）。
+    currentRoom: null,
     document: { readyState: 'loading', addEventListener() {} },
     AVATARS: { user: '/u.png', aion: '/a.png', connor: '/c.png' },
     crMemoryRecordMsgIds: new Set(),
