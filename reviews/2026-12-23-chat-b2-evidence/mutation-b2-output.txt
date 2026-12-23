@@ -1,0 +1,15 @@
+M6 [B2 验收] Lumi 单聊回复后不再安排朗读：拦住（test_chat_behavior_golden.GoldenTests.test_lumi_matches_golden）
+M9 [B2 验收] Lumi 单聊不再发“正在准备”事件：拦住（test_chat_behavior_golden.GoldenTests.test_lumi_matches_golden）
+M19 [K4] 开始事件又不带发言者与成员版本：拦住（test_chat_behavior_golden.KnownDefectTests.test_K4_lumi_stream_events_name_their_sender）
+M20 [K12] 单聊执行了玩具指令，落库又不带胶囊：拦住（test_room_direct_reply.ToyCapsuleTests.test_K12_direct_toy_command_keeps_its_capsule）
+M21 [S4] 单聊按群聊规则处理悄悄话（念出原文、免去事后朗读）：拦住（test_room_direct_reply.DirectSceneRuleTests.test_whisper_is_only_stripped）
+M21b [S4] 同上，行为金样 send-whisper 也要拦住：拦住（test_chat_behavior_golden.GoldenTests.test_lumi_matches_golden）
+M22 [场景] 单聊拿了群聊的上下文构造器：拦住（test_resident_context.ResidentContextTest.test_model_inputs）
+M23 [场景] 回复核不再核对调用方声明的房型：拦住（test_room_direct_reply.RoomKindTests.test_reply_entries_refuse_the_other_room_kind）
+M24 [场景] 单聊的浏览器结果按群聊作用域取：拦住（test_room_direct_reply.SceneScopeTests.test_browser_and_study_follow_the_room_scene）
+M25 [线路] Lumi 默认线路不再走 Codex 命令行：拦住（test_room_direct_reply.DirectRouteAndSessionTests.test_route_selection_and_session_keys）
+M26 [边界] 缩减范围可以在单聊房里发言（新居民单聊提前放开）：拦住（test_room_direct_reply.RoomKindTests.test_new_resident_direct_chat_is_not_open_yet）
+M27 [单一回复核] 又长出一份自己消费模型流的回复流程：拦住（test_room_direct_reply.SingleReplyCoreTests.test_room_reply_core_is_the_only_reply_pipeline）
+C3 [对照] 只加一行注释，不应被拦住：未拦住（test_chat_behavior_golden.GoldenTests.test_lumi_matches_golden）
+结果：13/13 与预期一致
+exit=0 elapsed=140s commit=667a4ee（2026-12-23，.venv\Scripts\python.exe -B reviews\2026-12-23-chat-b2-evidence\mutation-b2.py）
