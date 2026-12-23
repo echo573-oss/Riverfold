@@ -4154,6 +4154,8 @@
       },
       {
        "id": "cm#2_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -4163,6 +4165,8 @@
       },
       {
        "content": "收到。",
+       "message_id": "cm#2_c",
+       "sender": "connor",
        "type": "connor_chunk"
       },
       {
@@ -4211,6 +4215,7 @@
         "room_id": "d",
         "sender": "connor"
        },
+       "sender": "connor",
        "type": "connor_done"
       },
       {
@@ -4755,6 +4760,8 @@
       },
       {
        "id": "cm#1_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -4764,6 +4771,8 @@
       },
       {
        "content": "收到。",
+       "message_id": "cm#1_c",
+       "sender": "connor",
        "type": "connor_chunk"
       },
       {
@@ -4801,6 +4810,7 @@
         "room_id": "d",
         "sender": "connor"
        },
+       "sender": "connor",
        "type": "connor_done"
       },
       {
@@ -5099,6 +5109,8 @@
       },
       {
        "id": "cm#1_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -5108,11 +5120,14 @@
       },
       {
        "content": "纸船漂远了。",
+       "message_id": "cm#1_c",
+       "sender": "connor",
        "type": "connor_chunk"
       },
       {
        "content": "纸船漂远了。\n\n[乙 本次回复失败：b3 注入]",
        "message": null,
+       "sender": "connor",
        "type": "connor_failed"
       }
      ],
@@ -5321,6 +5336,8 @@
       },
       {
        "id": "cm#1_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -5330,6 +5347,8 @@
       },
       {
        "content": "好呀。",
+       "message_id": "cm#1_c",
+       "sender": "connor",
        "type": "connor_chunk"
       },
       {
@@ -5341,6 +5360,7 @@
         "room_id": "d",
         "sender": "connor"
        },
+       "sender": "connor",
        "type": "connor_done"
       },
       {
@@ -5677,6 +5697,8 @@
       },
       {
        "id": "cm#2_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -5686,6 +5708,8 @@
       },
       {
        "content": "我查一下。",
+       "message_id": "cm#2_c",
+       "sender": "connor",
        "type": "connor_chunk"
       },
       {
@@ -5715,6 +5739,7 @@
         "room_id": "d",
         "sender": "connor"
        },
+       "sender": "connor",
        "type": "connor_done"
       },
       {
@@ -6145,6 +6170,8 @@
       },
       {
        "id": "cm#2_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -6154,6 +6181,8 @@
       },
       {
        "content": "收到。",
+       "message_id": "cm#2_c",
+       "sender": "connor",
        "type": "connor_chunk"
       },
       {
@@ -6202,6 +6231,7 @@
         "room_id": "d",
         "sender": "connor"
        },
+       "sender": "connor",
        "type": "connor_done"
       },
       {
@@ -6548,6 +6578,8 @@
       },
       {
        "id": "cm#1_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -6557,6 +6589,8 @@
       },
       {
        "content": "纸船漂远了。",
+       "message_id": "cm#1_c",
+       "sender": "connor",
        "type": "connor_chunk"
       },
       {
@@ -6568,6 +6602,7 @@
         "room_id": "d",
         "sender": "connor"
        },
+       "sender": "connor",
        "type": "connor_done"
       },
       {
@@ -6839,6 +6874,8 @@
       },
       {
        "id": "cm#1_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -6856,6 +6893,7 @@
         "room_id": "d",
         "sender": "connor"
        },
+       "sender": "connor",
        "type": "connor_failed"
       }
      ],
@@ -7096,6 +7134,8 @@
       },
       {
        "id": "cm#1_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -7113,6 +7153,7 @@
         "room_id": "d",
         "sender": "connor"
        },
+       "sender": "connor",
        "type": "connor_failed"
       }
      ],
@@ -7477,6 +7518,8 @@
       },
       {
        "id": "cm#1_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -7486,6 +7529,8 @@
       },
       {
        "content": "我查一下。",
+       "message_id": "cm#1_c",
+       "sender": "connor",
        "type": "connor_chunk"
       },
       {
@@ -7515,6 +7560,7 @@
         "room_id": "d",
         "sender": "connor"
        },
+       "sender": "connor",
        "type": "connor_done"
       },
       {
@@ -7944,6 +7990,8 @@
       },
       {
        "id": "cm#1_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -7953,6 +8001,8 @@
       },
       {
        "content": "我想想。",
+       "message_id": "cm#1_c",
+       "sender": "connor",
        "type": "connor_chunk"
       },
       {
@@ -7982,6 +8032,7 @@
         "room_id": "d",
         "sender": "connor"
        },
+       "sender": "connor",
        "type": "connor_done"
       },
       {
@@ -8282,6 +8333,8 @@
       },
       {
        "id": "cm#1_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -8291,6 +8344,8 @@
       },
       {
        "content": "纸船漂远了。",
+       "message_id": "cm#1_c",
+       "sender": "connor",
        "type": "connor_chunk"
       },
       {
@@ -8302,6 +8357,7 @@
         "room_id": "d",
         "sender": "connor"
        },
+       "sender": "connor",
        "type": "connor_done"
       },
       {
@@ -8526,6 +8582,8 @@
       },
       {
        "id": "cm#1_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -8535,6 +8593,8 @@
       },
       {
        "content": "纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远了，风很轻。纸船漂远",
+       "message_id": "cm#1_c",
+       "sender": "connor",
        "type": "connor_chunk"
       },
       {
@@ -8989,6 +9049,8 @@
       },
       {
        "id": "cm#1_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -8998,6 +9060,8 @@
       },
       {
        "content": "收到。",
+       "message_id": "cm#1_c",
+       "sender": "connor",
        "type": "connor_chunk"
       },
       {
@@ -9046,6 +9110,7 @@
         "room_id": "d",
         "sender": "connor"
        },
+       "sender": "connor",
        "type": "connor_done"
       },
       {
@@ -9635,6 +9700,8 @@
       },
       {
        "id": "cm#1_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -9644,6 +9711,8 @@
       },
       {
        "content": "好的。",
+       "message_id": "cm#1_c",
+       "sender": "connor",
        "type": "connor_chunk"
       },
       {
@@ -9740,6 +9809,7 @@
         "room_id": "d",
         "sender": "connor"
        },
+       "sender": "connor",
        "type": "connor_done"
       },
       {
@@ -10216,6 +10286,8 @@
       },
       {
        "id": "cm#1_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -10225,6 +10297,8 @@
       },
       {
        "content": "我看看天气。",
+       "message_id": "cm#1_c",
+       "sender": "connor",
        "type": "connor_chunk"
       },
       {
@@ -10254,6 +10328,7 @@
         "room_id": "d",
         "sender": "connor"
        },
+       "sender": "connor",
        "type": "connor_done"
       },
       {
@@ -10531,6 +10606,8 @@
       },
       {
        "id": "cm#1_c",
+       "roster_version": 0,
+       "sender": "connor",
        "type": "connor_start"
       },
       {
@@ -10540,6 +10617,8 @@
       },
       {
        "content": "嗯。",
+       "message_id": "cm#1_c",
+       "sender": "connor",
        "type": "connor_chunk"
       },
       {
@@ -10551,6 +10630,7 @@
         "room_id": "d",
         "sender": "connor"
        },
+       "sender": "connor",
        "type": "connor_done"
       },
       {

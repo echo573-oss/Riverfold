@@ -5357,6 +5357,7 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
     """Connor 单聊回复（Codex CLI 流式调用）"""
     connor_label = _name_for_identity("connor")
     query_text = msgs[-1]["content"] if msgs else ""
+    room_roster = await _room_roster(room_id)
 
     await _q.put({"type": "preparing", "sender": "connor"})
     toc_meta: dict = {}
@@ -5376,7 +5377,9 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
 
     connor_msg_id = f"cm_{int(time.time() * 1000)}_c"
     turn_id = f"turn_{connor_msg_id}"
-    await _q.put({"type": "connor_start", "id": connor_msg_id})
+    # 与群聊同一形状：每条流事件都带稳定的发言者与消息 ID，开始事件另带成员版本（K4）。
+    await _q.put({"type": "connor_start", "id": connor_msg_id, "sender": residents.COMPANION,
+                  "roster_version": room_roster.version})
     kitchen_state = {}
     turn_tools: list[dict] = []
 
@@ -5429,7 +5432,8 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
             if usage_meta.get("provider_error"):
                 raise RuntimeError(usage_meta["provider_error"])
             if chunk.startswith(CLI_STATUS_PREFIX):
-                await _q.put({"type": "connor_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
+                await _q.put({"type": "connor_status", "text": chunk[len(CLI_STATUS_PREFIX):],
+                              "sender": residents.COMPANION})
                 yield StreamActivity()
                 continue
             has_reply = True
@@ -5444,6 +5448,8 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
             model_key=_resolve_connor_model(connor_model_key),
             tts_streamer=live_tts,
             transport_mode=transport_mode,
+            sender=residents.COMPANION,
+            msg_id=connor_msg_id,
         )
     if transport_outcome.manual_retry_required or transport_outcome.result.stop_reason:
         await _save_chatroom_reply_failure(
@@ -5489,7 +5495,7 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
     )
 
     if not clean_text and (triggered.get("memory_search") or (triggered == {"action_rejected": True} and not kitchen_atts)):
-        await _q.put({"type": "connor_done", "message": None})
+        await _q.put({"type": "connor_done", "message": None, "sender": residents.COMPANION})
         _fire_chatroom_followups(
             triggered, room_id, "connor", connor_model_key, connor_msg_id
         )
@@ -5522,7 +5528,7 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
     )
     if not has_error and msg:
         native_working_memory.commit(usage_meta, msg.get("content"))
-    await _q.put({"type": "connor_done", "message": msg})
+    await _q.put({"type": "connor_done", "message": msg, "sender": residents.COMPANION})
     # 保持 SSE 开放到音频发完，也保留群聊语音的先后顺序。
     if tts_flush_task:
         await tts_flush_task
