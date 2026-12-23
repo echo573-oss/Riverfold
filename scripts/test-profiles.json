@@ -24,7 +24,9 @@
     "test_resident_group.py",
     "test_resident_memory.py",
     "test_resident_audience.py",
-    "test_resident_life_rooms.py"
+    "test_resident_life_rooms.py",
+    "test_resident_direct.py",
+    "test_resident_direct_memory.py"
   ],
   "mainPytest": [
     "test_asset_manifest.py",
@@ -35,6 +37,7 @@
   ],
   "mainJs": [
     "test_chatroom_markdown_messages.js",
+    "test_chatroom_resident_direct_ui.js",
     "test_private_chat_markdown_messages.js",
     "test_inner_monologue_bracket_fallback.js",
     "test_message_notifications.js",
