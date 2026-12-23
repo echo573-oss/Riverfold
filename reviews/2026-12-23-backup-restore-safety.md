@@ -82,3 +82,19 @@
 3. **`MAX_BUNDLE_BYTES`（512 MB）预算边界风险**：新增的 `music_station/` 已放在 `EXTRA_DIRS` 末尾以保护高优先级聊天与相册附件；若未来 `uploads/`、`album/`、`voice_keepsakes/` 持续增长导致接近 512 MB，尾部低优先级目录会被预算截断（但所有 `EXTRA_DBS` 与 `EXTRA_FILES` 不受媒体预算限制，始终保证入包）。
 4. **凭据/外部资产边界**：`lounge_friends.json`（含 `visitor_key`）、`study_coread_oauth*.json`、`form_vault.dpapi`、Windows 凭据管理器中的 NAS 凭据及外部 Obsidian 日记库均不在明文 zip 备份包内，换机或灾备恢复后需按原配置重新导入或单独保管。
 5. **`digest_anchor.json` 非原子写与 SQLite 日志模式现状**：本批按边界未改动聊天写路径与 `db_connection.py`（维持 `journal_mode=delete` 红线），相关长期评估仍留存 `docs/optimization-backlog.md` §3。
+
+---
+
+## 六、合流前独立复审（2026-12-23）
+
+复审对象 `b230b4d`、`befe847`（基线 `2255612`，`main` 未前进）。清单单一来源、受管库不被目录裸拷、恢复前 WAL 安全备份、副文件清理与重复成员拦截均核实成立。以下问题已在复审提交中修复，上文第二节表格中 `xhs_lite_config.json` 的处置以本节为准。
+
+| 问题 | 影响 | 修复 |
+| --- | --- | --- |
+| `xhs_lite_config.json` 被新加入 `EXTRA_FILES`，但它存有小红书登录 `cookie` 与 `target_xsec_token` | 与本批“凭据不入明文包”的约束相反，新包会把登录态带到本地和 NAS | 撤出清单，测试改为断言不入包；换机影响写入恢复文档 |
+| 媒体超出 512 MB 预算或读取失败时 `_add_dir` 静默跳过，预算用尽后直接 `break` 不再看后续目录；可选库快照失败只写 `skipped_dbs`，结果仍报“备份完成”、任务状态记成功 | 不完整的包与完整包无法区分 | manifest 新增 `media_budget`、`media_omissions`（按目录记个数与字节）、`incomplete_reasons`；`SnapshotResult.warnings` 进摘要；自动备份记 `partial`；恢复时提示“这份备份不完整” |
+| 包内库完整性校验在覆盖目标之后才做；复制直接写目标文件 | 坏包或中途复制失败时，目标已被部分覆盖却返回失败；配合 `--no-backup-current` 无法回退 | 覆盖前在临时目录校验 manifest 登记的库（坏了整体拒绝）；先把全部文件复制为目标旁临时文件，失败即清理并报“目标目录未改动”，全部就绪后逐个 `os.replace`，旧副文件在替换前一刻清掉 |
+| 恢复会写正式会客室库，但只检查 8080 端口；会客室是独立进程（8001/8002），一键关闭不会停它 | 会客室空闲无句柄时，运行中的会客室库被直接替换 | 包内有会客室库且目标为正式目录时，按会客室 `config/visitor-lounge.toml` 端口检测，在监听则拒绝 |
+| 旧 `format: 1` 包缺新增受管库与状态文件时，目标现有文件原样保留但无任何提示；旧包随目录裸拷的 `album/album.sqlite3` 不做校验 | 恢复结果混入不属于备份时间点的文件，使用者看不出来 | 恢复输出列出“备份包未包含、目标现有文件保持原样”的项；未登记的旧版裸拷库校验不过只警告，不阻断主库恢复 |
+
+台账：`B4/B5` 冻结与 `B7` 按收益拆分的登记与 B2 回执结论一致；补记了原挂靠 B4/B5 的顺手项（豁免清单 `F-32` 场外求助钩子、Codex 工作区能力按身份判断）改按 B7 小批评估，`maintenance-exemptions.md` 原文待用户确认后同步。非阻断项（`settings.json` 等混合配置内的接口密钥随包、回退旧恢复工具读新包、单文件写包中途失败的半截条目）登记在 `docs/optimization-backlog.md` §12。

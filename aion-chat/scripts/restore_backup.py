@@ -30,6 +30,7 @@ import socket
 import sqlite3
 import sys
 import tempfile
+import tomllib
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -222,6 +223,23 @@ _DB_FILENAMES = (
     *EXTRA_DBS,
 )
 _DEFAULT_SERVER_PORT = 8080
+# 会客室是独立进程（访客口 + 管理口），不随一键关闭停止；端口以其 config/visitor-lounge.toml 为准。
+_DEFAULT_VISITOR_LOUNGE_PORTS = (8001, 8002)
+
+
+class RestoreAborted(Exception):
+    """在改动目标目录之前拦截的恢复失败（目标保持原样）。"""
+
+
+def _visitor_lounge_ports(lounge_db: Path) -> tuple[int, ...]:
+    config_file = lounge_db.parent.parent / "config" / "visitor-lounge.toml"
+    try:
+        raw = tomllib.loads(config_file.read_text(encoding="utf-8"))
+        ports = tuple(int(raw[section]["port"]) for section in ("visitor", "admin")
+                      if isinstance(raw.get(section), dict) and "port" in raw[section])
+    except (OSError, ValueError, TypeError, tomllib.TOMLDecodeError):
+        ports = ()
+    return ports or _DEFAULT_VISITOR_LOUNGE_PORTS
 
 
 def _is_port_listening(host: str = "127.0.0.1", port: int = _DEFAULT_SERVER_PORT, timeout: float = 0.25) -> bool:
@@ -247,13 +265,28 @@ def _find_running_server_conflict(
     *,
     port: int = _DEFAULT_SERVER_PORT,
     live_data_dir: Path | None = None,
+    bundle_members: frozenset[str] | set[str] = frozenset(),
 ) -> str | None:
-    """服务仍在监听且恢复目标即服务数据目录时拦截恢复，避免空闲无句柄时原地覆盖运行中的库。"""
-    if _server_targets_dir(target_data_dir, live_data_dir=live_data_dir) and _is_port_listening("127.0.0.1", port):
+    """服务仍在监听且恢复目标即服务数据目录时拦截恢复，避免空闲无句柄时原地覆盖运行中的库。
+
+    备份包带会客室库且恢复会写到正式会客室目录时，会客室服务也必须已停止。
+    """
+    if not _server_targets_dir(target_data_dir, live_data_dir=live_data_dir):
+        return None
+    if _is_port_listening("127.0.0.1", port):
         return (
             f"检测到本机 {port} 端口仍有 AionsHome 服务在运行，且恢复目标为当前数据目录（{target_data_dir}），"
             "请先关闭服务（一键关闭AionsHome.bat）后再恢复"
         )
+    if VISITOR_LOUNGE_DB in bundle_members:
+        lounge_db = _db_target_path(target_data_dir, VISITOR_LOUNGE_DB)
+        if lounge_db != target_data_dir.resolve() / VISITOR_LOUNGE_DB:
+            for lounge_port in _visitor_lounge_ports(lounge_db):
+                if _is_port_listening("127.0.0.1", lounge_port):
+                    return (
+                        f"检测到会客室服务仍在运行（本机 {lounge_port} 端口），本次恢复会覆盖会客室数据库，"
+                        "请先停止会客室后再恢复"
+                    )
     return None
 
 
@@ -312,16 +345,18 @@ def extract_bundle(bundle: Path, target: Path, preserve_dir: Path | None = None)
     target.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="aionshome-restore-") as staging:
         staging_dir = Path(staging)
-        with zipfile.ZipFile(bundle) as archive:
-            safe = _safe_members(archive, staging_dir)
-            archive.extractall(staging_dir, members=safe)
+        try:
+            with zipfile.ZipFile(bundle) as archive:
+                safe = _safe_members(archive, staging_dir)
+                archive.extractall(staging_dir, members=safe)
+        except (OSError, zipfile.BadZipFile) as exc:
+            raise RestoreAborted(f"解包到临时目录失败（{type(exc).__name__}），目标目录未改动") from exc
 
         manifest: dict = {}
         manifest_path = staging_dir / "manifest.json"
         if manifest_path.exists():
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-        extracted_rels: set[str] = set()
         # 先检查所有目的地，再覆盖目标文件。
         copies = []
         for info in safe:
@@ -332,27 +367,66 @@ def extract_bundle(bundle: Path, target: Path, preserve_dir: Path | None = None)
             if not src.is_file():
                 continue
             rel = _target_name_for(member)
-            dst = _restored_path(target, rel)
+            try:
+                dst = _restored_path(target, rel)
+            except ValueError as exc:
+                raise RestoreAborted(f"{exc}（{rel}），目标目录未改动") from exc
             copies.append((src, dst, rel))
+        staged_rels = {rel for _, _, rel in copies}
+        manifest["_restored_rels"] = sorted(staged_rels)
+
+        # 覆盖前先校验包内数据库：manifest 登记的在线快照坏了就整体拒绝；
+        # 旧版包里随目录裸拷、未登记的库只提示，不阻断主库恢复。
+        listed = {item.get("name") for item in manifest.get("files", []) if isinstance(item, dict)}
+        restore_warnings: list[str] = []
+        for db_name in _DB_FILENAMES:
+            if db_name not in staged_rels:
+                continue
+            err = _verify_sqlite_file(staging_dir / db_name)
+            if err is None:
+                continue
+            if db_name == "chat.db" or db_name in listed:
+                raise RestoreAborted(f"备份包内的 {db_name} 完整性校验失败（{err}），目标目录未改动")
+            restore_warnings.append(f"{db_name}（旧版备份按目录原样打包）完整性校验未通过：{err}")
+        manifest["_restore_warnings"] = restore_warnings
+
         for src, dst, rel in copies:
             if preserve_dir is not None and rel.startswith(CONNOR_DIR + "/") and dst.is_file():
                 old = _restored_path(preserve_dir, rel)
                 old.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(dst, old)
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-            extracted_rels.add(rel)
 
-        # 替换了主/辅助库文件但包内未附带对应 -wal/-shm/-journal 时，清掉旧副文件避免重放到新库
-        for db_name in _DB_FILENAMES:
-            if db_name in extracted_rels:
-                db_dst = _db_target_path(target, db_name)
-                for suffix in _SQLITE_SIDECAR_SUFFIXES:
-                    sidecar = f"{db_name}{suffix}"
-                    if sidecar not in extracted_rels:
-                        stale = Path(f"{db_dst}{suffix}")
-                        if stale.exists():
-                            stale.unlink()
+        # 两阶段写入：先把全部文件复制成目标旁的临时文件（失败时目标原样不动），
+        # 再逐个原子替换，不留下写到一半的库或附件。
+        pending: list[tuple[Path, Path, str]] = []
+        current: Path | None = None
+        try:
+            for src, dst, rel in copies:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                current = dst.with_name(f".{dst.name}.restore-tmp")
+                shutil.copy2(src, current)
+                pending.append((current, dst, rel))
+                current = None
+        except OSError as exc:
+            for tmp, _, _ in pending:
+                tmp.unlink(missing_ok=True)
+            if current is not None:
+                current.unlink(missing_ok=True)
+            raise RestoreAborted(f"复制恢复文件失败（{type(exc).__name__}），目标目录未改动") from exc
+
+        try:
+            while pending:
+                tmp, dst, rel = pending[0]
+                if rel in _DB_FILENAMES:
+                    # 替换主/辅助库前清掉包内未附带的旧 -wal/-shm/-journal，避免旧日志重放到新库
+                    for suffix in _SQLITE_SIDECAR_SUFFIXES:
+                        if f"{rel}{suffix}" not in staged_rels:
+                            Path(f"{dst}{suffix}").unlink(missing_ok=True)
+                os.replace(tmp, dst)
+                pending.pop(0)
+        finally:
+            for tmp, _, _ in pending:
+                tmp.unlink(missing_ok=True)
         return manifest
 
 
@@ -411,7 +485,8 @@ def restore(
         print(reader_problem)
         return 1
 
-    server_conflict = _find_running_server_conflict(target_data_dir)
+    bundle_members = {item.get("name") for item in manifest.get("files", []) if isinstance(item, dict)}
+    server_conflict = _find_running_server_conflict(target_data_dir, bundle_members=bundle_members)
     if server_conflict:
         print(server_conflict)
         return 1
@@ -422,6 +497,7 @@ def restore(
         return 1
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    saved = None
     if do_backup_current:
         saved = backup_current(target_data_dir, stamp)
         if saved:
@@ -431,8 +507,12 @@ def restore(
     preserve_dir = target_data_dir / f"pre-restore-{stamp}" if do_backup_current else None
     try:
         extracted = extract_bundle(bundle, target_data_dir, preserve_dir)
+    except RestoreAborted as exc:
+        print(f"恢复已中止：{exc}")
+        return 1
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
-        print(f"解包或恢复文件失败：{type(exc).__name__}")
+        print(f"解包或恢复文件失败：{type(exc).__name__}；目标目录可能已部分替换，"
+              + (f"请用 {saved} 回退" if saved else "当前状态未另存，请改用其他备份重新恢复"))
         return 1
     db_file = target_data_dir / "chat.db"
     if not db_file.exists():
@@ -547,6 +627,19 @@ def restore(
     for skipped in extracted.get("skipped_dbs") or []:
         if isinstance(skipped, dict):
             print(f"  警告：备份时跳过可选数据库 {skipped.get('name')}（{skipped.get('error', '')}）")
+    for reason in extracted.get("incomplete_reasons") or []:
+        print(f"  警告：这份备份不完整，{reason}")
+    for item in extracted.get("_restore_warnings") or []:
+        print(f"  警告：{item}")
+    # 旧包或快照失败时缺的受管库与状态文件不删除目标现有文件，明确列出以免误当成同一时间点
+    restored_rels = set(extracted.get("_restored_rels") or [])
+    kept = [name for name in (*EXTRA_DBS, *STATE_FILES)
+            if name not in restored_rels
+            and (_db_target_path(target_data_dir, name) if name in EXTRA_DBS
+                 else target_data_dir / name).is_file()]
+    if kept:
+        print(f"  注意：备份包未包含以下 {len(kept)} 项，目标目录现有文件保持原样（不属于本次备份时间点）："
+              + "、".join(kept))
     def file_available(member: str) -> bool:
         try:
             return _restored_path(target_data_dir, member).is_file()

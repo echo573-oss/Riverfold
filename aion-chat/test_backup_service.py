@@ -10,6 +10,7 @@
 """
 
 import asyncio
+import contextlib
 import hashlib
 import io
 import json
@@ -1287,6 +1288,9 @@ class BackupRestoreSafetyTests(unittest.TestCase):
             self.assertIn(rel_db, restore_backup._DB_FILENAMES)
         self.assertIn("agent_delegation/delegation.sqlite3", restore_backup._DB_FILENAMES)
         self.assertIn("agent_delegation/config.json", restore_backup.STATE_FILES)
+        for secret in ("xhs_lite_config.json", "lounge_friends.json", "lounge-context-bridge.key",
+                       "form_vault.dpapi", "lan-devices.json"):
+            self.assertNotIn(secret, backup_service.EXTRA_FILES)
 
     def test_album_sqlite_uses_online_snapshot_without_raw_duplicate_or_sidecars(self):
         album_dir = self.root / "album"
@@ -1543,7 +1547,6 @@ class BackupRestoreSafetyTests(unittest.TestCase):
             "theater_user_personas.json": [{"id": "u1", "name": "玩家"}],
             "theater_rp_settings.json": {"reasoning_effort": "medium"},
             "widget_control_state.json": {"revision": 2},
-            "xhs_lite_config.json": {"enabled": False},
             "spicy_board_games.json": {"games": {}},
         }
         for name, payload in json_samples.items():
@@ -1570,6 +1573,7 @@ class BackupRestoreSafetyTests(unittest.TestCase):
             "lounge-context-bridge.key",
             "form_vault.dpapi",
             "lan-devices.json",
+            "xhs_lite_config.json",  # 含小红书登录 cookie
         )
         for name in secret_files:
             (self.root / name).write_text("DO_NOT_BACKUP_SECRET", encoding="utf-8")
@@ -1692,7 +1696,125 @@ class BackupRestoreSafetyTests(unittest.TestCase):
                     {"name": "album/album.sqlite3", "sha256": hashlib.sha256(bad_bytes).hexdigest()},
                 ],
             }))
-        self.assertEqual(restore_backup.restore(bad_bundle, self.root / "bad_target", do_backup_current=False), 1)
+        # 坏库必须在覆盖前拦下：目标目录现有主库与相册库原样保留
+        bad_target = self.root / "bad_target"
+        (bad_target / "album").mkdir(parents=True)
+        (bad_target / "chat.db").write_bytes(b"current-chat-db")
+        (bad_target / "album" / "album.sqlite3").write_bytes(b"current-album-db")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = restore_backup.restore(bad_bundle, bad_target, do_backup_current=False)
+        self.assertEqual(code, 1)
+        self.assertIn("目标目录未改动", out.getvalue())
+        self.assertEqual((bad_target / "chat.db").read_bytes(), b"current-chat-db")
+        self.assertEqual((bad_target / "album" / "album.sqlite3").read_bytes(), b"current-album-db")
+        self.assertEqual(list(bad_target.rglob("*.restore-tmp")), [])
+
+    def test_copy_failure_midway_leaves_target_untouched(self):
+        (self.root / "uploads").mkdir()
+        (self.root / "uploads" / "a.jpg").write_bytes(b"new-a")
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            result = backup_service.create_snapshot(source_db=self.db, backup_dir=self.backup_dir)
+        self.assertTrue(result.ok, result.error)
+        target = self.root / "copy_fail_target"
+        (target / "uploads").mkdir(parents=True)
+        (target / "chat.db").write_bytes(b"current-chat-db")
+        (target / "uploads" / "a.jpg").write_bytes(b"current-a")
+        real_copy = shutil.copy2
+        calls = {"n": 0}
+
+        def flaky_copy(src, dst, *args, **kwargs):
+            if str(dst).endswith(".restore-tmp"):
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    Path(dst).write_bytes(b"half")
+                    raise OSError(28, "No space left on device")
+            return real_copy(src, dst, *args, **kwargs)
+
+        out = io.StringIO()
+        with patch.object(restore_backup.shutil, "copy2", side_effect=flaky_copy), \
+             contextlib.redirect_stdout(out):
+            code = restore_backup.restore(result.path, target, do_backup_current=False)
+        self.assertEqual(code, 1)
+        self.assertIn("目标目录未改动", out.getvalue())
+        self.assertEqual((target / "chat.db").read_bytes(), b"current-chat-db")
+        self.assertEqual((target / "uploads" / "a.jpg").read_bytes(), b"current-a")
+        self.assertEqual(list(target.rglob("*.restore-tmp")), [])
+
+    def test_live_restore_with_lounge_db_requires_lounge_stopped(self):
+        live = self.root / "aion-chat" / "data"
+        live.mkdir(parents=True)
+        lounge_cfg = self.root / "AionsHome-Visitor-Lounge" / "config"
+        lounge_cfg.mkdir(parents=True)
+        (lounge_cfg / "visitor-lounge.toml").write_text(
+            "[visitor]\nport = 18001\n[admin]\nport = 18002\n", encoding="utf-8")
+        listening = {18002}
+        with patch.object(restore_backup, "LIVE_DATA_DIR", live), \
+             patch.object(restore_backup, "_is_port_listening", side_effect=lambda _h, p: p in listening):
+            conflict = restore_backup._find_running_server_conflict(
+                live, live_data_dir=live, bundle_members={"chat.db", "visitor-lounge.sqlite3"})
+            self.assertIsNotNone(conflict)
+            self.assertIn("18002", conflict)
+            # 包里没有会客室库时不碰会客室，不拦
+            self.assertIsNone(restore_backup._find_running_server_conflict(
+                live, live_data_dir=live, bundle_members={"chat.db"}))
+            # 隔离恢复目录不写正式会客室库，不拦
+            isolated = self.root / "isolated"
+            isolated.mkdir()
+            self.assertIsNone(restore_backup._find_running_server_conflict(
+                isolated, live_data_dir=isolated, bundle_members={"chat.db", "visitor-lounge.sqlite3"}))
+
+    def test_legacy_format1_bundle_without_new_managed_items_keeps_target_and_reports(self):
+        # 旧版包：album.sqlite3 随目录裸拷、未登记在 manifest；没有维修室库与新增小剧场文件
+        chat_bytes = self.db.read_bytes()
+        album_src = self.root / "legacy_album.sqlite3"
+        con = sqlite3.connect(str(album_src))
+        try:
+            con.execute("CREATE TABLE photos (id TEXT PRIMARY KEY)")
+            con.execute("INSERT INTO photos VALUES ('legacy')")
+            con.commit()
+        finally:
+            con.close()
+        self.backup_dir.mkdir(parents=True, exist_ok=True)
+        legacy = self.backup_dir / "aionshome-backup-20261201-130000.zip"
+        anchor = b'{"anchor": 1}'
+        with zipfile.ZipFile(legacy, "w") as zf:
+            zf.writestr("chat.db", chat_bytes)
+            zf.writestr("files/digest_anchor.json", anchor)
+            zf.writestr("album/album.sqlite3", album_src.read_bytes())
+            zf.writestr("manifest.json", json.dumps({
+                "format": 1,
+                "files": [
+                    {"name": "chat.db", "sha256": hashlib.sha256(chat_bytes).hexdigest()},
+                    {"name": "files/digest_anchor.json", "sha256": hashlib.sha256(anchor).hexdigest()},
+                ],
+            }))
+        target = self.root / "legacy_target"
+        (target / "repair-room").mkdir(parents=True)
+        current_repair = target / "repair-room" / "repair.sqlite3"
+        con = sqlite3.connect(str(current_repair))
+        try:
+            con.execute("CREATE TABLE tasks (id TEXT)")
+            con.commit()
+        finally:
+            con.close()
+        repair_bytes = current_repair.read_bytes()
+        (target / "theater_lorebooks.json").write_text("[]", encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = restore_backup.restore(legacy, target, do_backup_current=True)
+        self.assertEqual(code, 0, out.getvalue())
+        kept_line = next(line for line in out.getvalue().splitlines() if "保持原样" in line)
+        self.assertIn("repair-room/repair.sqlite3", kept_line)
+        self.assertIn("theater_lorebooks.json", kept_line)
+        self.assertNotIn("album/album.sqlite3", kept_line)
+        self.assertEqual(current_repair.read_bytes(), repair_bytes)
+        self.assertEqual((target / "digest_anchor.json").read_bytes(), anchor)
+        chk = sqlite3.connect(f"file:{(target / 'album' / 'album.sqlite3').as_posix()}?mode=ro&immutable=1", uri=True)
+        try:
+            self.assertEqual(chk.execute("SELECT id FROM photos").fetchone()[0], "legacy")
+        finally:
+            chk.close()
 
     def test_failed_extra_db_snapshot_is_recorded_and_not_smuggled_by_dir_copy(self):
         album_dir = self.root / "album"
@@ -1710,6 +1832,8 @@ class BackupRestoreSafetyTests(unittest.TestCase):
             manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
         skipped = manifest.get("skipped_dbs") or []
         self.assertTrue(any(item.get("name") == "album/album.sqlite3" for item in skipped))
+        self.assertTrue(any("album/album.sqlite3" in reason for reason in manifest["incomplete_reasons"]))
+        self.assertTrue(result.warnings)
 
     def test_media_budget_prioritizes_core_uploads_over_music_station(self):
         (self.root / "uploads").mkdir(parents=True, exist_ok=True)
@@ -1725,6 +1849,42 @@ class BackupRestoreSafetyTests(unittest.TestCase):
             names = set(archive.namelist())
             self.assertIn("uploads/core.jpg", names)
             self.assertNotIn("music_station/audio/heavy.mp3", names)
+            manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        # 截断必须留下可追溯的遗漏记录，不能被当成完整备份
+        self.assertEqual(manifest["media_omissions"],
+                         [{"dir": "music_station", "budget_files": 1, "budget_bytes": 100, "error_files": 0}])
+        self.assertEqual(manifest["media_budget"], {"limit_bytes": 80, "used_bytes": 60})
+        self.assertTrue(manifest["incomplete_reasons"])
+        self.assertTrue(result.warnings)
+        self.assertIn("备份不完整", result.summary())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = restore_backup.restore(result.path, self.root / "budget_restore", do_backup_current=False)
+        self.assertEqual(code, 0)
+        self.assertIn("这份备份不完整", out.getvalue())
+
+    def test_complete_backup_has_no_incomplete_markers(self):
+        (self.root / "uploads").mkdir(parents=True, exist_ok=True)
+        (self.root / "uploads" / "core.jpg").write_bytes(b"a" * 10)
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            result = backup_service.create_snapshot(source_db=self.db, backup_dir=self.backup_dir)
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.warnings, [])
+        with zipfile.ZipFile(result.path) as archive:
+            manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        self.assertNotIn("incomplete_reasons", manifest)
+        self.assertNotIn("media_omissions", manifest)
+
+    def test_budget_exhausted_still_records_every_truncated_dir(self):
+        for dname in ("uploads", "chats", "music_station"):
+            (self.root / dname).mkdir(parents=True, exist_ok=True)
+            (self.root / dname / "f.bin").write_bytes(b"x" * 50)
+        with patch.object(backup_service, "DATA_DIR", self.root), \
+             patch.object(backup_service, "MAX_BUNDLE_BYTES", 50):
+            result = backup_service.create_snapshot(source_db=self.db, backup_dir=self.backup_dir)
+        with zipfile.ZipFile(result.path) as archive:
+            manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        self.assertEqual([item["dir"] for item in manifest["media_omissions"]], ["chats", "music_station"])
 
 
 if __name__ == "__main__":

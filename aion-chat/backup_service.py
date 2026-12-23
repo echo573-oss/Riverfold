@@ -66,8 +66,9 @@ EXTRA_DBS = (
     VISITOR_LOUNGE_DB,
 )
 # 快照里除了数据库还要带上这些；附件和锚点必须与 db 同时间点。
-# 注：凭据、密钥、OAuth、DPAPI 与设备鉴权文件（如 lounge_friends.json、study_coread_oauth*.json、
-# form_vault.dpapi、lounge-context-bridge.key、lan-devices.json）严禁纳入明文备份包。
+# 注：专用凭据、密钥、OAuth、DPAPI 与设备鉴权文件（如 lounge_friends.json、study_coread_oauth*.json、
+# form_vault.dpapi、lounge-context-bridge.key、lan-devices.json、含小红书登录 cookie 的
+# xhs_lite_config.json）严禁纳入明文备份包。settings.json 等混合配置里的接口密钥目前仍随包（见优化待办）。
 EXTRA_FILES = (
     "digest_anchor.json",
     "digest_anchor.json.bak",
@@ -94,7 +95,6 @@ EXTRA_FILES = (
     "wallpaper_config.json",
     "doudizhu_state.json",
     "widget_control_state.json",
-    "xhs_lite_config.json",
     "spicy_board_games.json",
     "agent_delegation/config.json",
     # 居民登记与库里的成员、署名成对：缺了它，引用新居民的房间恢复后会被拒绝。
@@ -156,12 +156,17 @@ class SnapshotResult:
     sha256: str = ""
     message_counts: dict[str, int] = field(default_factory=dict)
     error: str = ""
+    # 备份包已生成但有内容未入包（可选库快照失败、媒体超预算或读取失败）；同步写入 manifest["incomplete_reasons"]
+    warnings: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
         if not self.ok:
             return f"备份失败：{self.error}"
         stamp = datetime.fromtimestamp(self.created_at).strftime("%Y-%m-%d %H:%M:%S")
-        return f"备份完成 {self.path.name}（{self.size_bytes / 1024 / 1024:.1f} MB，{stamp}）"
+        text = f"备份完成 {self.path.name}（{self.size_bytes / 1024 / 1024:.1f} MB，{stamp}）"
+        if self.warnings:
+            text += "；备份不完整：" + "；".join(self.warnings)
+        return text
 
 
 # ── 凭据 ──────────────────────────────────────────
@@ -360,8 +365,16 @@ def _add_dir(
     budget: int,
     *,
     skip_arcnames: frozenset[str] = frozenset(),
+    omitted: dict[str, int] | None = None,
 ) -> int:
-    """把目录加进压缩包，累计体积超过 budget 就停止；自动跳过受管 SQLite 库与副文件。"""
+    """把目录加进压缩包，累计体积不超过 budget；自动跳过受管 SQLite 库与副文件。
+
+    放不进预算或读取失败的文件不静默丢弃，按个数与字节数累计进 ``omitted``
+    （``budget_files`` / ``budget_bytes`` / ``error_files``），供 manifest 记录遗漏。
+    """
+    stats = omitted if omitted is not None else {}
+    for key in ("budget_files", "budget_bytes", "error_files"):
+        stats.setdefault(key, 0)
     written = 0
     if not src.exists() or not src.is_dir():
         return 0
@@ -369,18 +382,23 @@ def _add_dir(
     for path in sorted(src.rglob("*")):
         if not path.is_file() or not path.resolve().is_relative_to(root):
             continue
-        if written >= budget:
-            break
         rel = path.relative_to(src).as_posix()
         arcname = f"{arc_prefix}/{rel}"
         if arcname in skip_arcnames or arcname.endswith(_SQLITE_SIDECAR_SUFFIXES):
             continue
         try:
             size = path.stat().st_size
-            if size > budget - written:
-                continue
+        except OSError:
+            stats["error_files"] += 1
+            continue
+        if size > budget - written:
+            stats["budget_files"] += 1
+            stats["budget_bytes"] += size
+            continue
+        try:
             archive.write(path, arcname)
         except Exception:
+            stats["error_files"] += 1
             continue
         written += size
     return written
@@ -504,13 +522,38 @@ def create_snapshot(
 
                 budget = MAX_BUNDLE_BYTES
                 managed_db_arcnames = _managed_db_arcnames()
+                media_omissions: list[dict] = []
+                # 预算用尽后仍逐目录走完，只计数不入包，保证每个被截断的目录都有遗漏记录。
                 for dname in include_dirs:
                     src = (connor_uploads_dir(db_path.parent, LIVE_DATA_DIR)
                            if dname == CONNOR_DIR else DATA_DIR / dname)
-                    used = _add_dir(archive, src, dname, budget, skip_arcnames=managed_db_arcnames)
+                    omitted: dict[str, int] = {}
+                    used = _add_dir(archive, src, dname, budget, skip_arcnames=managed_db_arcnames,
+                                    omitted=omitted)
                     budget -= used
-                    if budget <= 0:
-                        break
+                    if omitted["budget_files"] or omitted["error_files"]:
+                        media_omissions.append({"dir": dname, **omitted})
+
+                incomplete_reasons: list[str] = []
+                if skipped_dbs:
+                    incomplete_reasons.append(
+                        f"{len(skipped_dbs)} 个数据库快照失败未入包（"
+                        + "、".join(item["name"] for item in skipped_dbs) + "）"
+                    )
+                if media_omissions:
+                    over = sum(item["budget_files"] for item in media_omissions)
+                    errors = sum(item["error_files"] for item in media_omissions)
+                    parts = []
+                    if over:
+                        parts.append(f"超出 {MAX_BUNDLE_BYTES // (1024 * 1024)} MB 媒体预算 {over} 个")
+                    if errors:
+                        parts.append(f"读取失败 {errors} 个")
+                    incomplete_reasons.append(
+                        "媒体文件未入包：" + "，".join(parts) + "（"
+                        + "、".join(item["dir"] for item in media_omissions) + "）"
+                    )
+                for reason in incomplete_reasons:
+                    print(f"[backup] 备份不完整：{reason}", flush=True)
 
                 members = set(archive.namelist())
                 coverage = attachment_coverage(db_copy, members.__contains__)
@@ -527,9 +570,17 @@ def create_snapshot(
                     "system_log_counts": log_counts,
                     "files": files_meta,
                     "attachment_coverage": coverage,
+                    "media_budget": {
+                        "limit_bytes": MAX_BUNDLE_BYTES,
+                        "used_bytes": MAX_BUNDLE_BYTES - budget,
+                    },
                 }
                 if skipped_dbs:
                     manifest["skipped_dbs"] = skipped_dbs
+                if media_omissions:
+                    manifest["media_omissions"] = media_omissions
+                if incomplete_reasons:
+                    manifest["incomplete_reasons"] = incomplete_reasons
                 archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
         finally:
             for tmp_file in (db_copy, log_db_copy, archive_db_copy, *(p for _, p in extra_db_copies),
@@ -551,6 +602,7 @@ def create_snapshot(
         size_bytes=size,
         sha256=_sha256_file(bundle),
         message_counts=counts,
+        warnings=incomplete_reasons,
     )
 
 
@@ -1263,7 +1315,10 @@ async def _do_one_backup(remote_dir: str = REMOTE_DIR, reason: str = "", *, auto
         print(f"{label} {result.summary()}", flush=True)
         if result.ok and result.path:
             if automatic:
-                await record_task_status('backup', 'success', '本地备份已保存。')
+                if result.warnings:
+                    await record_task_status('backup', 'partial', '本地备份已保存，但有内容未入包。')
+                else:
+                    await record_task_status('backup', 'success', '本地备份已保存。')
             stage = 'backup_nas'
             result.message_counts["nas_sync"] = 0
             removed = await asyncio.to_thread(prune_backups)
