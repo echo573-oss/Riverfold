@@ -13,7 +13,7 @@
 3. 隐私：逐个排查了把“单聊房型”当成“Lumi 单聊”、把“不是 Lumi 单聊”当成“群聊”的写法，会泄漏或认错人的都改成按成员表判断，并用双向金丝雀和变异检查钉住（第四节）。
 4. 岚私聊、Lumi 单聊和原群聊：三份金样（`test_chat_behavior_golden`、`test_private_reply_entries`、`test_resident_context`）的录制文件本分支没有改动，用例照常通过。
 5. 生产现状：现役 `residents.json` 里没有新居民，合并后页面上看不到任何变化；入口只在登记了在住新居民后出现。
-6. 验证（本轮实跑，见第六节）：定向回归 57 个 Python 模块、44 个 JS 文件；36 处变异全部与预期一致；`release-check` 结果见第六节。回归里的失败共 5 例：4 例在干净的 `bdd6dae` 上原样复现，1 例是 2 秒等待超时、单独复跑通过。
+6. 验证（本轮实跑，见第六节）：定向回归 57 个 Python 模块、44 个 JS 文件；36 处变异全部与预期一致；`release-check` 在干净候选工作树上真实退出码 0。回归里的失败共 5 例：4 例在干净的 `bdd6dae` 上原样复现，1 例是 2 秒等待超时、单独复跑通过。
 
 ## 二、使用者能看到什么
 
@@ -120,7 +120,7 @@
 | B6a 提交边界：在 `dfb07ea` 的干净工作树上单独跑 | `test_resident_direct`、`test_room_direct_reply`、`test_resident_memory`、`test_resident_audience` 与 `test_chatroom_resident_direct_ui.js` 全部通过 |
 | 变异检查 [mutation-b6.py](2026-12-23-chat-b6-evidence/mutation-b6.py) | 36 处全部与预期一致：34 处都被目标断言拦住，2 处只加注释的对照没有误报；用时 275 秒（[mutation-b6-output.txt](2026-12-23-chat-b6-evidence/mutation-b6-output.txt)） |
 | `guard-check.py --staged`（每个提交前） | 0 处新增违规 |
-| `release-check.py`（干净候选工作树） | 在本说明所在的候选提交上运行，结果在最后一个提交里补记 |
+| `release-check.py`：在候选提交 `a676769` 新开的干净工作树上运行（`git worktree add --detach` 后用 `scripts/worktree.py init` 初始化，工作区无改动），18:54～19:06，用时 728 秒 | 真实退出码 0。守卫、静态资源版本、私有路径与凭据三项通过；`-Profile fast`：主站 unittest 312 例通过、5 例期望失败，主站 pytest 33、node:test 69、会客室 pytest 49、Android JVM JUnit 504，全部通过，0 失败；`-Profile fast` 的清单已含本批新增的三份定向用例（`scripts/test-profiles.json`），快测对清单里的每个文件做零用例拦截（[release-check-a676769.txt](2026-12-23-chat-b6-evidence/release-check-a676769.txt)） |
 
 **失败归因**：4 例失败都在干净的 `bdd6dae` 工作树上用同一用例、同一错误原样复现，不是本轮引入：
 - `test_english_corner` 2 例（`test_enabled_nonzero_count_adds_one_natural_dynamic_name_reminder`、`test_enabled_zero_count_injects_nothing`）；
@@ -161,8 +161,8 @@
   - `051e341`：B6b 记忆接入与双向金丝雀；
   - `7f2d477`：定向用例纳入快速回归；
   - `eae63be`：受众规则的注释写准（只改注释）；
-  - 本说明与证据（候选提交，`release-check` 在这个提交上运行）；
-  - 最后一个提交只补记 `release-check` 结果。
+  - `a676769`：本说明与证据（候选提交，`release-check` 在这个提交上运行）；
+  - 最后一个提交只补记 `release-check` 结果，没有改代码。
 - **建议重点看**：
   - `resident_scenes._check_shape`、`open_direct` 与 `routes/chatroom.py::_reply_direct`：单聊对象只看成员表；
   - `memory_audience.destination` 的 `reader` 规则与 `resident_memory._pending` 的分场景批次。按“目的房现有成员”这条既有规则，群聊若只剩主人和本人，本人的单聊记忆也会带进去（与原两人房带私聊来源同理）；
