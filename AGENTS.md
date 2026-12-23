@@ -129,6 +129,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Suite
 - `aion-chat/data/chat.db` 改动任何 schema 前先备份，并在副本上验证。
 - 严禁把 `data/` 内容、附件缓存（如 `.codex-attachments/`）、日志、`.env`、证书或凭据提交进 git（守卫：`guard-check.py` `forbidden_paths`）。
 
+## 退出维护与适配豁免
+
+- **单一清单：[docs/maintenance-exemptions.md](docs/maintenance-exemptions.md)**（不在本文件重复名单）。清单内功能的专属实现默认豁免主动阅读、审计、修复、新架构/接口/居民/前端适配、专属测试修复及专门拆除/封存（其专属退化或专属测试失败原则上不阻塞正常施工；若自然形成低成本清理机会可顺手处理，不得扩范围）。**不可豁免**：共享基础设施、现役功能与数据/备份完整性、应用构建/启动/部署、不引入新安全问题或有害外部副作用；共享测试不得整体豁免，不得借豁免掩盖现役回归。仅在改动触及上述边界时按需查阅相关项，不要求每次施工逐项核对或汇报全部清单。
+
 ## 改代码的约定
 
 - 注释与用户可见文案用中文，代码标识符用英文。
@@ -147,7 +151,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Suite
 
 ### 改全、交付核实与守卫检查
 
-- **动手前列全同类一起改**：改动涉及成对结构时必须一起核对——「私聊（`chat.js`/`routes/chat.py`）vs 聊天室（`chatroom.js`/`routes/chatroom.py`）」「PC 网页 vs 手机端 / Android WebView（含本地副本 `common.js`/`common.css`/`video-call.js`）」「43 对同名模块（`X.py` vs `routes/X.py`）」「界面文案与文档旧说法反搜（“暂无/仅支持/旧入口”等）」。给 B 补齐 A 的能力时，先用 `git grep` 找出 A 的全部落点照单补齐，不改的说明理由。
+- **动手前列全同类一起改**：改动涉及成对结构时必须一起核对——「私聊（`chat.js`/`routes/chat.py`）vs 聊天室（`chatroom.js`/`routes/chatroom.py`）」「PC 网页 vs 手机端 / Android WebView（含本地副本 `common.js`/`common.css`/`video-call.js`）」「43 对同名模块（`X.py` vs `routes/X.py`）」「界面文案与文档旧说法反搜（“暂无/仅支持/旧入口”等）」。给 B 补齐 A 的能力时，先用 `git grep` 找出 A 的全部落点照单补齐，不改的说明理由（`docs/maintenance-exemptions.md` 内退出维护功能的专属实现默认豁免）。
 - **交付前照用户用法走一遍**：涉及界面改动时，除单测外须从真实入口打开页面核实（桌面与手机视口、按钮交互、接口真实返回），重启服务后核对 `/api/capabilities` 等实际响应。
 - **纠错转机械守卫**：每次被用户指出或 Review 打回的问题，优先沉淀为 `scripts/guard-check.py` 机械检查或最小回归单测（历史存量记入 `scripts/guard-baseline.json` 欠账，新代码零容忍）；已由检查守住的规则在本文件只留一句话并标明检查项；回归沉淀、演进验证与独立复验纪律见上文「测试资产、演进验证与独立复验」。
 - **提交前跑一次质检**：`D:\AionsHome\.venv\Scripts\python.exe scripts\guard-check.py --staged`（或 `--paths <本次改动文件>`）。
