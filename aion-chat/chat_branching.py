@@ -17,6 +17,8 @@ from typing import Any
 
 import aiosqlite
 
+import resident_scenes as scenes
+import residents
 from database import get_db
 
 SUPPORTED_SOURCE_PERSONAS = ("aion", "connor")
@@ -148,13 +150,15 @@ async def list_formal_private_windows(
                     (limit,),
                 )
         else:
+            # Lumi 的正式私聊只认她自己的单聊房（单聊房型里还有别的居民的单聊）。
+            mine = await scenes.direct_room_filter(db, residents.COMPANION)
             if q:
                 cur = await db.execute(
-                    """
+                    f"""
                     SELECT r.id, r.title, r.updated_at,
                            (SELECT COUNT(*) FROM chatroom_messages m WHERE m.room_id = r.id AND m.sender IN ('user', 'connor')) AS message_count
                     FROM chatroom_rooms r
-                    WHERE r.type = 'connor_1v1' AND r.title LIKE ?
+                    WHERE {mine} AND r.title LIKE ?
                     ORDER BY r.updated_at DESC
                     LIMIT ?
                     """,
@@ -162,11 +166,11 @@ async def list_formal_private_windows(
                 )
             else:
                 cur = await db.execute(
-                    """
+                    f"""
                     SELECT r.id, r.title, r.updated_at,
                            (SELECT COUNT(*) FROM chatroom_messages m WHERE m.room_id = r.id AND m.sender IN ('user', 'connor')) AS message_count
                     FROM chatroom_rooms r
-                    WHERE r.type = 'connor_1v1'
+                    WHERE {mine}
                     ORDER BY r.updated_at DESC
                     LIMIT ?
                     """,
@@ -250,7 +254,8 @@ async def list_formal_private_messages(
             win = await cur.fetchone()
             if not win:
                 raise KeyError(f"正式私聊窗口不存在: {wid}")
-            if win["type"] != "connor_1v1":
+            # 单聊房型里还有别的居民的单聊：只认 Lumi 自己的单聊。
+            if not await scenes.owns_direct(db, wid, residents.COMPANION):
                 raise ValueError("仅支持从正式私聊窗口分支（不支持群聊房间）")
             if q:
                 cur = await db.execute(
@@ -363,7 +368,8 @@ async def extract_branch_snapshot(
             win = await cur.fetchone()
             if not win:
                 raise KeyError(f"正式私聊窗口不存在: {wid}")
-            if win["type"] != "connor_1v1":
+            # 单聊房型里还有别的居民的单聊：只认 Lumi 自己的单聊。
+            if not await scenes.owns_direct(db, wid, residents.COMPANION):
                 raise ValueError("仅支持从正式私聊窗口分支（不支持群聊房间）")
             cur = await db.execute(
                 "SELECT rowid, id, sender, content, created_at FROM chatroom_messages WHERE room_id = ? AND id = ?",

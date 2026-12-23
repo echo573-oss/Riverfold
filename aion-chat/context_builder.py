@@ -1005,8 +1005,10 @@ def _merged_timeline_sources(
     """Return the visible timeline sources and their bound filter parameters.
 
     destination 是要把跨窗历史带进去的群聊：别的房间的消息只在目的房现有成员当时都在场时才带。
+    connor_room_id（旧名）限定单聊来源只读这一个单聊房。
     """
-    # 私聊来源只属于原两人；新居民只有群聊来源，成员区间决定能看到哪些消息。
+    # 私聊来源：原主槽读主私聊；其余居民（原第二槽与新居民同一条规则）读自己在场的单聊房，
+    # 成员区间决定能看到哪些消息，别人的单聊读不到。
     residents.DIRECTORY.require(who)
     sources = []
 
@@ -1026,7 +1028,7 @@ def _merged_timeline_sources(
             sources.append((
                 "private", "role", "FROM messages", conditions, params,
             ))
-        elif who == "connor":
+        else:
             conditions = [scenes.history_filter(who, scenes.DIRECT)]
             params = []
             if connor_room_id:

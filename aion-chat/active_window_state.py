@@ -56,7 +56,11 @@ async def record_chatroom_active(room_id: str, room_type: str, *, manager_obj=ma
             values[CONNOR_LAST_ACTIVE_KEY] = room_id
         if not values:
             return
-    elif room_type == "connor_1v1":
+    elif room_type == scenes.DIRECT:
+        # 单聊房里不一定是第二 AI：别的居民的单聊不算第二 AI 的活跃窗口。
+        async with get_db() as db:
+            if not await scenes.life_room(db, room_id, residents.COMPANION):
+                return
         manager_obj.set_connor_last_active(room_id)
         values[CONNOR_LAST_ACTIVE_KEY] = room_id
     else:

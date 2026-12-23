@@ -531,9 +531,10 @@ async def get_connor_1v1_recent(minutes: int = 30, limit: int = 40) -> list[dict
     cutoff = time.time() - minutes * 60
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
-        # 找到 connor_1v1 类型的房间
+        # 找到 Connor 自己的单聊房（单聊房型里还有别的居民的单聊）
+        mine = await scenes.direct_room_filter(db, residents.COMPANION)
         cur = await db.execute(
-            "SELECT id FROM chatroom_rooms WHERE type = 'connor_1v1' ORDER BY created_at ASC LIMIT 1"
+            f"SELECT r.id FROM chatroom_rooms r WHERE {mine} ORDER BY r.created_at ASC LIMIT 1"
         )
         room = await cur.fetchone()
         if not room:
@@ -1125,9 +1126,10 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
             row = await cur.fetchone()
             anchor_ts = row["anchor_ts"] if row else 0
 
-            # 最新房间仅用于保存记忆的归属，不限定总结的数据源。
+            # 最新房间仅用于保存记忆的归属，不限定总结的数据源；只认原第二槽自己的单聊。
+            mine = await scenes.direct_room_filter(db, residents.COMPANION)
             cur = await db.execute(
-                "SELECT id FROM chatroom_rooms WHERE type = 'connor_1v1' ORDER BY updated_at DESC LIMIT 1"
+                f"SELECT r.id FROM chatroom_rooms r WHERE {mine} ORDER BY r.updated_at DESC LIMIT 1"
             )
             connor_room = await cur.fetchone()
             msgs = []
@@ -1851,7 +1853,7 @@ async def _group_context(
             async with context_builder.get_db() as db:
                 participants = (await scenes.roster(db, room_id)).speakers
         return await scene_group_context(
-            actor, room_id, context_limit, participants=participants,
+            actor, room_id, context_limit, scene=scenes.GROUP, participants=participants,
             include_image_attachments=include_image_attachments, model_key=model_key, query_text=query_text,
         )
     context_limit = max(1, int(context_limit or 30))
@@ -1985,19 +1987,31 @@ async def _group_context(
     return history, mem_result.get("digest_result", {})
 
 
+def _direct_note(labels: dict) -> str:
+    """缩减范围的单聊说明：只有主人和本人，记录只来自这个单聊窗口。"""
+    return (
+        "[私聊说明]\n"
+        f"你现在在和用户（{labels['user']}）的私聊窗口中，这里只有你们两个。\n"
+        "下面的对话记录只包含这个私聊窗口，不含群聊和别的窗口。\n"
+        "回复时直接说话即可，不需要加前缀标记自己的身份。"
+    )
+
+
 @timed("scene_context")
 async def scene_group_context(
     actor: str,
     room_id: str,
     context_limit: int = 30,
     *,
+    scene: str,
     participants,
     include_image_attachments: bool = True,
     model_key: str = "",
     query_text: str = "",
 ) -> tuple[list[dict], dict]:
-    """扩员房或新居民的群聊上下文：人格、群聊说明和本房里自己在场期间的记录（含其中的文档）。
+    """缩减范围（扩员房的原两人、新居民）的上下文：人格、场景说明和本房里自己在场期间的记录（含其中的文档）。
 
+    scene 是调用方要回复的房型：群聊写群聊说明、读本房群聊记录；单聊写单聊说明、只读这个单聊房。
     不带跨窗与私聊、全家感知、工具能力、互动玩法、窗口目录和联想；成员默认不补看加入前的
     历史。新居民另带自己的记忆，每条来源都要能带进这个房间（resident_memory.scene_memories）；
     原两人的记忆库在扩员房里暂不召回。返回 (history, digest_result)。
@@ -2006,8 +2020,15 @@ async def scene_group_context(
     wb = load_worldbook()
     labels = member_labels(participants)
     instructions = _group_persona_prefix(actor, wb, labels)
-    instructions.append({"role": "system", "content": _group_note(actor, participants, labels), "_ctx": CTX_RULES})
-    merged = await fetch_merged_timeline(actor, context_limit, room_id=room_id, include_private=False)
+    if scene == scenes.GROUP:
+        note = _group_note(actor, participants, labels)
+        merged = await fetch_merged_timeline(actor, context_limit, room_id=room_id, include_private=False)
+    elif scene == scenes.DIRECT:
+        note = _direct_note(labels)
+        merged = await fetch_merged_timeline(actor, context_limit, connor_room_id=room_id, include_group=False)
+    else:
+        raise residents.IdentityError()
+    instructions.append({"role": "system", "content": note, "_ctx": CTX_RULES})
     timeline_history = render_merged_timeline(
         merged, actor, include_image_attachments=include_image_attachments, include_note=False,
     )

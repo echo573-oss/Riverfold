@@ -14,6 +14,8 @@ import aiosqlite
 from ai_providers import simple_ai_call
 from config import DEFAULT_MODEL, load_worldbook, save_worldbook
 from database import get_db
+import resident_scenes as scenes
+import residents
 from persona_micro_anchor import (
     get_micro_anchor,
     is_micro_anchor_enabled,
@@ -396,6 +398,7 @@ async def _timeline_user_neighbor(
     op = "<" if before else ">"
     order = "DESC" if before else "ASC"
     actor = _require_actor(actor)
+    # 聊天室里只取本人当时在场的消息：别的居民的单聊、本人不在的群聊都不进人格演化。
     if actor == ACTOR_CONNOR:
         cur = await db.execute(
             f"""
@@ -403,12 +406,14 @@ async def _timeline_user_neighbor(
                 SELECT m.id, m.content, m.created_at, r.title, 'connor_private' AS source
                 FROM chatroom_messages m
                 JOIN chatroom_rooms r ON r.id = m.room_id
-                WHERE r.type='connor_1v1' AND m.sender='user' AND m.created_at {op} ?
+                WHERE {scenes.history_filter(residents.COMPANION, scenes.DIRECT)}
+                  AND m.sender='user' AND m.created_at {op} ?
                 UNION ALL
                 SELECT m.id, m.content, m.created_at, r.title, 'group' AS source
                 FROM chatroom_messages m
                 JOIN chatroom_rooms r ON r.id = m.room_id
-                WHERE r.type='group' AND m.sender='user' AND m.created_at {op} ?
+                WHERE {scenes.history_filter(residents.COMPANION, scenes.GROUP)}
+                  AND m.sender='user' AND m.created_at {op} ?
             )
             ORDER BY created_at {order} LIMIT 1
             """,
@@ -426,7 +431,8 @@ async def _timeline_user_neighbor(
                 SELECT m.id, m.content, m.created_at, r.title, 'group' AS source
                 FROM chatroom_messages m
                 JOIN chatroom_rooms r ON r.id = m.room_id
-                WHERE r.type='group' AND m.sender='user' AND m.created_at {op} ?
+                WHERE {scenes.history_filter(residents.PRIMARY, scenes.GROUP)}
+                  AND m.sender='user' AND m.created_at {op} ?
             )
             ORDER BY created_at {order} LIMIT 1
             """,

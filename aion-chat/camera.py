@@ -239,9 +239,10 @@ async def async_get_last_aion_timeline_user_msg_time(conv_id: str = None) -> flo
             if row and row["created_at"]:
                 latest_ts = max(latest_ts, float(row["created_at"]))
 
+        # 与哨兵看的记录一致：只取第二 AI 自己的单聊，别的居民的单聊不算。
+        connor_direct = await scenes.direct_room_filter(db, residents.COMPANION)
         cur = await db.execute(
-            "SELECT id FROM chatroom_rooms "
-            "WHERE type='connor_1v1' ORDER BY updated_at DESC LIMIT 1"
+            f"SELECT r.id FROM chatroom_rooms r WHERE {connor_direct} ORDER BY r.updated_at DESC LIMIT 1"
         )
         connor_room = await cur.fetchone()
         if connor_room:
@@ -289,9 +290,10 @@ async def async_get_recent_aion_timeline_text(
             )
             rows.extend(dict(r) for r in await cur.fetchall())
 
+        # 只取第二 AI 自己的单聊；别的居民的单聊不给哨兵看。
+        connor_direct = await scenes.direct_room_filter(db, residents.COMPANION)
         cur = await db.execute(
-            "SELECT id FROM chatroom_rooms "
-            "WHERE type='connor_1v1' ORDER BY updated_at DESC LIMIT 1"
+            f"SELECT r.id FROM chatroom_rooms r WHERE {connor_direct} ORDER BY r.updated_at DESC LIMIT 1"
         )
         connor_room = await cur.fetchone()
         if connor_room:
@@ -1598,9 +1600,11 @@ class CameraMonitor:
                         "room_id": room["id"],
                         "room_type": room["type"],
                     }
+            # 回落到第二 AI 自己最近的单聊，不落到别的居民的单聊里。
+            connor_direct = await scenes.direct_room_filter(db, residents.COMPANION)
             cur = await db.execute(
-                "SELECT id, type FROM chatroom_rooms "
-                "WHERE type='connor_1v1' ORDER BY updated_at DESC LIMIT 1"
+                f"SELECT r.id, r.type FROM chatroom_rooms r WHERE {connor_direct} "
+                "ORDER BY r.updated_at DESC LIMIT 1"
             )
             room = await cur.fetchone()
             return (

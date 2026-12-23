@@ -3,6 +3,7 @@
 """
 
 import residents
+import resident_scenes as scenes
 from memory_store import ROOM_TABLE, ROOM_SCOPE
 from generation_control import spawn_generation_task
 
@@ -203,12 +204,12 @@ async def _get_recent_context_messages(who: str, limit: int = 30) -> list[dict]:
                     "created_at": row["created_at"], "source": "私聊"
                 })
         else:
-            # Connor 私聊：取 connor_1v1 房间消息
+            # Connor 私聊：只取本人在场的单聊（单聊房型里还有别的居民的单聊）
             cur = await db.execute(
-                "SELECT rm.sender, rm.content, rm.created_at FROM chatroom_messages rm "
-                "JOIN chatroom_rooms rr ON rm.room_id = rr.id "
-                "WHERE rr.type = 'connor_1v1' AND rm.sender != 'system' "
-                "ORDER BY rm.created_at DESC LIMIT ?", (limit,)
+                "SELECT m.sender, m.content, m.created_at FROM chatroom_messages m "
+                "JOIN chatroom_rooms r ON m.room_id = r.id "
+                f"WHERE {scenes.history_filter(who, scenes.DIRECT)} AND m.sender != 'system' "
+                "ORDER BY m.created_at DESC LIMIT ?", (limit,)
             )
             for row in await cur.fetchall():
                 messages.append({
@@ -216,12 +217,12 @@ async def _get_recent_context_messages(who: str, limit: int = 30) -> list[dict]:
                     "created_at": row["created_at"], "source": "私聊"
                 })
 
-        # 群聊消息（两个 AI 共享）
+        # 群聊消息（两个 AI 共享）：只取本人当时在场的群聊
         cur = await db.execute(
-            "SELECT rm.sender, rm.content, rm.created_at FROM chatroom_messages rm "
-            "JOIN chatroom_rooms rr ON rm.room_id = rr.id "
-            "WHERE rr.type = 'group' AND rm.sender != 'system' "
-            "ORDER BY rm.created_at DESC LIMIT ?", (limit,)
+            "SELECT m.sender, m.content, m.created_at FROM chatroom_messages m "
+            "JOIN chatroom_rooms r ON m.room_id = r.id "
+            f"WHERE {scenes.history_filter(who, scenes.GROUP)} AND m.sender != 'system' "
+            "ORDER BY m.created_at DESC LIMIT ?", (limit,)
         )
         for row in await cur.fetchall():
             messages.append({

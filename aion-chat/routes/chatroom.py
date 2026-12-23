@@ -860,8 +860,10 @@ async def _send_aion_private_whisper(content: str):
 async def _get_or_create_connor_private_room() -> str:
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
+        # 悄悄话只投递到原第二槽自己的单聊，不落到别的居民的单聊里。
+        mine = await scenes.direct_room_filter(db, residents.COMPANION)
         cur = await db.execute(
-            "SELECT id FROM chatroom_rooms WHERE type = 'connor_1v1' ORDER BY updated_at DESC LIMIT 1"
+            f"SELECT r.id FROM chatroom_rooms r WHERE {mine} ORDER BY r.updated_at DESC LIMIT 1"
         )
         row = await cur.fetchone()
         if row:
@@ -3565,9 +3567,11 @@ async def _run_ambient_voice_reply(
 
 class RoomCreate(BaseModel):
     title: str = "新聊天室"
-    type: str = "group"  # "group" | "connor_1v1"
+    type: str = "group"  # "group" | "connor_1v1"（单聊）
     include_cross_messages: bool = True
     include_peer_dm: bool = True
+    # 单聊对象：居民的稳定 ID；空着沿用旧客户端的写法，即原第二槽。
+    resident: str = ""
 
 
 class RoomUpdate(BaseModel):
@@ -4041,12 +4045,27 @@ async def list_rooms():
         return result
 
 
+@router.get("/residents")
+async def list_direct_residents():
+    """可以开单聊的在住居民（原第二槽在前，其余按登记顺序），给页面列单聊对象用。原主槽的私聊在主私聊里。"""
+    keys = [r.id for r in residents.DIRECTORY.active() if r.id != residents.PRIMARY]
+    labels = _member_labels(keys)
+    return [{"id": key, "name": labels[key]} for key in keys]
+
+
 async def _legacy_fields_or_blank(db, room_id: str) -> dict:
-    """房间列表是主人视图：成员异常的房仍列出，只是不翻译覆盖字段。"""
+    """房间列表是主人视图：成员异常的房仍列出，只是不翻译覆盖字段、不列成员。
+
+    members 是给页面显示名字与头像的成员投影（含已离开的，按房内顺序），不参与身份判断。
+    """
     try:
-        return scenes.legacy_room_fields(await scenes.roster(db, room_id))
+        current = await scenes.roster(db, room_id)
     except residents.IdentityError:
-        return scenes.legacy_room_fields(None)
+        return {**scenes.legacy_room_fields(None), "members": []}
+    seen = list(dict.fromkeys(s.member for s in sorted(current.stints, key=lambda s: (s.position, s.joined_seq))))
+    labels = _member_labels(seen)
+    return {**scenes.legacy_room_fields(current),
+            "members": [{"id": key, "name": labels[key]} for key in seen]}
 
 
 @router.get("/rooms/{room_id}/settings")
@@ -4147,7 +4166,7 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
 @router.post("/rooms")
 async def create_room(body: RoomCreate):
     import scene_migration
-    if body.type not in scene_migration.LEGACY_ROSTERS:
+    if body.type not in scene_migration.LEGACY_ROSTERS or (body.resident and body.type != scenes.DIRECT):
         raise residents.IdentityError()
     now = time.time()
     room_id = f"cr_{int(now * 1000)}"
@@ -4165,10 +4184,13 @@ async def create_room(body: RoomCreate):
             (room_id, body.title, body.type, int(include_cross_messages), int(include_peer_dm), now, now),
         )
         room_roster = await scenes.roster(db, room_id)
+        if body.resident:
+            # 单聊对象按居民登记与成员表定下：不是原第二槽就在同一事务里换成这位居民。
+            room_roster = await scenes.open_direct(db, room_id, body.resident.strip())
         for member, model in ((residents.PRIMARY, aion_model), (residents.COMPANION, connor_model)):
             if member in room_roster.ids:
                 await scenes.set_override(db, room_id, member, model=model)
-        fields = scenes.legacy_room_fields(await scenes.roster(db, room_id))
+        fields = await _legacy_fields_or_blank(db, room_id)
         try:
             import window_toc
             await window_toc.ensure_scope_initialized(db, "chatroom", room_id, msgs=[])
@@ -4622,13 +4644,13 @@ async def _save_msg(
         if voice:
             synthesize_message_tts_later(msg_id, content, voice, manager)
 
-    # Connor 相关消息产生时重置自动总结计时器（私聊和群聊都触发）
+    # Connor 相关消息产生时重置自动总结计时器（私聊和群聊都触发）；别的居民的单聊与原第二槽无关。
     async with get_db() as _db:
         _db.row_factory = aiosqlite.Row
         _cur = await _db.execute("SELECT * FROM chatroom_rooms WHERE id=?", (room_id,))
         _room = await _cur.fetchone()
         _room_d = dict(_room) if _room else {}
-        if _room_d.get("type") in ("connor_1v1", "group"):
+        if _room_d.get("type") == scenes.GROUP or await scenes.owns_direct(_db, room_id, residents.COMPANION):
             connor_1v1_on_message()
         if _room_d and sender not in ("system", "user"):
             try:
@@ -4693,8 +4715,16 @@ async def get_room_intimacy_preview(room_id: str):
     return get_intimacy_preview("room", room_id)
 
 
+async def _require_legacy_scene(room_id: str) -> None:
+    """互动玩法属于原两人的生活能力：有新居民的房间（含新居民单聊）显式拒绝，不静默开着不生效。"""
+    if not resident_runtime.legacy_scene(await _room_roster(room_id)):
+        raise residents.IdentityError("这个房间还没有开放这项玩法")
+
+
 @router.put("/rooms/{room_id}/intimacy")
 async def update_room_intimacy(room_id: str, body: IntimacyToggle):
+    if body.enabled:
+        await _require_legacy_scene(room_id)
     return set_intimacy_enabled("room", room_id, body.enabled)
 
 
@@ -4703,6 +4733,7 @@ async def start_room_intimacy(room_id: str):
     room, _messages = await _load_room_and_messages(room_id)
     if not room:
         raise HTTPException(status_code=404, detail="room not found")
+    await _require_legacy_scene(room_id)
     mode = "group" if room.get("type") == "group" else "private"
     try:
         return start_intimacy_session("room", room_id, mode)
@@ -4907,13 +4938,13 @@ async def send_message(room_id: str, body: MsgSend):
 
     async def _bg_generate():
         try:
-            if room_type == "connor_1v1":
-                # Connor 单聊：只请求 Connor
-                await _generate_connor_reply(room_id, room, msgs, _q, context_limit,
-                                             connor_model_key=connor_model_key,
-                                             tts_enabled=tts_enabled, tts_connor_voice=tts_connor_voice,
-                                             whisper_mode=whisper_mode, voice_call=bool(body.voice_call),
-                                             voice_runtime_text=voice_runtime_text)
+            if room_type == scenes.DIRECT:
+                # 单聊：只请房里那位居民回复（按成员表取）
+                await _reply_direct(room_id, room, msgs, _q, context_limit,
+                                    connor_model_key=connor_model_key,
+                                    tts_enabled=tts_enabled, tts_connor_voice=tts_connor_voice,
+                                    whisper_mode=whisper_mode, voice_call=bool(body.voice_call),
+                                    voice_runtime_text=voice_runtime_text)
             else:
                 await _dispatch_group_reply(
                     room_id, room, msgs, body.content, model_key, connor_model_key, _q, context_limit,
@@ -5215,8 +5246,8 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
 
     async def _bg_generate():
         try:
-            if room_type == "connor_1v1":
-                await _generate_connor_reply(
+            if room_type == scenes.DIRECT:
+                await _reply_direct(
                     room_id, room, msgs, _q, context_limit,
                     connor_model_key=connor_model_key,
                     tts_enabled=body.tts_enabled,
@@ -5303,19 +5334,20 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
 
     async def _bg_generate():
         try:
-            if target["sender"] == "aion":
-                await _reply_aion(
-                    room_id, msgs, context_limit, query_text, model_key, _q,
-                    tts_enabled=body.tts_enabled,
-                    tts_voice=body.tts_aion_voice,
-                    whisper_mode=body.whisper_mode,
-                )
-            elif room.get("type") == "connor_1v1":
-                await _generate_connor_reply(
+            if room.get("type") == scenes.DIRECT:
+                # 单聊里能重答的只有房里那位居民（写事务里已核对署名在场）。
+                await _reply_direct(
                     room_id, room, msgs, _q, context_limit,
                     connor_model_key=connor_model_key,
                     tts_enabled=body.tts_enabled,
                     tts_connor_voice=body.tts_connor_voice,
+                    whisper_mode=body.whisper_mode,
+                )
+            elif target["sender"] == "aion":
+                await _reply_aion(
+                    room_id, msgs, context_limit, query_text, model_key, _q,
+                    tts_enabled=body.tts_enabled,
+                    tts_voice=body.tts_aion_voice,
                     whisper_mode=body.whisper_mode,
                 )
             elif target["sender"] not in residents.LEGACY_IDS:
@@ -5368,6 +5400,26 @@ async def _reply_member(actor, room_id, msgs, context_limit, query_text, _q, *, 
     return await _reply_resident(
         actor, room_id, msgs, context_limit, query_text, _q, scene=scenes.GROUP,
         digest_result=digest_result, whisper_mode=whisper_mode,
+    )
+
+
+async def _reply_direct(room_id, room, msgs, _q, context_limit, *, connor_model_key="Codex", tts_enabled=False,
+                        tts_connor_voice="", whisper_mode=False, voice_call=False, voice_runtime_text=""):
+    """单聊房的回复入口（发送、编辑重发、重新生成）：按成员表取房里那位居民，进同一条回复核。
+
+    原第二槽沿用 _generate_connor_reply（线路与语音参数照旧）；新居民与群聊里一样不带语音与通话状态，
+    查询词取房里最后一条消息。
+    """
+    partner = scenes.direct_partner(await _room_roster(room_id))
+    if partner == residents.COMPANION:
+        return await _generate_connor_reply(
+            room_id, room, msgs, _q, context_limit, connor_model_key=connor_model_key,
+            tts_enabled=tts_enabled, tts_connor_voice=tts_connor_voice, whisper_mode=whisper_mode,
+            voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+        )
+    return await _reply_resident(
+        partner, room_id, msgs, context_limit, msgs[-1]["content"] if msgs else "", _q,
+        scene=scenes.DIRECT, whisper_mode=whisper_mode,
     )
 
 
@@ -5605,14 +5657,14 @@ class _SceneRules:
     """回复核里随场景变化的规则。场景就是房型，以成员表为准（resident_scenes），不按居民或入口判断。"""
     # 悄悄话（S4）：群聊里投递到发言者私聊、实时朗读念出原文、不再安排事后朗读；单聊里与其他标签一样只从正文剥离。
     whispers: bool
-    # 缩减范围（扩员房、新居民）能否在这个场景发言：它们只有群聊上下文。单聊房只属于原第二槽
-    # （resident_scenes._check_shape），新居民单聊尚未开放，进来就显式拒绝，不借用群聊说明。
+    # 缩减范围（扩员房、新居民）能否在这个场景发言。群聊与新居民单聊都开放：上下文由 scene_group_context
+    # 按场景写说明、只读本房记录；新居民单聊里的单聊对象只看成员表（resident_scenes.direct_partner）。
     reduced: bool
 
 
 _SCENE_RULES = {
     scenes.GROUP: _SceneRules(whispers=True, reduced=True),
-    scenes.DIRECT: _SceneRules(whispers=False, reduced=False),
+    scenes.DIRECT: _SceneRules(whispers=False, reduced=True),
 }
 
 
@@ -5633,7 +5685,7 @@ def _full_context_builder(scene: str, actor: str):
 async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *, scene, model_key="",
                           tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False,
                           ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = ""):
-    """一位在场居民在房间里回复一次（群聊与 Lumi 单聊共用）：上下文、线路、工具指令、落库与后续动作共用一套流程。
+    """一位在场居民在房间里回复一次（群聊与单聊共用，单聊含 Lumi 与新居民）：上下文、线路、工具指令、落库与后续动作共用一套流程。
 
     scene 是调用方要回复的房型，进来前已与成员表核对（_chatroom_reply_guard）。场景之间的差异只在
     _SCENE_RULES 与 _full_context_builder 里；浏览器结果与书房引用按本房房型取。
@@ -5647,9 +5699,9 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
     if msgs and visible[-1:] != msgs[-1:] and query_text == msgs[-1].get("content"):
         query_text = visible[-1]["content"] if visible else ""
     msgs = visible
-    # 原两人在只有原成员的房里沿用原获准范围；扩员房或新居民只开放群聊发言（见 resident_runtime）。
+    # 原两人在只有原成员的房里沿用原获准范围；扩员房或新居民只开放聊天发言（见 resident_runtime）。
     full = resident_runtime.full_access(room_roster, actor)
-    # 环境语音只对原获准范围开放；缩减范围只在开放给它的场景里发言（新居民单聊尚未开放）。
+    # 环境语音只对原获准范围开放；缩减范围只在开放给它的场景里发言。
     if not full and (ambient_context or not rules.reduced):
         raise residents.IdentityError()
     prefix = residents.stream_prefix(actor)
@@ -5675,7 +5727,7 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
         )
     else:
         history, digest_out = await scene_group_context(
-            actor, room_id, context_limit, participants=room_roster.speakers, model_key=route.key,
+            actor, room_id, context_limit, scene=scene, participants=room_roster.speakers, model_key=route.key,
             query_text=query_text,
         )
     if ambient_context:

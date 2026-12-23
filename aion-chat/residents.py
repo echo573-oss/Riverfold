@@ -64,6 +64,10 @@ class Directory:
             raise IdentityError()
         return key
 
+    def active(self) -> tuple[Resident, ...]:
+        """在住的居民（含原两人），按登记顺序。"""
+        return tuple(r for r in self._records.values() if r.active)
+
 
 # 存量默认名仅供原配置缺失时显示，不参与身份校验。
 _BUILTIN = (Resident("AI", PRIMARY), Resident("第二AI", COMPANION))

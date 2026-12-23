@@ -1,8 +1,9 @@
 """聊天室成员的唯一权威：成员表按全局消息序号记录每位成员的在场区间。
 
-房型只决定场景形态（群聊 / 旧伴侣单聊），不再推导成员。成员缺失、半套、未登记或与
-场景形态不符一律拒绝，不回落旧规则；旧房型的默认成员只在建房与版本迁移时写入
-（见 scene_migration）。消息作者、读者都必须在该消息序号落在自己的在场区间内。
+房型只决定场景形态（群聊 / 单聊），不再推导成员：单聊房里是哪位居民也只看成员表
+（direct_partner）。成员缺失、半套、未登记或与场景形态不符一律拒绝，不回落旧规则；
+旧房型的默认成员只在建房与版本迁移时写入（见 scene_migration）。消息作者、读者都
+必须在该消息序号落在自己的在场区间内。
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from residents import COMPANION, IdentityError, require_actor
 PRIVATE_MEMBERS = ("user", residents.PRIMARY)
 CONTEXT_LIMIT = 50
 PRIVATE_HISTORY = "m.role IN ('user','assistant','system')"
+# 单聊房型的存储值沿用旧名 connor_1v1（兼容边界，不改名）；房里是哪位居民只看成员表。
 GROUP, DIRECT = "group", "connor_1v1"
 KINDS = (GROUP, DIRECT)
 OWNER = "user"
@@ -121,11 +123,20 @@ def _check_shape(current: Roster) -> Roster:
         if stint.member != OWNER:
             residents.DIRECTORY.history(stint.member)
     if current.kind == DIRECT:
-        # 旧伴侣单聊只属于原第二槽位；不能借房型给别人开单聊。
+        # 单聊房只有主人和一位居民（原第二槽或新居民），建房后成员不变（join/leave 只接受群聊）。
+        # 原主槽的私聊在主私聊里，不借房型开单聊。
         members = {s.member for s in current.stints}
-        if members - {OWNER, COMPANION} or [s.member for s in current.current] != [OWNER, COMPANION]:
+        order = [s.member for s in current.current]
+        if len(order) != 2 or order[0] != OWNER or members != set(order) or order[1] == residents.PRIMARY:
             raise IdentityError()
     return current
+
+
+def direct_partner(current: Roster) -> str:
+    """单聊房里的那位居民。房型只说明这是单聊，是谁以成员表为准（形态已由 roster 核过）。"""
+    if current.kind != DIRECT:
+        raise IdentityError()
+    return current.ids[1]
 
 
 async def roster(db, room_id: str) -> Roster:
@@ -261,6 +272,34 @@ def outsider_present_sql() -> str:
             "AND m.seq>=po.joined_seq AND (po.left_seq IS NULL OR m.seq<po.left_seq))")
 
 
+def direct_room_sql(actor: str) -> str:
+    """r 别名的房间是这位居民的单聊：单聊房型，且本人是当前成员（单聊房建房后成员不变）。
+
+    按房型挑“某人的单聊房”时一律经由这里，不再把单聊房型当成原第二槽。
+    """
+    member = _reader(actor)
+    if member == residents.PRIMARY:
+        raise IdentityError()
+    return (f"(r.type='{DIRECT}' AND EXISTS (SELECT 1 FROM chatroom_members dm WHERE dm.room_id=r.id "
+            f"AND dm.member_id={member!r} AND dm.left_seq IS NULL))")
+
+
+async def direct_room_filter(db, actor: str) -> str:
+    """同 direct_room_sql；成员表还没建的旧库里单聊房都属于原第二槽（旧规则）。"""
+    if await has_members(db):
+        return direct_room_sql(actor)
+    return f"r.type='{DIRECT}'" if actor == COMPANION else "0"
+
+
+async def owns_direct(db, room_id: str, actor: str) -> bool:
+    """这个房间是这位居民自己的单聊（同 direct_room_filter）；原主槽的私聊在主私聊里，没有单聊房。"""
+    if actor == residents.PRIMARY:
+        return False
+    mine = await direct_room_filter(db, actor)
+    return await (await db.execute(
+        f"SELECT 1 FROM chatroom_rooms r WHERE r.id=? AND {mine}", (room_id,))).fetchone() is not None
+
+
 # 生活功能（主动联系、日程、相机、位置、牌局战报、购物回执、厨房、串门、愿望）可以署名的写入者。
 LIFE_SENDERS = (OWNER, "system", *residents.LEGACY_IDS)
 
@@ -372,6 +411,35 @@ async def leave(db, room_id: str, member: str) -> Roster:
                          "WHERE room_id=? AND member_id=? AND left_seq IS NULL",
                          (boundary, time.time(), room_id, member))
     await _changed(db, room_id)
+    return await roster(db, room_id)
+
+
+async def open_direct(db, room_id: str, member: str) -> Roster:
+    """在调用方写事务内给刚建好的单聊房定下单聊对象。
+
+    建房触发器按旧房型写入的默认对象是原第二槽（scene_migration）；对象是别的在住居民时换成他，
+    并提升最低读者版本：从此库里有了旧版本代码按房型认不出的单聊房。只接受还没有消息的单聊房；
+    原主槽的私聊在主私聊里，不借房型开单聊。
+    """
+    current = await roster(db, room_id)
+    if current.kind != DIRECT or member in (OWNER, residents.PRIMARY):
+        raise IdentityError()
+    residents.DIRECTORY.require(member)
+    _reader(member)
+    previous = direct_partner(current)
+    if member == previous:
+        return current
+    if await (await db.execute("SELECT 1 FROM chatroom_messages WHERE room_id=? LIMIT 1", (room_id,))).fetchone():
+        raise IdentityError()
+    position = current.stint(previous).position
+    now = time.time()
+    await db.execute("DELETE FROM chatroom_members WHERE room_id=? AND member_id=?", (room_id, previous))
+    await db.execute(
+        "INSERT INTO chatroom_members(room_id, member_id, position, joined_seq, left_seq, persona, model, "
+        "created_at, updated_at) VALUES (?,?,?,0,NULL,'','',?,?)",
+        (room_id, member, position, now, now))
+    import schema_meta
+    await schema_meta.raise_min_reader(db, MEMBER_CHANGE_READER)
     return await roster(db, room_id)
 
 

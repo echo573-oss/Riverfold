@@ -4,6 +4,8 @@ from typing import Optional
 import aiosqlite
 from fastapi import APIRouter, HTTPException, Query
 
+import resident_scenes as scenes
+import residents
 from chatroom import get_chatroom_names
 from config import load_worldbook
 from database import get_db
@@ -82,12 +84,15 @@ async def search_messages(
         if query_room:
             room_filter = ""
             if normalized_source == "connor_private":
-                room_filter = " AND r.type = 'connor_1v1'"
+                # 单聊房型里还有别的居民的单聊：这个筛选只看 Lumi 自己的单聊。
+                room_filter = f" AND {await scenes.direct_room_filter(db, residents.COMPANION)}"
             elif normalized_source == "group":
-                room_filter = " AND COALESCE(r.type, 'group') != 'connor_1v1'"
+                room_filter = f" AND COALESCE(r.type, 'group') != '{scenes.DIRECT}'"
             room_cur = await db.execute(
                 "SELECT m.id, m.room_id AS target_id, m.sender AS speaker_key, m.content, m.attachments, "
-                "m.created_at, r.title AS target_title, r.type AS room_type "
+                "m.created_at, r.title AS target_title, r.type AS room_type, "
+                "(SELECT dm.member_id FROM chatroom_members dm WHERE dm.room_id=m.room_id "
+                "AND dm.member_id != 'user' AND dm.left_seq IS NULL ORDER BY dm.position LIMIT 1) AS direct_partner "
                 "FROM chatroom_messages m "
                 "LEFT JOIN chatroom_rooms r ON r.id = m.room_id "
                 f"WHERE COALESCE(m.content,'') LIKE ? ESCAPE '\\'{room_filter} "
@@ -114,9 +119,16 @@ async def search_messages(
 
     for row in room_rows:
         room_type = row["room_type"] or "group"
-        is_connor_private = room_type == "connor_1v1"
-        item_source = "connor_private" if is_connor_private else "group"
-        source_label = f"{connor_name}私聊" if is_connor_private else "群聊"
+        is_direct = room_type == scenes.DIRECT
+        # 单聊对象以成员表为准：Lumi 的单聊归“Lumi 私聊”，别的居民的单聊按那位居民的名字标注。
+        partner = row["direct_partner"] if is_direct else None
+        is_connor_private = is_direct and partner in (None, residents.COMPANION)
+        if is_connor_private:
+            item_source, source_label = "connor_private", f"{connor_name}私聊"
+        elif is_direct:
+            item_source, source_label = "resident_private", f"{residents.display_name(partner)}私聊"
+        else:
+            item_source, source_label = "group", "群聊"
         items.append({
             "source": item_source,
             "source_label": source_label,
@@ -124,11 +136,11 @@ async def search_messages(
             "target_id": row["target_id"],
             "target_title": row["target_title"] or source_label,
             "speaker_key": row["speaker_key"],
-            "speaker_name": name_map.get(row["speaker_key"], row["speaker_key"]),
+            "speaker_name": residents.display_name(row["speaker_key"], name_map),
             "content": _clean_content(row["content"]),
             "attachments_count": _attachments_count(row["attachments"]),
             "created_at": row["created_at"],
-            "url": f"/chatroom?{'view=lumi&' if is_connor_private else ''}room={row['target_id']}&msg={row['id']}",
+            "url": f"/chatroom?{'view=lumi&' if is_direct else ''}room={row['target_id']}&msg={row['id']}",
         })
 
     items.sort(key=lambda item: item.get("created_at") or 0, reverse=True)

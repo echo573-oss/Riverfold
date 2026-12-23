@@ -353,12 +353,13 @@ class AionsHomeFutureLettersHost:
                     """
                 )
             else:
+                # 只抽本人在场的单聊（单聊房型里还有别的居民的单聊）。
                 cur = await db.execute(
-                    """
+                    f"""
                     SELECT m.room_id AS window_id, m.id AS message_id, m.created_at
                     FROM chatroom_messages m
                     JOIN chatroom_rooms r ON r.id = m.room_id
-                    WHERE r.type = 'connor_1v1'
+                    WHERE {scenes.history_filter(pid, scenes.DIRECT)}
                       AND m.sender IN ('user', 'connor')
                       AND length(trim(COALESCE(m.content, ''))) > 0
                     """
@@ -460,8 +461,8 @@ class AionsHomeFutureLettersHost:
             )).fetchone()
             if not anchor:
                 return {"ok": False, "ref": ref, "status": "not_found", "available": False, "reason": "未在聊天室库中找到该消息 ID"}
-            # 角色权限隔离：岚只读群聊，Lumi 可读群聊和自己的 1v1
-            if actor_id == "aion" and anchor["room_type"] == "connor_1v1":
+            # 角色权限隔离：岚只读群聊，Lumi 可读群聊和自己的 1v1；单聊对象以成员表为准，别的居民的单聊谁也不读。
+            if anchor["room_type"] == scenes.DIRECT and not await scenes.owns_direct(db, anchor["window_id"], actor_id):
                 return {"ok": False, "ref": ref, "status": "forbidden", "available": False, "reason": "无权读取他人私聊窗口"}
             prev_rows = list(reversed(await (await db.execute(
                 """

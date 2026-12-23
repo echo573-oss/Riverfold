@@ -6,8 +6,8 @@
   见 test_chatroom_stream_safety）。
 - 浏览器结果与书房引用：单聊按私聊作用域取，群聊按群聊。
 - 玩具指令：执行后落库的消息带玩具胶囊，刷新后还在（K12）。
-- 房型与回复入口必须一致：单聊入口不会写进群聊房，群聊入口也不会写进单聊房；新居民单聊尚未开放（B6），
-  即使成员表放行，回复核也不拿群聊范围的上下文去单聊房里回复。
+- 房型与回复入口必须一致：单聊入口不会写进群聊房，群聊入口也不会写进单聊房。新居民单聊（B6）已开放：
+  缩减范围在单聊房里按单聊场景取上下文，不借群聊场景；完整的场景、线路与边界见 test_resident_direct。
 - 房间里只有一个回复核：单聊入口只是薄包装，别的函数不能自己消费模型流、执行标签或接工具。
 
 沿用 test_room_sync 的合成库夹具：落库、补读登记与广播走真实管线；模型、上下文构造与外部动作是替身，
@@ -258,23 +258,25 @@ class RoomKindTests(_ReplyCase):
         self.assertEqual((self.cli_calls, self.api_calls), ([], []))
         self.assertEqual(await self.rows("SELECT id FROM chatroom_messages ORDER BY id"), before)
 
-    async def test_new_resident_direct_chat_is_not_open_yet(self):
-        """单聊房只属于原第二槽（resident_scenes._check_shape）。新居民单聊是 B6 的事：即使成员表被放宽，
-        回复核也在准备上下文之前拒绝，不拿群聊范围的上下文和群聊说明去单聊房里回复。"""
+    async def test_new_resident_direct_chat_takes_the_direct_scene(self):
+        """B6 开放新居民单聊之后：缩减范围在单聊房里按单聊场景取上下文（单聊说明、只读本房），
+        不借群聊场景的说明和群聊记录；B2 时这里是“尚未开放、一律拒绝”的边界。"""
         newcomer = residents.Resident("新来的", str(uuid.uuid4()), route="blue")
         directory = residents.Directory([residents.Resident("甲", residents.PRIMARY),
                                          residents.Resident("乙", residents.COMPANION), newcomer])
         roster = scenes.Roster("d", scenes.DIRECT, 0, (scenes.Stint(scenes.OWNER, 0, 0),
                                                        scenes.Stint(newcomer.id, 1, 0)))
-        scene_context = AsyncMock(return_value=([], {}))
+        scene_context = AsyncMock(side_effect=RuntimeError("停在准备上下文之后"))
         queue = asyncio.Queue()
         with patch.object(residents, "DIRECTORY", directory), \
                 patch.object(room_routes, "_room_roster", AsyncMock(return_value=roster)), \
-                patch.object(room_routes, "scene_group_context", scene_context):
-            with self.assertRaises(residents.IdentityError):
-                await room_routes._reply_resident(newcomer.id, "d", [], 30, "你好", queue, scene=scenes.DIRECT)
-        scene_context.assert_not_awaited()
-        self.assertTrue(queue.empty())
+                patch.object(room_routes, "scene_group_context", scene_context), \
+                patch.object(room_routes, "_save_chatroom_reply_failure", AsyncMock()) as failure:
+            await room_routes._reply_resident(newcomer.id, "d", [], 30, "你好", queue, scene=scenes.DIRECT)
+        scene_context.assert_awaited_once()
+        self.assertEqual(scene_context.await_args.kwargs["scene"], scenes.DIRECT)
+        self.assertEqual(scene_context.await_args.kwargs["participants"], (newcomer.id,))
+        failure.assert_awaited_once()
         self.assertEqual((self.cli_calls, self.api_calls), ([], []))
 
 

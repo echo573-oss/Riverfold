@@ -395,9 +395,10 @@ class ScheduleManager:
                     # 扩员房不接日程提醒（带私人安排与本机状态）：岚回私聊，Lumi 回最近的单聊。
                     if sender == residents.PRIMARY:
                         return {"type": "private"}, sender
+                    mine = await scenes.direct_room_filter(db, sender)
                     row = await (await db.execute(
-                        "SELECT id FROM chatroom_rooms WHERE type=? ORDER BY updated_at DESC LIMIT 1",
-                        (scenes.DIRECT,))).fetchone()
+                        f"SELECT r.id FROM chatroom_rooms r WHERE {mine} ORDER BY r.updated_at DESC LIMIT 1"
+                    )).fetchone()
                     if not row:
                         raise residents.IdentityError()
                     target = {"type": "chatroom", "room_id": row[0]}
