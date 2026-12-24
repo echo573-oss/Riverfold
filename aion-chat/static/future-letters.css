@@ -188,6 +188,48 @@
   filter: saturate(.72) drop-shadow(0 2px 1px #532e2150);
 }
 
+#flPanelMailbox .fl-wax-forward {
+  padding: 0;
+  border: 0;
+  font: inherit;
+  height: auto;
+  aspect-ratio: 1.125;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 0.16s ease, filter 0.16s ease, opacity 0.16s ease;
+}
+
+#flPanelMailbox .fl-wax-forward::after {
+  content: "";
+  position: absolute;
+  inset: -10px;
+}
+
+#flPanelMailbox .fl-wax-forward:hover {
+  transform: scale(1.07);
+  filter: saturate(.9) drop-shadow(0 3px 4px #532e2166);
+}
+
+#flPanelMailbox .fl-wax-forward:active {
+  transform: scale(0.95);
+}
+
+#flPanelMailbox .fl-wax-forward:focus-visible {
+  outline: 2px solid var(--seal);
+  outline-offset: 4px;
+  border-radius: 50%;
+}
+
+#flPanelMailbox .fl-wax-forward.is-forwarding {
+  opacity: 0.55;
+  cursor: wait;
+  transform: scale(0.96);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #flPanelMailbox .fl-wax-forward { transition: none; }
+}
+
 
 .fl-env-title { margin: 3% 0 0; font-size: 1.19em; line-height: 1.4; }
 .fl-env-details { position: relative; display: flex; flex-direction: column; gap: var(--mail-gap); flex: 1; min-height: 30cqw; }

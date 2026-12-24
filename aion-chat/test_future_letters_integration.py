@@ -14,6 +14,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -1096,6 +1097,204 @@ class TestFutureLettersAionsHomeIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(round_counter["n"], 3)
         self.assertEqual(len(done["letter_ids"]), 1)
         self.assertEqual(len(observed_tool_results), 2)
+
+    async def test_forward_ai_letter_card_privacy_gates_and_context_isolation(self):
+        import context_builder
+        from future_letters.aionshome_adapter import forward_letter_to_chat, get_store
+        from future_letters.context_reader import load_opened_future_letters_for_recipient
+        from future_letters.domain import LetterError
+        from routes.future_letters import ForwardLetterBody, api_forward_letter
+
+        # 0. 库不存在时不建库
+        missing_dir = _TMP_PATH / "no_fl_db"
+        self.assertEqual(load_opened_future_letters_for_recipient(["flt_x"], "aion", data_dir=missing_dir), {})
+        self.assertFalse((missing_dir / "future_letters.db").exists())
+
+        store = get_store()
+        conv_id = "conv_fwd_test"
+        room_id = "cr_connor_fwd_test"
+        now_ts = time.time() + 100.0
+        async with get_db() as db:
+            await db.execute(
+                "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (conv_id, "主私聊", "test-model", now_ts, now_ts),
+            )
+            await db.execute(
+                "INSERT INTO chatroom_rooms (id, title, type, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (room_id, "Connor 私聊", "connor_1v1", now_ts, now_ts),
+            )
+            await db.commit()
+
+        secret_aion_body = "ONLY_AION_SELF_BODY_901"
+        secret_aion_voice = "ONLY_AION_VOICE_902"
+        secret_connor_body = "ONLY_CONNOR_SELF_BODY_903"
+
+        sealed_aion = store.seal_letter(
+            author_id="aion",
+            author_name="岚",
+            recipient_id="aion",
+            recipient_name="岚",
+            title="给未来的我自己",
+            epigraph="别忘看窗边",
+            body=secret_aion_body,
+            voice_note_script=secret_aion_voice,
+            unlock_mode="free",
+            writing_mode="quiet_solitude",
+            viewer_id="aion",
+        )
+        aion_lid = sealed_aion["envelope"]["id"]
+
+        sealed_locked = store.seal_letter(
+            author_id="aion",
+            author_name="岚",
+            recipient_id="aion",
+            recipient_name="岚",
+            title="明年的信",
+            body="TOO_EARLY_BODY_904",
+            unlock_mode="scheduled",
+            unlock_at="2099-01-01",
+            viewer_id="aion",
+        )
+        locked_lid = sealed_locked["envelope"]["id"]
+
+        sealed_cond = store.seal_letter(
+            author_id="aion",
+            author_name="岚",
+            recipient_id="aion",
+            recipient_name="岚",
+            title="雨夜拆",
+            body="COND_BODY_905",
+            unlock_mode="condition",
+            unlock_condition="下雨的时候",
+            viewer_id="aion",
+        )
+        cond_lid = sealed_cond["envelope"]["id"]
+
+        sealed_user = store.seal_letter(
+            author_id="aion",
+            author_name="岚",
+            recipient_id="user",
+            recipient_name="知",
+            title="给你的信",
+            body="USER_BODY_906",
+            unlock_mode="free",
+            viewer_id="aion",
+        )
+        user_lid = sealed_user["envelope"]["id"]
+
+        sealed_connor = store.seal_letter(
+            author_id="connor",
+            author_name="Connor",
+            recipient_id="connor",
+            recipient_name="Connor",
+            title="Connor 给自己",
+            body=secret_connor_body,
+            unlock_mode="free",
+            viewer_id="connor",
+        )
+        connor_lid = sealed_connor["envelope"]["id"]
+
+        broadcasts: list[dict] = []
+
+        async def _fake_broadcast(event):
+            broadcasts.append(event)
+
+        with patch("ws.manager.broadcast", side_effect=_fake_broadcast):
+            # 1. 未到期信件拒绝转发（423）
+            with self.assertRaises(LetterError) as ctx_locked:
+                await forward_letter_to_chat(locked_lid)
+            self.assertEqual(ctx_locked.exception.status_code, 423)
+            self.assertFalse(store.get_envelope(locked_lid, viewer_id="user")["is_opened"])
+
+            # 2. 情境信未确认拒绝（409），确认后通过
+            with self.assertRaises(LetterError) as ctx_cond:
+                await forward_letter_to_chat(cond_lid, confirm_condition=False)
+            self.assertEqual(ctx_cond.exception.status_code, 409)
+            self.assertFalse(store.get_envelope(cond_lid, viewer_id="user")["is_opened"])
+
+            cond_res = await forward_letter_to_chat(cond_lid, confirm_condition=True)
+            self.assertTrue(cond_res["ok"])
+            self.assertEqual(cond_res["channel"], "private")
+
+            # 3. 写给用户的信不允许转发（400）
+            with self.assertRaises(LetterError) as ctx_user:
+                await forward_letter_to_chat(user_lid)
+            self.assertEqual(ctx_user.exception.status_code, 400)
+
+            # 4. 通过路由转发岚写给自己的信
+            res = await api_forward_letter(aion_lid, ForwardLetterBody())
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["channel"], "private")
+            self.assertEqual(res["target_id"], conv_id)
+            self.assertTrue(res["envelope"]["is_opened"])
+            self.assertNotIn("body", res["envelope"])
+            self.assertNotIn(secret_aion_body, json.dumps(res, ensure_ascii=False))
+            self.assertNotIn(secret_aion_voice, json.dumps(res, ensure_ascii=False))
+
+            # 5. 转发 Connor 写给自己的信到 connor_1v1 房间
+            c_res = await forward_letter_to_chat(connor_lid)
+            self.assertTrue(c_res["ok"])
+            self.assertEqual(c_res["channel"], "chatroom")
+            self.assertEqual(c_res["target_id"], room_id)
+            self.assertNotIn(secret_connor_body, json.dumps(c_res, ensure_ascii=False))
+
+        self.assertTrue(any(ev.get("type") == "msg_created" for ev in broadcasts))
+        self.assertTrue(any(ev.get("type") == "chatroom_msg_created" for ev in broadcasts))
+
+        # 6. 数据库消息与附件绝不含正文或语音文稿
+        async with get_db() as db:
+            cur = await db.execute(
+                "SELECT content, attachments FROM messages WHERE id = ?",
+                (res["message_id"],),
+            )
+            p_content, p_raw_atts = await cur.fetchone()
+            cur = await db.execute(
+                "SELECT content, attachments FROM chatroom_messages WHERE id = ?",
+                (c_res["message_id"],),
+            )
+            r_content, r_raw_atts = await cur.fetchone()
+
+        self.assertNotIn(secret_aion_body, p_content + p_raw_atts)
+        self.assertNotIn(secret_aion_voice, p_content + p_raw_atts)
+        self.assertNotIn(secret_connor_body, r_content + r_raw_atts)
+        p_atts = json.loads(p_raw_atts)
+        self.assertEqual(p_atts[0]["type"], "future_letter_card")
+        self.assertIn({"type": "system_model_context"}, p_atts)
+
+        # 7. 上下文严格按收信人隔离：岚读得到自己的正文，Connor 读不到岚的正文（反之亦然）
+        with patch("context_builder._timeline_display_names", return_value=("知", "岚", "Connor")):
+            aion_timeline = await context_builder.fetch_merged_timeline(
+                "aion", 10, conv_id=conv_id, connor_room_id=room_id, include_group=False, include_private=True
+            )
+            aion_text = "\n".join(m["content"] for m in context_builder.render_merged_timeline(aion_timeline, "aion"))
+            self.assertIn(secret_aion_body, aion_text)
+            self.assertIn(secret_aion_voice, aion_text)
+            self.assertNotIn(secret_connor_body, aion_text)
+
+            connor_timeline = await context_builder.fetch_merged_timeline(
+                "connor", 10, conv_id=conv_id, connor_room_id=room_id, include_group=False, include_private=True
+            )
+            connor_text = "\n".join(m["content"] for m in context_builder.render_merged_timeline(connor_timeline, "connor"))
+            self.assertIn(secret_connor_body, connor_text)
+            self.assertNotIn(secret_aion_body, connor_text)
+            self.assertNotIn(secret_aion_voice, connor_text)
+
+            # 同条卡片若出现在非收信人视角（如跨窗/群聊共享），绝不渲染正文
+            cross_view = context_builder.render_merged_timeline(
+                [{
+                    "id": res["message_id"],
+                    "source": "group",
+                    "sender": "system",
+                    "content": p_content,
+                    "attachments": p_atts,
+                    "created_at": now_ts,
+                }],
+                "connor",
+            )
+            cross_text = "\n".join(m["content"] for m in cross_view)
+            self.assertIn("正文仅收信人本人可见", cross_text)
+            self.assertNotIn(secret_aion_body, cross_text)
+            self.assertNotIn(secret_aion_voice, cross_text)
 
 
 if __name__ == "__main__":

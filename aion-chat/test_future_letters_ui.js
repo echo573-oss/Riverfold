@@ -277,3 +277,71 @@ test('信箱美术包可独立加载，运行资源不引用原稿或外部路�
   assert.match(ui.renderEnvelopeCardHtml({ id: 'demo', is_opened: true }), /mail-wax mail-broken/);
   assert.doesNotMatch(ui.renderEnvelopeCardHtml({ id: 'demo' }), /mail-broken/);
 });
+
+test('写给 AI 的信把转发操作放在火漆上，不新增底部按钮，且未到期保持静态', () => {
+  const readySelf = {
+    id: 'flt_self_1',
+    author_id: 'aion',
+    author_name: '岚',
+    recipient_id: 'aion',
+    recipient_name: '岚',
+    title: '写给未来的自己',
+    unlock_mode: 'free',
+    is_available: true,
+    is_opened: false,
+    can_open: false,
+    state: 'ready',
+  };
+  assert.equal(ui.canForwardToChat(readySelf), true);
+  assert.equal(ui.envelopeActionLabel(readySelf), '点火漆转发');
+  const readyHtml = ui.renderEnvelopeCardHtml(readySelf);
+  assert.match(readyHtml, /<button[^>]*class="fl-wax-badge fl-wax-forward mail-wax"[^>]*data-action="forward-to-chat"/);
+  assert.ok(!readyHtml.includes('fl-env-btn'), '不得在右下角额外增加按钮');
+  assert.ok(readyHtml.includes('点火漆转发'));
+
+  const openedSelf = { ...readySelf, is_opened: true, state: 'opened' };
+  assert.equal(ui.envelopeActionLabel(openedSelf), '点火漆再转');
+  const openedHtml = ui.renderEnvelopeCardHtml(openedSelf);
+  assert.match(openedHtml, /fl-wax-forward mail-wax mail-broken/);
+  assert.ok(!openedHtml.includes('data-action="open-or-read"'), '收信人不是用户时不得出现重读按钮');
+
+  const sealedSelf = { ...readySelf, unlock_mode: 'scheduled', is_available: false, state: 'sealed' };
+  assert.equal(ui.canForwardToChat(sealedSelf), false);
+  const sealedHtml = ui.renderEnvelopeCardHtml(sealedSelf);
+  assert.ok(!sealedHtml.includes('forward-to-chat'));
+  assert.match(sealedHtml, /<span class="fl-wax-badge mail-wax" aria-hidden="true"><\/span>/);
+  assert.ok(sealedHtml.includes('未到期'));
+});
+
+test('SystemNoticeUI renders future_letter_card compact card safely without exposing body', () => {
+  const noticeUI = require('./static/system-notice-ui.js');
+  const msg = {
+    role: 'system',
+    content: '✉️ 转发了一封岚写给自己的定时信《明年今日》',
+    attachments: [{
+      type: 'future_letter_card',
+      letter_id: 'flt_card_1',
+      author_id: 'aion',
+      author_name: '岚',
+      recipient_id: 'aion',
+      recipient_name: '岚',
+      title: '<img src=x onerror=1>明年今日',
+      epigraph: '记得慢一点读',
+      display_category: '定时信',
+      written_at: '2026-12-23T00:00:00Z',
+      wax_seal: 'pine-wax',
+      body: 'NEVER_SHOW_BODY',
+      href: '/future-letters',
+    }],
+  };
+  assert.equal(noticeUI.isFutureLetterCard(msg), true);
+  assert.equal(noticeUI.isFutureLetterNotice(msg), false);
+  const html = noticeUI.renderSystemNoticeContent(msg.content, { attachments: msg.attachments });
+  assert.ok(html.includes('future-letter-chat-card'));
+  assert.ok(html.includes('岚 写给自己'));
+  assert.ok(html.includes('记得慢一点读'));
+  assert.ok(html.includes('data-wax-seal="pine-wax"'));
+  assert.ok(html.includes('&lt;img src=x onerror=1&gt;明年今日'));
+  assert.ok(!html.includes('<img '));
+  assert.ok(!html.includes('NEVER_SHOW_BODY'));
+});
