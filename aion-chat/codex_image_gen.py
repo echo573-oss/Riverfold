@@ -214,6 +214,7 @@ async def generate_codex_image(prompt, is_selfie=False, source_identity='', *, r
                 events = stream_codex_app_server(
                     image_command(workspace), env=env, cwd=workspace, model=CODEX_IMAGE_AGENT,
                     prompt=request, image_paths=paths, reasoning_summary='none', image_results=True,
+                    allow_image_view=True,
                 )
                 image_bytes = await queue.read(events, workspace, seconds)
             if image_bytes is not None:

@@ -5596,12 +5596,12 @@ def _legacy_reply_route(actor: str, model_key: str) -> _ReplyRoute:
 
 
 def _reply_route(actor: str, model_key: str, room_roster: scenes.Roster, full: bool) -> _ReplyRoute:
-    """原两人在只有原成员的房里走具名兼容绑定；扩员房里的原两人与新居民只走核对过的接口线路，无效即显式失败。"""
+    """原两人在只有原成员的房里走具名兼容绑定；扩员房里的原两人与新居民按同一套已核验隔离陪伴线路放行，无效即显式失败。"""
     if actor in residents.LEGACY_IDS and full:
         return _legacy_reply_route(actor, model_key)
     if actor in residents.LEGACY_IDS:
-        # 扩员房里原两人和新居民一样只走接口线路：先按原取法选出线路，再用与模型调用同一套解析核对，
-        # 执行的就是核对过的键，不再经过 Codex 命令行分支，也不会回退到默认线路。
+        # 扩员房里原两人和新居民按同一套隔离陪伴标准核对：先按原取法选出线路（含 Lumi 默认 Codex 映射），
+        # 再用与模型调用同一套解析核对并走无设备感知的隔离路径，不会回退到默认线路。
         selected = _resolve_connor_model(model_key) if actor == residents.COMPANION else model_key
         key = resident_runtime.require_scene_route(selected)
     else:
@@ -5767,7 +5767,13 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
     has_error = False
     error_text = None
     tts_from_model = True
-    usage_meta: dict = {"_room_log": {"room_id": room_id, "msg_id": msg_id, "actor": actor}, "_turn_id": turn_id}
+    usage_meta: dict = {
+        "_room_log": {"room_id": room_id, "msg_id": msg_id, "actor": actor},
+        "_turn_id": turn_id,
+        "_roster_signature": [room_roster.version, list(room_roster.ids), list(room_roster.speakers)],
+    }
+    if not full:
+        usage_meta["_isolated_companion"] = True
     native_working_memory.begin_room(usage_meta, route.resolved,
                                      toc_meta if not ambient_context else {}, whisper_mode)
     if full:

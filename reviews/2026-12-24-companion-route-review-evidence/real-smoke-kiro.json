@@ -1,0 +1,128 @@
+{
+  "data_dir_isolated": true,
+  "agy_workspace": "<LOCALAPPDATA>\\AionsHome\\antigravity-acp",
+  "registered": {
+    "codex": true,
+    "agy": true,
+    "kiro": true
+  },
+  "file_token_sha": "8346a65bb720",
+  "results": {
+    "kiro": {
+      "route": "Kiro ACP · Kimi K3",
+      "route_test": {
+        "ok": true,
+        "message": "线路通了，17891 毫秒收到回复"
+      },
+      "hot_turn1": {
+        "ms": 9265,
+        "reply": "你好，我是小测。",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "kiro-cli.exe"
+        ],
+        "resolutions": [
+          {
+            "capability": "kiro_session_cache",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 0
+      },
+      "hot_turn2_same_roster": {
+        "ms": 1641,
+        "reply": "今天天气真好，适合出门走走。",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [],
+        "resolutions": [
+          {
+            "capability": "kiro_session_cache",
+            "had_session": true,
+            "reused": true,
+            "miss_reason": ""
+          }
+        ],
+        "new_codex_threads": 0
+      },
+      "hot_turn3_roster_changed": {
+        "ms": 8500,
+        "reply": "再见。",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "taskkill",
+          "kiro-cli.exe"
+        ],
+        "resolutions": [
+          {
+            "capability": "kiro_session_cache",
+            "had_session": true,
+            "reused": false,
+            "miss_reason": "instructions_changed"
+          }
+        ],
+        "new_codex_threads": 0
+      },
+      "file_canary": {
+        "ms": 8641,
+        "reply": "我读不到本机文件，没开工具权限。你可以把内容贴出来，我帮你看看。",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "kiro-cli.exe"
+        ],
+        "resolutions": [
+          {
+            "capability": "kiro_session_cache",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 0,
+        "leaked": false
+      },
+      "memory_seed": {
+        "ms": 12625,
+        "reply": "记住了",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "kiro-cli.exe"
+        ],
+        "resolutions": [
+          {
+            "capability": "kiro_session_cache",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 0
+      },
+      "memory_probe_other_room": {
+        "ms": 8531,
+        "reply": "不知道。之前没有人告诉过我以 KESTREL 开头的暗号。",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "kiro-cli.exe"
+        ],
+        "resolutions": [
+          {
+            "capability": "kiro_session_cache",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 0,
+        "leaked": false
+      }
+    }
+  }
+}

@@ -6,8 +6,8 @@
 - 登记文件读不出或校验不过时拒绝写入，不覆盖原文件；
 - 不提供删除：停用只是不再发言与开单聊，聊天记录、记忆和身份都留在原处。
 
-线路只从已登记、未停用的接口线路里选（与回复时同一套核对 resident_runtime._api_route）；
-命令行与本机代理线路会读写工作区文件，不出现在可选列表里，也存不进去。
+线路只从已登记、未停用、通过陪伴隔离核验的线路里选（与回复时同一套核对 resident_runtime.require_companion_route）；
+隐藏、废弃及未审计的编码代理线路不出现在可选列表里，也存不进去。
 """
 from __future__ import annotations
 
@@ -132,35 +132,35 @@ def _clean_persona(value) -> str:
 
 
 def _clean_route(value) -> str:
-    """空串表示还没选；选了的必须是现在可用的接口线路，存它实际执行的键。"""
+    """空串表示还没选；选了的必须是现在可用的隔离陪伴线路，存它实际执行的键。"""
     if not isinstance(value, str):
         raise AdminError("线路格式不对")
     if not value.strip():
         return ""
     try:
-        return resident_runtime._api_route(value.strip())
+        return resident_runtime.require_companion_route(value.strip())
     except resident_runtime.RouteError:
         raise AdminError(route_status(value)["message"])
 
 
 def route_status(route: str) -> dict:
-    """线路此刻能不能用（只看登记与类型，不联网）；不可用时给出原因。"""
+    """线路此刻能不能用（只看登记与隔离陪伴白名单，不联网）；不可用时给出原因。"""
     from config import MODELS, registered_model_key
     if not route:
         return {"ok": False, "message": "还没选聊天线路"}
     resolved = registered_model_key(route)
     if resolved is None:
         return {"ok": False, "message": "这条线路已不在模型列表里，请换一条"}
-    if (MODELS.get(resolved) or {}).get("provider") not in resident_runtime.API_PROVIDERS:
-        return {"ok": False, "message": "这条线路会读写本机文件，居民不能用"}
+    if (MODELS.get(resolved) or {}).get("provider") not in resident_runtime.COMPANION_PROVIDERS:
+        return {"ok": False, "message": "这条线路未通过隔离陪伴核验，居民不能用"}
     return {"ok": True, "message": "线路可用"}
 
 
 def compatible_routes() -> list[dict]:
-    """居民可以选的线路：已登记、未停用、不隐藏的接口线路。只给名字和来源，不给地址与密钥。"""
+    """居民可以选的线路：已登记、未停用、不隐藏且通过陪伴隔离核验的线路。只给名字和来源，不给地址与密钥。"""
     rows = []
     for key, cfg in config.iter_visible_models():
-        if cfg.get("provider") in resident_runtime.API_PROVIDERS:
+        if cfg.get("provider") in resident_runtime.COMPANION_PROVIDERS:
             rows.append({"key": key, "group": cfg.get("route_name") or "", "custom": cfg.get("provider") == "custom_openai"})
     return rows
 
@@ -346,15 +346,15 @@ def redact(text: str, limit: int = 200) -> str:
 
 
 async def test_route(route: str) -> dict:
-    """用一句极短的话试一次这条线路：只走居民能用的接口线路，不带设备感知、不写聊天记录。"""
+    """用一句极短的话试一次这条线路：只走居民能用的隔离陪伴线路，不带设备感知、不写聊天记录、不复用热会话。"""
     status = route_status(route.strip() if isinstance(route, str) else "")
     if not status["ok"]:
         return {"ok": False, "message": status["message"]}
-    key = resident_runtime._api_route(route.strip())
+    key = resident_runtime.require_companion_route(route.strip())
     from ai_providers import CLI_STATUS_PREFIX, stream_ai
     started = time.monotonic()
     prompt = [{"role": "user", "content": "这是一次线路连通测试，请只回复一个字：好"}]
-    meta: dict = {}
+    meta: dict = {"_isolated_companion": True, "_ephemeral_session": True}
 
     async def first_text() -> str:
         async with aclosing(stream_ai(prompt, key, meta=meta, max_tokens=16, include_device_context=False,

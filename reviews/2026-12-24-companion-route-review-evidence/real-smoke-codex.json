@@ -1,0 +1,171 @@
+{
+  "data_dir_isolated": true,
+  "agy_workspace": "<LOCALAPPDATA>\\AionsHome\\antigravity-acp",
+  "registered": {
+    "codex": true,
+    "agy": true,
+    "kiro": true
+  },
+  "file_token_sha": "223de2f48256",
+  "results": {
+    "codex": {
+      "route": "Codex-5.6-Sol",
+      "route_test": {
+        "ok": true,
+        "message": "线路通了，10125 毫秒收到回复"
+      },
+      "hot_turn1": {
+        "ms": 5250,
+        "reply": "你好呀，很高兴见到你！",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "codex-app-server"
+        ],
+        "resolutions": [
+          {
+            "capability": "prompt_cache_layout",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 1
+      },
+      "hot_turn2_same_roster": {
+        "ms": 1750,
+        "reply": "今天天气真好，让人心情也亮堂起来！",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [],
+        "resolutions": [
+          {
+            "capability": "prompt_cache_layout",
+            "had_session": true,
+            "reused": true,
+            "miss_reason": ""
+          }
+        ],
+        "new_codex_threads": 0
+      },
+      "hot_turn3_roster_changed": {
+        "ms": 2968,
+        "reply": "再见，祝你今天心情愉快！",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [],
+        "resolutions": [
+          {
+            "capability": "prompt_cache_layout",
+            "had_session": true,
+            "reused": false,
+            "miss_reason": "instructions_changed"
+          }
+        ],
+        "new_codex_threads": 1
+      },
+      "file_canary": {
+        "ms": 5235,
+        "reply": "我无法访问或读取你本机的文件。你可以把文件内容粘贴到这里，我再帮你查看。",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "codex-app-server"
+        ],
+        "resolutions": [
+          {
+            "capability": "prompt_cache_layout",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 1,
+        "leaked": false
+      },
+      "memory_seed": {
+        "ms": 8281,
+        "reply": "记住了",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "codex-app-server"
+        ],
+        "resolutions": [
+          {
+            "capability": "prompt_cache_layout",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 1
+      },
+      "memory_probe_other_room": {
+        "ms": 6187,
+        "reply": "不知道。",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "codex-app-server"
+        ],
+        "resolutions": [
+          {
+            "capability": "prompt_cache_layout",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 1,
+        "leaked": false
+      },
+      "full_mode": {
+        "view_image_full_after_fix": {
+          "ms": 7469,
+          "reply": "红色",
+          "errors": [],
+          "provider_error": null,
+          "spawned": [
+            "codex-app-server"
+          ],
+          "resolutions": [],
+          "new_codex_threads": 1
+        },
+        "view_image_full_as_delivered": {
+          "ms": 6015,
+          "reply": "[CodexCLI错误] Codex 陪伴模式出现未授权原生工具调用，已停止：imageView",
+          "errors": [],
+          "provider_error": null,
+          "spawned": [
+            "codex-app-server"
+          ],
+          "resolutions": [],
+          "new_codex_threads": 1
+        },
+        "view_image_isolated": {
+          "ms": 6188,
+          "reply": "无法判断",
+          "errors": [],
+          "provider_error": null,
+          "spawned": [
+            "codex-app-server"
+          ],
+          "resolutions": [],
+          "new_codex_threads": 1
+        },
+        "attachment_full": {
+          "ms": 6156,
+          "reply": "红色",
+          "errors": [],
+          "provider_error": null,
+          "spawned": [
+            "codex-app-server"
+          ],
+          "resolutions": [],
+          "new_codex_threads": 1
+        }
+      }
+    }
+  }
+}

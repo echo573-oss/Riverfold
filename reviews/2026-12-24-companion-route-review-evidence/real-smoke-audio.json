@@ -1,0 +1,30 @@
+{
+  "codex_astra": {
+    "route": "Codex-6.3-Astra",
+    "audio_capable": true,
+    "full_mode": {
+      "ms": 13718,
+      "reply": "我听到了一声短促、音调稳定的“嘟——”电子提示音，没有人声或明显的背景杂音。",
+      "errors": []
+    },
+    "isolated": {
+      "ms": 8016,
+      "reply": "我听到了一声短暂、清晰的高频“哔——”声，像电子设备发出的测试提示音。",
+      "errors": []
+    }
+  },
+  "agy_neon": {
+    "route": "AGY ACP · Gemini Neon",
+    "audio_capable": true,
+    "full_mode": {
+      "ms": 11297,
+      "reply": "我听到了大约一秒钟持续平稳的电子蜂鸣提示音（类似“滴”的单音）。",
+      "errors": []
+    },
+    "isolated": {
+      "ms": 14734,
+      "reply": "我听到了一段持续约一秒钟的平稳电子蜂鸣声（“嘟”的长音），里面没有说话声。",
+      "errors": []
+    }
+  }
+}

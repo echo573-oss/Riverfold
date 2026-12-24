@@ -16,8 +16,15 @@ import residents as r
 
 GUEST = "5b0f4f3e-9d5c-4c4e-8f43-6f4f1c1b2a77"
 TWIN = "5b7e2c1a-0f3d-4b8e-9a6c-2d4e6f8a0b1c"
-ROUTES = {"api-red": {"provider": "deepseek", "model": "r"}, "api-old": {"provider": "deepseek", "model": "o"},
-          "cli-x": {"provider": "codex_cli", "model": "c"}, "acp-x": {"provider": "kiro_acp", "model": "k"}}
+ROUTES = {
+    "api-red": {"provider": "deepseek", "model": "r"},
+    "api-old": {"provider": "deepseek", "model": "o"},
+    "cli-x": {"provider": "codex_cli", "model": "c"},
+    "agy-acp": {"provider": "antigravity_acp", "model": "a"},
+    "acp-x": {"provider": "kiro_acp", "model": "k"},
+    "agy-hidden": {"provider": "antigravity_cli", "model": "h"},
+    "coding-x": {"provider": "coding_agent", "model": "dev"},
+}
 
 
 def write(root: Path, payload) -> Path:
@@ -101,19 +108,22 @@ class RouteTests(unittest.TestCase):
         self.enterContext(patch.object(config, "DEPRECATED_MODEL_KEYS", {"api-old"}))
         self.enterContext(patch.object(r, "DIRECTORY", r.Directory([
             *(r.DIRECTORY.history(k) for k in r.LEGACY_IDS),
-            r.Resident("小满", GUEST, route="api-red"), r.Resident("小麦", TWIN, route="cli-x")])))
+            r.Resident("小满", GUEST, route="api-red"), r.Resident("小麦", TWIN, route="agy-hidden")])))
 
     def test_scene_override_wins_over_the_resident_binding(self):
         self.assertEqual(resident_runtime.resident_route(roster(GUEST), GUEST), "api-red")
         self.assertEqual(resident_runtime.resident_route(roster(GUEST, overrides={GUEST: "api-red"}), GUEST), "api-red")
+        for key in ("cli-x", "agy-acp", "acp-x"):
+            with self.subTest(key=key):
+                self.assertEqual(resident_runtime.resident_route(roster(GUEST, overrides={GUEST: key}), GUEST), key)
 
     def test_invalid_routes_fail_explicitly_instead_of_falling_back(self):
         cases = [
-            (roster(GUEST, overrides={GUEST: "不存在"}), GUEST),   # 无效覆盖不等于缺省
-            (roster(GUEST, overrides={GUEST: "api-old"}), GUEST),  # 已停用线路
-            (roster(GUEST, overrides={GUEST: "cli-x"}), GUEST),    # 本机工作区线路未授权
-            (roster(GUEST, overrides={GUEST: "acp-x"}), GUEST),
-            (roster(TWIN), TWIN),                                  # 绑定本身无效
+            (roster(GUEST, overrides={GUEST: "不存在"}), GUEST),      # 无效覆盖不等于缺省
+            (roster(GUEST, overrides={GUEST: "api-old"}), GUEST),     # 已停用线路
+            (roster(GUEST, overrides={GUEST: "agy-hidden"}), GUEST),  # 已隐藏旧 CLI 线路不放行
+            (roster(GUEST, overrides={GUEST: "coding-x"}), GUEST),    # 未审计编码代理线路默认拒绝
+            (roster(TWIN), TWIN),                                     # 绑定本身未通过隔离核验
         ]
         for current, actor in cases:
             with self.subTest(actor=actor, stints=current.stints):

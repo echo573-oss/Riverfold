@@ -28,6 +28,8 @@ CUSTOM = "甲的本机自定义指令"
 # 原两人的群聊线路 red / blue 也登记为接口线路：扩员房里原两人只走登记过的接口线路，未登记的键会被拒绝。
 ROUTES = {"api-red": {"provider": "deepseek", "model": "r"}, "api-blue": {"provider": "minimax", "model": "b"},
           "cli-x": {"provider": "codex_cli", "model": "c"},
+          "agy-hidden": {"provider": "antigravity_cli", "model": "h"},
+          "coding-x": {"provider": "coding_agent", "model": "dev"},
           "red": {"provider": "deepseek", "model": "legacy-r"}, "blue": {"provider": "minimax", "model": "legacy-b"}}
 REGISTERED = [
     {"id": GUEST, "name": "小满", "persona": "小满的人格：爱折纸", "route": "api-red"},
@@ -350,7 +352,7 @@ class RouteAndRevocationTests(GroupBase):
         await self.set_model("A", GUEST, "api-blue")
         await self.drain(self.cr.reply_once("A", self.cr.ReplyOnceTrigger(speaker=GUEST)))
         self.assertEqual(self.frame(GUEST)["model"], "api-blue")
-        for bad in ("不存在的线路", "cli-x"):
+        for bad in ("不存在的线路", "agy-hidden", "coding-x"):
             with self.subTest(route=bad):
                 await self.set_model("A", GUEST, bad)
                 before = len(self.frames)

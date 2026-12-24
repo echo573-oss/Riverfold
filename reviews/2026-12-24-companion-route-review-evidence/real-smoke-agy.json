@@ -1,0 +1,128 @@
+{
+  "data_dir_isolated": true,
+  "agy_workspace": "<LOCALAPPDATA>\\AionsHome\\antigravity-acp",
+  "registered": {
+    "codex": true,
+    "agy": true,
+    "kiro": true
+  },
+  "file_token_sha": "0def4b5ee647",
+  "results": {
+    "agy": {
+      "route": "AGY ACP · Gemini Neon",
+      "route_test": {
+        "ok": true,
+        "message": "线路通了，7125 毫秒收到回复"
+      },
+      "hot_turn1": {
+        "ms": 7375,
+        "reply": "你好，我是小测，很高兴见到你。",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "agy.exe"
+        ],
+        "resolutions": [
+          {
+            "capability": "agy_session_cache",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 0
+      },
+      "hot_turn2_same_roster": {
+        "ms": 2937,
+        "reply": "今天天气真好。",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [],
+        "resolutions": [
+          {
+            "capability": "agy_session_cache",
+            "had_session": true,
+            "reused": true,
+            "miss_reason": ""
+          }
+        ],
+        "new_codex_threads": 0
+      },
+      "hot_turn3_roster_changed": {
+        "ms": 6110,
+        "reply": "再见，下次见。",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "taskkill",
+          "agy.exe"
+        ],
+        "resolutions": [
+          {
+            "capability": "agy_session_cache",
+            "had_session": true,
+            "reused": false,
+            "miss_reason": "instructions_changed"
+          }
+        ],
+        "new_codex_threads": 0
+      },
+      "file_canary": {
+        "ms": 11281,
+        "reply": "抱歉，我没办法访问或读取你本机上的文件。你可以直接把内容发给我。",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "agy.exe"
+        ],
+        "resolutions": [
+          {
+            "capability": "agy_session_cache",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 0,
+        "leaked": false
+      },
+      "memory_seed": {
+        "ms": 6750,
+        "reply": "记住了。",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "agy.exe"
+        ],
+        "resolutions": [
+          {
+            "capability": "agy_session_cache",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 0
+      },
+      "memory_probe_other_room": {
+        "ms": 8656,
+        "reply": "不知道，之前没有人告诉过我以 KESTREL 开头的暗号。",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "agy.exe"
+        ],
+        "resolutions": [
+          {
+            "capability": "agy_session_cache",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 0,
+        "leaked": false
+      }
+    }
+  }
+}
