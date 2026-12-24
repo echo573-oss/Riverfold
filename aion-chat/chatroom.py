@@ -1666,6 +1666,8 @@ async def _fetch_group_timeline(
     room_id: str,
     context_limit: int,
     include_cross_messages: bool | None = None,
+    *,
+    max_seq: int | None = None,
 ) -> list[dict]:
     """按群聊房间开关拉取跨窗口共享时间线或仅当前群聊房间消息。"""
     cross_enabled = (
@@ -1673,14 +1675,17 @@ async def _fetch_group_timeline(
         if include_cross_messages is None
         else bool(include_cross_messages)
     )
-    if cross_enabled:
+    if cross_enabled and max_seq is None:
         # 别的群聊的消息只在本房现有成员当时都在场时才带进来；私聊与开门对话仍是原两人的获准范围。
         return await fetch_merged_timeline(who, context_limit, include_peer_dm=True, destination=room_id)
+    if cross_enabled:
+        return await fetch_merged_timeline(who, context_limit, include_peer_dm=True, destination=room_id, max_seq=max_seq)
     return await fetch_merged_timeline(
         who,
         context_limit,
         room_id=room_id,
         include_private=False,
+        max_seq=max_seq,
     )
 
 
@@ -1824,6 +1829,27 @@ async def _group_memory_result(actor: str, room_id: str, query_text: str, actual
     )
 
 
+def _append_group_experience_guidance(
+    instructions: list[dict],
+    room_options: dict | None,
+    *,
+    independent_mode: bool = False,
+    allow_pass: bool = False,
+) -> None:
+    """按房间级轻量配置追加背景说明、柔性篇幅、独立作答与自然略过提示；默认配置下不追加任何文本。"""
+    import group_room_options as gro
+    opt = room_options if isinstance(room_options, dict) else {}
+    parts = [
+        gro.scene_context_block(opt.get("scene_context")),
+        gro.length_guidance(opt.get("length_preset")),
+        gro.independent_mode_guidance() if independent_mode else "",
+        gro.pass_guidance() if allow_pass else "",
+    ]
+    merged_text = "\n\n".join(p for p in parts if p)
+    if merged_text:
+        instructions.append({"role": "system", "content": merged_text, "_ctx": CTX_RULES})
+
+
 async def _group_context(
     actor: str,
     room_id: str,
@@ -1842,12 +1868,20 @@ async def _group_context(
     voice_runtime_text: str = "",
     model_key: str = "",
     participants=None,
+    max_seq: int | None = None,
+    independent_mode: bool = False,
+    allow_pass: bool = False,
+    anonymous_session: dict | None = None,
 ) -> list[dict]:
     """为一位在场居民构建群聊上下文（系统能力、记忆召回、时间感知与统一时间线）。
     room_messages 仅用于提取 recent_for_digest，实际消息历史由统一时间线构建。
     participants 是本房当前可发言的居民（按房内顺序）；返回 (history, digest_result)。"""
-    if await _scene_restricted(room_id):
-        # 扩员房：旧入口（游戏、日程、相机等）也只拿到群聊范围的上下文，不带跨窗、私聊与全家感知。
+    import group_room_options as gro
+    room_options = gro.get_room_options(room_id) if room_id else gro.default_room_options()
+    anon = anonymous_session if anonymous_session is not None else room_options.get("anonymous")
+    anon_active = isinstance(anon, dict) and bool(anon.get("active"))
+    if anon_active or await _scene_restricted(room_id):
+        # 扩员房或匿名讨论期：只拿到群聊范围的上下文，不带跨窗、私聊、真实名目录与全家感知。
         if participants is None:
             import context_builder
             async with context_builder.get_db() as db:
@@ -1855,6 +1889,8 @@ async def _group_context(
         return await scene_group_context(
             actor, room_id, context_limit, scene=scenes.GROUP, participants=participants,
             include_image_attachments=include_image_attachments, model_key=model_key, query_text=query_text,
+            max_seq=max_seq, independent_mode=independent_mode, allow_pass=allow_pass,
+            anonymous_session=anon if anon_active else None, room_options=room_options,
         )
     context_limit = max(1, int(context_limit or 30))
     # 上下文分两条通道：instructions 是模型该照做的，data 只是记录与资料。
@@ -1905,6 +1941,7 @@ async def _group_context(
         room_id,
         context_limit,
         include_cross_messages=include_cross_messages,
+        max_seq=max_seq,
     )
 
     recent_for_digest = []
@@ -1942,8 +1979,14 @@ async def _group_context(
             related_msg_ref["_recalled_memory_source_block"] = str(mem_result["recalled_memory_source_block"])
         data.append(related_msg_ref)
 
-    # 4. 群聊说明
+    # 4. 群聊说明（及可选的房间背景/篇幅/独立作答/略过提示）
     instructions.append({"role": "system", "content": _group_note(actor, participants, labels), "_ctx": CTX_RULES})
+    _append_group_experience_guidance(
+        instructions,
+        room_options,
+        independent_mode=independent_mode,
+        allow_pass=allow_pass,
+    )
 
     # 5. 统一时间线（合并私聊 + 群聊消息）
     timeline_history = render_merged_timeline(
@@ -1997,6 +2040,23 @@ def _direct_note(labels: dict) -> str:
     )
 
 
+async def _recall_anonymous_safe_memories(actor: str, room_id: str, query_text: str, *, limit: int = 5) -> list[dict]:
+    """匿名讨论期间保留每位居民自己的独立记忆召回，仅按权限过滤，不借当前匿名轮反推身份。"""
+    text = str(query_text or "").strip()
+    if not text:
+        return []
+    if actor not in residents.LEGACY_IDS:
+        import resident_memory
+        return await resident_memory.scene_memories(actor, room_id, text, limit=limit)
+    import memory_audience
+    if actor == residents.PRIMARY:
+        found = await recall_main_chat_memories(text, top_k=limit * 2)
+    else:
+        found = await recall_chatroom_memories(text, room_id, residents.COMPANION, top_k=limit * 2, min_results=0)
+    admitted = await memory_audience.admit(actor, found, room_id)
+    return admitted[:limit]
+
+
 @timed("scene_context")
 async def scene_group_context(
     actor: str,
@@ -2008,32 +2068,64 @@ async def scene_group_context(
     include_image_attachments: bool = True,
     model_key: str = "",
     query_text: str = "",
+    max_seq: int | None = None,
+    independent_mode: bool = False,
+    allow_pass: bool = False,
+    anonymous_session: dict | None = None,
+    room_options: dict | None = None,
 ) -> tuple[list[dict], dict]:
-    """缩减范围（扩员房的原两人、新居民）的上下文：人格、场景说明和本房里自己在场期间的记录（含其中的文档）。
+    """缩减范围（扩员房的原两人、新居民、匿名讨论）的上下文：人格、场景说明和本房里自己在场期间的记录（含其中的文档）。
 
     scene 是调用方要回复的房型：群聊写群聊说明、读本房群聊记录；单聊写单聊说明、只读这个单聊房。
-    不带跨窗与私聊、全家感知、工具能力、互动玩法、窗口目录和联想；成员默认不补看加入前的
-    历史。新居民另带自己的记忆，每条来源都要能带进这个房间（resident_memory.scene_memories）；
-    原两人的记忆库在扩员房里暂不召回。返回 (history, digest_result)。
+    不带跨窗与私聊、全家感知、工具能力、互动玩法和联想；成员默认不补看加入前的历史。
+    非匿名群聊按读者在场区间带入已压缩的本房滚动目录（不越界）；匿名期间只用匿名代号与本房记录，
+    同时保留居民自身人格与独立记忆库召回。返回 (history, digest_result)。
     """
+    import group_anonymous
+    import group_room_options as gro
+
     context_limit = max(1, int(context_limit or 30))
     wb = load_worldbook()
     labels = member_labels(participants)
+    opt = room_options if isinstance(room_options, dict) else (
+        gro.get_room_options(room_id) if (room_id and scene == scenes.GROUP) else gro.default_room_options()
+    )
+    anon = anonymous_session if anonymous_session is not None else (opt.get("anonymous") if scene == scenes.GROUP else None)
+    anon_active = scene == scenes.GROUP and isinstance(anon, dict) and bool(anon.get("active"))
+
     instructions = _group_persona_prefix(actor, wb, labels)
     if scene == scenes.GROUP:
-        note = _group_note(actor, participants, labels)
-        merged = await fetch_merged_timeline(actor, context_limit, room_id=room_id, include_private=False)
+        if anon_active:
+            note = group_anonymous.anonymous_group_note(actor, ("user", *participants), anon.get("aliases") or {})
+        else:
+            note = _group_note(actor, participants, labels)
+        merged = await fetch_merged_timeline(
+            actor, context_limit, room_id=room_id, include_private=False, max_seq=max_seq,
+        )
     elif scene == scenes.DIRECT:
         note = _direct_note(labels)
-        merged = await fetch_merged_timeline(actor, context_limit, connor_room_id=room_id, include_group=False)
+        merged = await fetch_merged_timeline(
+            actor, context_limit, connor_room_id=room_id, include_group=False, max_seq=max_seq,
+        )
     else:
         raise residents.IdentityError()
     instructions.append({"role": "system", "content": note, "_ctx": CTX_RULES})
+    if scene == scenes.GROUP:
+        _append_group_experience_guidance(
+            instructions,
+            opt,
+            independent_mode=independent_mode,
+            allow_pass=allow_pass,
+        )
     timeline_history = render_merged_timeline(
         merged, actor, include_image_attachments=include_image_attachments, include_note=False,
+        anonymous_session=anon if anon_active else None,
     )
     from document_attachments import build_document_context_messages
-    latest_user_text = next(
+    latest_text = next(
+        (str(m.get("content") or "") for m in reversed(merged) if m.get("sender") != "system"), "",
+    )
+    latest_user_text = latest_text if anon_active else next(
         (str(m.get("content") or "") for m in reversed(merged) if m.get("sender") == "user"), "",
     )
     existing_chars = sum(len(str(m.get("content") or "")) for m in (*instructions, *timeline_history))
@@ -2044,13 +2136,28 @@ async def scene_group_context(
         latest_user_text=latest_user_text,
         scope_key=f"room:{room_id}:{actor}",
     ) or [])
-    if actor not in residents.LEGACY_IDS:
-        import resident_memory
-        remembered = await resident_memory.scene_memories(actor, room_id, query_text or latest_user_text)
+    if anon_active:
+        remembered = await _recall_anonymous_safe_memories(actor, room_id, query_text or latest_text)
         block = context_message(CTX_MEMORY, "[你记得的事]\n" + "\n".join(f"- {m['content']}" for m in remembered)) \
             if remembered else None
         if block is not None:
             data.insert(0, block)
+    else:
+        if actor not in residents.LEGACY_IDS:
+            import resident_memory
+            remembered = await resident_memory.scene_memories(actor, room_id, query_text or latest_user_text)
+            block = context_message(CTX_MEMORY, "[你记得的事]\n" + "\n".join(f"- {m['content']}" for m in remembered)) \
+                if remembered else None
+            if block is not None:
+                data.insert(0, block)
+        if scene == scenes.GROUP and room_id:
+            # 复用本房窗口滚动压缩目录（window_toc 内部已按 _reader_chapter_ids 严格校验本人整段在场）。
+            toc_block, _, _ = await _build_merged_room_background_with_revision(
+                room_id, actor=actor, merged=merged, mem_result={"surfaced_memories": [], "recalled_memories": []},
+            )
+            toc_msg = context_message(CTX_MEMORY, toc_block) if toc_block else None
+            if toc_msg is not None:
+                data.insert(0, toc_msg)
     transcript_note = render_transcript_note()
     if transcript_note is not None:
         timeline_history.insert(0, transcript_note)
@@ -2074,6 +2181,10 @@ async def build_aion_group_context(
     voice_runtime_text: str = "",
     model_key: str = "",
     participants=None,
+    max_seq: int | None = None,
+    independent_mode: bool = False,
+    allow_pass: bool = False,
+    anonymous_session: dict | None = None,
 ) -> list[dict]:
     """原主槽的群聊上下文入口；参数与计时标签保持不变，内容由统一的居民群聊上下文生成。"""
     return await _group_context(
@@ -2081,7 +2192,8 @@ async def build_aion_group_context(
         include_image_attachments=include_image_attachments, include_kitchen=include_kitchen,
         digest_result=digest_result, whisper_mode=whisper_mode, include_cross_messages=include_cross_messages,
         toc_refresh_out=toc_refresh_out, voice_runtime_text=voice_runtime_text, model_key=model_key,
-        participants=participants,
+        participants=participants, max_seq=max_seq, independent_mode=independent_mode,
+        allow_pass=allow_pass, anonymous_session=anonymous_session,
     )
 
 
@@ -2103,6 +2215,10 @@ async def build_connor_group_context(
     voice_runtime_text: str = "",
     model_key: str = "",
     participants=None,
+    max_seq: int | None = None,
+    independent_mode: bool = False,
+    allow_pass: bool = False,
+    anonymous_session: dict | None = None,
 ) -> list[dict]:
     """原第二槽的群聊上下文入口；参数与计时标签保持不变，内容由统一的居民群聊上下文生成。"""
     return await _group_context(
@@ -2110,7 +2226,8 @@ async def build_connor_group_context(
         include_image_attachments=include_image_attachments, include_kitchen=include_kitchen,
         digest_result=digest_result, whisper_mode=whisper_mode, include_cross_messages=include_cross_messages,
         toc_refresh_out=toc_refresh_out, recall_trace=recall_trace, voice_runtime_text=voice_runtime_text,
-        model_key=model_key, participants=participants,
+        model_key=model_key, participants=participants, max_seq=max_seq, independent_mode=independent_mode,
+        allow_pass=allow_pass, anonymous_session=anonymous_session,
     )
 
 

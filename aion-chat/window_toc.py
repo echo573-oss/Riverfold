@@ -368,12 +368,20 @@ def _speaker_name_map() -> dict[str, str]:
         connor_name = (load_chatroom_config().get("connor_name") or "").strip() or "第二AI"
     except Exception:
         pass
-    return {
+    mapping = {
         "user": user_name,
         "assistant": ai_name,
         "aion": ai_name,
         "connor": connor_name,
     }
+    try:
+        import residents
+        for rec in residents.DIRECTORY._records.values():
+            if rec.id not in mapping and rec.name:
+                mapping[rec.id] = rec.name
+    except Exception:
+        pass
+    return mapping
 
 
 def _clean_msg_text(raw: Any) -> str:
@@ -415,12 +423,28 @@ async def _fetch_scope_messages(
             (scope_id,),
         )
     else:
-        cur = await db.execute(
-            "SELECT rowid AS _rowid, id, sender, content, created_at "
-            "FROM chatroom_messages WHERE room_id=? AND sender != 'system' "
-            "ORDER BY created_at ASC, rowid ASC",
-            (scope_id,),
-        )
+        anon_cap = None
+        try:
+            import group_anonymous
+            anon = group_anonymous.get_active_session(scope_id)
+            if isinstance(anon, dict) and anon.get("active"):
+                anon_cap = int(anon.get("started_seq") or 0)
+        except Exception:
+            anon_cap = None
+        if anon_cap is not None:
+            cur = await db.execute(
+                "SELECT rowid AS _rowid, id, sender, content, created_at, seq "
+                "FROM chatroom_messages WHERE room_id=? AND sender != 'system' AND COALESCE(seq, 0) < ? "
+                "ORDER BY created_at ASC, rowid ASC",
+                (scope_id, anon_cap),
+            )
+        else:
+            cur = await db.execute(
+                "SELECT rowid AS _rowid, id, sender, content, created_at "
+                "FROM chatroom_messages WHERE room_id=? AND sender != 'system' "
+                "ORDER BY created_at ASC, rowid ASC",
+                (scope_id,),
+            )
     return [dict(r) for r in await cur.fetchall()]
 
 

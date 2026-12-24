@@ -116,6 +116,79 @@ async def insert_room_memory(db, actor: str, *, memory_id: str, room_id: str, co
     return bool(cursor.rowcount)
 
 
+async def insert_actor_memory(
+    db,
+    actor: str,
+    *,
+    memory_id: str,
+    room_id: str,
+    content: str,
+    created_at: float,
+    source_msg_id: str | None = None,
+    keywords: str = "",
+    importance: float = 0.5,
+    memory_kind: str = "daily",
+    embedding: bytes | None = None,
+    embedding_model: str = "",
+    source_start_ts: float | None = None,
+    source_end_ts: float | None = None,
+) -> bool:
+    """按居民归属原子写入一条个人记忆卡（岚→memories，Lumi→chatroom_memories(connor)，新居民→chatroom_memories(uuid)）。"""
+    store, scope = owner_binding(actor)
+    if store == "main":
+        mem_type = "important" if memory_kind == "long_term" else "daily"
+        cursor = await db.execute(
+            "INSERT OR IGNORE INTO memories "
+            "(id, content, type, keywords, importance, created_at, source_conv, source_msg_id, "
+            "source_start_ts, source_end_ts, unresolved, embedding, embedding_model, archive_state) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,'active')",
+            (
+                memory_id, content, mem_type, keywords, importance, created_at,
+                room_id, source_msg_id, source_start_ts, source_end_ts, embedding, embedding_model,
+            ),
+        )
+        if cursor.rowcount and embedding is None:
+            from memory_vectors import record_pending_vector
+            await record_pending_vector(db, "main", memory_id, "write_time_unavailable")
+        return bool(cursor.rowcount)
+
+    if scope == residents.COMPANION:
+        kind = memory_kind if memory_kind in ("daily", "friend", "long_term") else "daily"
+        cursor = await db.execute(
+            "INSERT OR IGNORE INTO chatroom_memories "
+            "(id, room_id, scope, content, keywords, importance, embedding, embedding_model, "
+            "source_start_ts, source_end_ts, created_at, unresolved, source_msg_id, memory_kind, "
+            "compression_stage, evidence_summary, evidence_detail_level, archive_state) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,0,?,?,0,'','summary','active')",
+            (
+                memory_id, room_id, residents.COMPANION, content, keywords, importance,
+                embedding, embedding_model, source_start_ts, source_end_ts, created_at,
+                source_msg_id, kind,
+            ),
+        )
+        if cursor.rowcount and embedding is None:
+            from memory_vectors import record_pending_vector
+            await record_pending_vector(db, "chatroom", memory_id, "write_time_unavailable")
+        return bool(cursor.rowcount)
+
+    return await insert_room_memory(
+        db,
+        actor,
+        memory_id=memory_id,
+        room_id=room_id,
+        content=content,
+        created_at=created_at,
+        source_msg_id=source_msg_id,
+        keywords=keywords,
+        importance=importance,
+        memory_kind=memory_kind,
+        embedding=embedding,
+        embedding_model=embedding_model,
+        source_start_ts=source_start_ts,
+        source_end_ts=source_end_ts,
+    )
+
+
 async def source_rows(db, store, ids=None, start=None, end=None, page=None, limit=50):
     """按记忆库核对原文的房型、读者和作者，保留系统事件。"""
     store = require_store(store)

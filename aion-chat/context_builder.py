@@ -1001,6 +1001,7 @@ def _merged_timeline_sources(
     since_ts: float = None,
     until_ts: float = None,
     destination: str | None = None,
+    max_seq: int | None = None,
 ) -> list[tuple[str, str, str, list[str], list]]:
     """Return the visible timeline sources and their bound filter parameters.
 
@@ -1060,6 +1061,9 @@ def _merged_timeline_sources(
         if until_ts is not None:
             conditions.append("m.created_at <= ?")
             params.append(until_ts)
+        if max_seq is not None:
+            conditions.append("m.seq <= ?")
+            params.append(int(max_seq))
         sources.append((
             "group", "m.sender", "FROM chatroom_messages m "
             "JOIN chatroom_rooms r ON r.id = m.room_id", conditions, params,
@@ -1081,6 +1085,7 @@ async def _load_model_visible_merged_timeline(
     until_ts: float = None,
     limit: int = None,
     destination: str | None = None,
+    max_seq: int | None = None,
 ) -> list[dict]:
     """Read newest pages until each source has enough model-visible messages.
 
@@ -1099,9 +1104,10 @@ async def _load_model_visible_merged_timeline(
         for source, sender, from_sql, conditions, params in _merged_timeline_sources(
             who, conv_id=conv_id, room_id=room_id, connor_room_id=connor_room_id,
             include_group=include_group, include_private=include_private,
-            since_ts=since_ts, until_ts=until_ts, destination=destination,
+            since_ts=since_ts, until_ts=until_ts, destination=destination, max_seq=max_seq,
         ):
             prefix = "" if from_sql == "FROM messages" else "m."
+            seq_select = ", m.seq" if prefix == "m." else ""
             collected = []
             cursor = None
             while limit is None or len(collected) < limit:
@@ -1112,7 +1118,7 @@ async def _load_model_visible_merged_timeline(
                     values.extend((cursor[0], cursor[0], cursor[1]))
                 cur = await db.execute(
                     f"SELECT {prefix}rowid AS _timeline_rowid, {prefix}id, "
-                    f"{sender} AS sender, {prefix}content, {prefix}created_at, {prefix}attachments "
+                    f"{sender} AS sender, {prefix}content, {prefix}created_at, {prefix}attachments{seq_select} "
                     f"{from_sql} WHERE {' AND '.join(filters)} "
                     f"ORDER BY {prefix}created_at DESC, {prefix}rowid DESC"
                     + (" LIMIT ?" if limit is not None else ""),
@@ -1153,6 +1159,7 @@ async def fetch_merged_timeline(
     since_ts: float = None,
     until_ts: float = None,
     destination: str | None = None,
+    max_seq: int | None = None,
 ) -> list[dict]:
     """
     从私聊和群聊同时获取最近的模型可见消息，按时间升序返回。
@@ -1176,6 +1183,7 @@ async def fetch_merged_timeline(
         until_ts=until_ts,
         limit=normalized_limit,
         destination=destination,
+        max_seq=max_seq,
     )
     results = (
         results[-normalized_limit:]
@@ -1242,6 +1250,7 @@ def render_merged_timeline(
     *,
     include_image_attachments: bool = True,
     include_note: bool = True,
+    anonymous_session: dict | None = None,
 ) -> list[dict]:
     """
     将合并时间线转换为 AI 上下文 history 格式。
@@ -1278,6 +1287,10 @@ def render_merged_timeline(
             history.append(note)
     current_source = None
     pending_scene_marker = ""   # 待并入下一条消息内容的场景切换提示
+    anon_active = isinstance(anonymous_session, dict) and bool(anonymous_session.get("active"))
+    anon_started_seq = int(anonymous_session.get("started_seq") or 0) if anon_active else 0
+    anon_aliases = dict(anonymous_session.get("aliases") or {}) if anon_active else {}
+    entered_anon = False
 
     # 图片按用户发言计轮：发图当轮 + 后续一次用户发言，共两轮。
     # AI 与系统消息不会消耗图片上下文轮数。
@@ -1346,49 +1359,66 @@ def render_merged_timeline(
             current_source = source
 
         # ── 说话人映射：所有历史记录都作为 user 侧 transcript 提供，避免多 assistant 污染输出格式 ──
-        if sender == "system":
-            speaker = "系统事件"
-        elif sender == "user":
-            speaker = user_name
-        elif sender in ("assistant", "aion"):
-            speaker = ai_name
-        elif sender == "connor":
-            speaker = connor_name
+        msg_seq = msg.get("seq")
+        in_anon = anon_active and (
+            (msg_seq is not None and int(msg_seq) >= anon_started_seq)
+            or (msg_seq is None and anon_started_seq == 0)
+        )
+        if in_anon and not entered_anon:
+            entered_anon = True
+            if history and any("_timeline_sender" in item for item in history):
+                pending_scene_marker += "（以下进入匿名讨论模式，所有参与者均改用匿名代号，彼此身份隐藏）\n"
+
+        if in_anon and sender != "system":
+            alias = str(anon_aliases.get(sender) or "匿名成员")
+            speaker = f"{alias}（你自己）" if residents.is_self(sender, who) else alias
+            # 匿名区间内包括用户在内的所有人统一使用完全一致的匿名标签，绝不用“当前用户消息”暴露知。
+            content = f"匿名发言 - {speaker}：{content}"
+            role = "user"
         else:
-            # 其他居民按目录显示名署名，不把稳定 ID 交给模型当名字。
-            try:
-                speaker = residents.DIRECTORY.history(sender).name
-            except residents.IdentityError:
-                speaker = sender or "未知说话人"
+            if sender == "system":
+                speaker = "系统事件"
+            elif sender == "user":
+                speaker = user_name
+            elif sender in ("assistant", "aion"):
+                speaker = ai_name
+            elif sender == "connor":
+                speaker = connor_name
+            else:
+                # 其他居民按目录显示名署名，不把稳定 ID 交给模型当名字。
+                try:
+                    speaker = residents.DIRECTORY.history(sender).name
+                except residents.IdentityError:
+                    speaker = sender or "未知说话人"
 
-        if source != "peer_dm" and sender in ("user", "assistant", "aion", "connor"):
-            def _describe_transfer(match: re.Match) -> str:
-                target, amount = match.groups()
-                # 负数是钱包扣除标记，不描述为向对方转账。
-                if float(amount) <= 0:
-                    return match.group(0)
-                recipient = user_name
-                if target:
-                    if source == "private" and who == residents.PRIMARY:
-                        return match.group(0)  # 旧主私聊不解析具名转账。
-                    labels = dict(zip(("user", *residents.LEGACY_IDS), (user_name, ai_name, connor_name)))
-                    # 钱包只开给原有两个槽位：还原旧转账记录时按钱包持有者解析，不代表房内成员。
-                    wallets = ("user", *residents.LEGACY_IDS) if source == "group" else ("user", residents.COMPANION)
-                    try:
-                        key = scenes.transfer_recipient(target, labels, wallets, sender=sender)
-                    except residents.IdentityError:
+            if source != "peer_dm" and sender in ("user", "assistant", "aion", "connor"):
+                def _describe_transfer(match: re.Match) -> str:
+                    target, amount = match.groups()
+                    # 负数是钱包扣除标记，不描述为向对方转账。
+                    if float(amount) <= 0:
                         return match.group(0)
-                    recipient = labels[key]
-                elif sender == "user":
-                    # 旧群聊无名转账曾入伴侣钱包；仅还原存量记录，不用于新转账。
-                    recipient = ai_name if source == "private" and who == "aion" else connor_name
-                return f"[「{speaker}」给「{recipient}」转账 {amount}元]"
+                    recipient = user_name
+                    if target:
+                        if source == "private" and who == residents.PRIMARY:
+                            return match.group(0)  # 旧主私聊不解析具名转账。
+                        labels = dict(zip(("user", *residents.LEGACY_IDS), (user_name, ai_name, connor_name)))
+                        # 钱包只开给原有两个槽位：还原旧转账记录时按钱包持有者解析，不代表房内成员。
+                        wallets = ("user", *residents.LEGACY_IDS) if source == "group" else ("user", residents.COMPANION)
+                        try:
+                            key = scenes.transfer_recipient(target, labels, wallets, sender=sender)
+                        except residents.IdentityError:
+                            return match.group(0)
+                        recipient = labels[key]
+                    elif sender == "user":
+                        # 旧群聊无名转账曾入伴侣钱包；仅还原存量记录，不用于新转账。
+                        recipient = ai_name if source == "private" and who == "aion" else connor_name
+                    return f"[「{speaker}」给「{recipient}」转账 {amount}元]"
 
-            content = _TIMELINE_TRANSFER_PATTERN.sub(_describe_transfer, content)
+                content = _TIMELINE_TRANSFER_PATTERN.sub(_describe_transfer, content)
 
-        label = "当前用户消息" if idx == last_user_idx and sender == "user" else "历史消息"
-        content = f"{label} - {speaker}：{content}"
-        role = "user"
+            label = "当前用户消息" if idx == last_user_idx and sender == "user" else "历史消息"
+            content = f"{label} - {speaker}：{content}"
+            role = "user"
 
         # ── 清洗旧 meta 标签 + 添加精确时间戳 ──
         if has_mixed or source == "peer_dm":
