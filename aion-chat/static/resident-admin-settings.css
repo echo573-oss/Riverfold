@@ -1,0 +1,88 @@
+/* 设置页“居民”卡片：沿用本页线路卡片（route-card / route-head / ghost-btn）的样式，只补头像与状态行。 */
+.resident-head {
+  cursor: pointer;
+  margin-bottom: 0;
+}
+.resident-head-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.resident-head-text {
+  min-width: 0;
+}
+.resident-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: rgba(255,255,255,0.06);
+}
+.resident-avatar.is-large {
+  width: 56px;
+  height: 56px;
+}
+.resident-card.is-away .resident-head .resident-avatar {
+  opacity: .55;
+  filter: grayscale(.6);
+}
+.resident-status {
+  margin-top: 2px;
+  color: rgba(255,255,255,0.56);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.resident-status.is-error,
+.resident-card .hint.is-error {
+  color: #ffb6a6;
+}
+.resident-card .route-body {
+  margin-top: 12px;
+}
+.resident-card .section-actions + .hint:empty {
+  display: none;
+}
+.resident-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.field > .hint + .resident-inline-actions {
+  margin-top: -4px;
+}
+.resident-inline-actions .ghost-btn {
+  min-height: 44px;
+  touch-action: manipulation;
+}
+.resident-card .resident-persona {
+  min-height: 160px;
+  resize: vertical;
+  line-height: 1.6;
+}
+.resident-admin-notice {
+  color: #ffad8c;
+}
+body[data-theme="light"] .resident-status {
+  color: rgba(31,42,68,0.68);
+}
+body[data-theme="light"] .resident-status.is-error,
+body[data-theme="light"] .resident-card .hint.is-error {
+  color: #b4493a;
+}
+body[data-theme="light"] .resident-admin-notice {
+  color: #c85f43;
+}
+@media (max-width: 720px) {
+  .resident-card .form-input {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .resident-card * {
+    transition: none !important;
+  }
+}

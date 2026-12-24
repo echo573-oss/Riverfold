@@ -7191,7 +7191,8 @@ function connectWS() {
         });
       }
 
-      if (data.type === 'chatroom_room_created' || data.type === 'chatroom_room_deleted') {
+      if (data.type === 'chatroom_room_created' || data.type === 'chatroom_room_deleted' || data.type === 'residents_changed') {
+        // 居民改名、停用或重新入住：重读房间列表，成员名字跟着更新。
         if (data.type === 'chatroom_room_deleted' && data.data?.id) window.AionOfflineChat?.remove('room:' + data.data.id);
         loadRooms();
       } else if (data.type === 'chatroom_room_updated' && data.data) {
