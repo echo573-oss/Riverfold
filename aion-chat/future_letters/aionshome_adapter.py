@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import json
 import resident_scenes as scenes
+import residents
 import re
 import secrets
 import sqlite3
@@ -1732,6 +1733,198 @@ async def publish_future_letter_sealed_notice(
     except Exception:
         pass
     return msg
+
+
+async def _resolve_recipient_chat_target(recipient: str) -> tuple[str, str]:
+    """解析收信人对应的 1v1 聊天窗口（没有时按既有约定新建）。"""
+    clean_recipient = str(recipient or "").strip().lower()
+    if clean_recipient == residents.PRIMARY:
+        created_conv: dict[str, Any] | None = None
+        async with get_db() as db:
+            cur = await db.execute(
+                "SELECT id FROM conversations WHERE id NOT GLOB 'billiards_*' ORDER BY updated_at DESC LIMIT 1"
+            )
+            row = await cur.fetchone()
+            if row:
+                return "private", str(row[0])
+            now = time.time()
+            new_conv_id = f"conv_{time.time_ns()}"
+            model_key = str(getattr(config, "DEFAULT_MODEL", "") or "")
+            await db.execute(
+                "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES (?,?,?,?,?)",
+                (new_conv_id, "悄悄话", model_key, now, now),
+            )
+            await db.commit()
+            created_conv = {
+                "id": new_conv_id,
+                "title": "悄悄话",
+                "model": model_key,
+                "created_at": now,
+                "updated_at": now,
+            }
+        try:
+            from ws import manager
+
+            await manager.broadcast({"type": "conv_created", "data": created_conv})
+        except Exception:
+            pass
+        return "private", created_conv["id"]
+
+    if clean_recipient == residents.COMPANION:
+        created_room: dict[str, Any] | None = None
+        async with get_db() as db:
+            cur = await db.execute(
+                "SELECT id FROM chatroom_rooms WHERE type = ? ORDER BY updated_at DESC LIMIT 1",
+                (scenes.DIRECT,),
+            )
+            row = await cur.fetchone()
+            if row:
+                return "chatroom", str(row[0])
+            now = time.time()
+            room_id = f"cr_{time.time_ns()}"
+            connor_name = get_host().get_actor_display_name(residents.COMPANION)
+            title = f"和 {connor_name} 私聊"
+            await db.execute(
+                "INSERT INTO chatroom_rooms (id, title, type, created_at, updated_at) VALUES (?,?,?,?,?)",
+                (room_id, title, scenes.DIRECT, now, now),
+            )
+            await db.commit()
+            created_room = {
+                "id": room_id,
+                "title": title,
+                "type": scenes.DIRECT,
+                "aion_persona": "",
+                "connor_persona": "",
+                "context_minutes": 30,
+                "ai_chat_rounds": 1,
+                "created_at": now,
+                "updated_at": now,
+                "message_count": 0,
+            }
+        try:
+            from ws import manager
+
+            await manager.broadcast({"type": "chatroom_room_created", "data": created_room})
+        except Exception:
+            pass
+        return "chatroom", created_room["id"]
+
+    raise LetterError(
+        "letter:notForwardable",
+        "只有写给岚或其他居民的信才可以转发到对应聊天窗口",
+        status_code=400,
+    )
+
+
+async def forward_letter_to_chat(
+    letter_id: str,
+    *,
+    confirm_condition: bool = False,
+) -> dict[str, Any]:
+    """将写给 AI 居民的未来信以不含正文的小卡片递送到对应 1v1 聊天窗口。
+
+    硬边界：
+    - 未到期信件由 ``store.open_letter`` 拒绝（423），绝不提前拆封或转发。
+    - 情境信须先确认条件（否则 409）。
+    - 聊天消息与接口返回绝不包含信件正文、语音留言文稿或附件内容；
+      模型仅在收信人本人构建上下文时通过只读查询读取已拆封正文。
+    """
+    store = get_store()
+    env = await asyncio.to_thread(store.get_envelope, letter_id, viewer_id="user")
+    recipient = str(env.get("mapped_recipient_id") or env.get("recipient_id") or "").strip().lower()
+    if recipient not in residents.LEGACY_IDS:
+        raise LetterError(
+            "letter:notForwardable",
+            "只有写给岚或其他居民的信才可以转发到对应聊天窗口",
+            status_code=400,
+        )
+
+    channel, target_id = await _resolve_recipient_chat_target(recipient)
+    # 校验可拆门禁并以收信人本人身份拆封（不把返回的 body 写入聊天或传回前端）
+    await asyncio.to_thread(
+        store.open_letter,
+        letter_id,
+        viewer_id=recipient,
+        confirm_condition=confirm_condition,
+    )
+    safe_env = await asyncio.to_thread(store.get_envelope, letter_id, viewer_id="user")
+
+    author_id = str(safe_env.get("mapped_author_id") or safe_env.get("author_id") or "").strip().lower()
+    author_name = str(safe_env.get("author_name") or author_id or "AI").strip()
+    recipient_name = str(safe_env.get("recipient_name") or recipient).strip()
+    title = str(safe_env.get("title") or "无题信笺").strip()
+    epigraph = str(safe_env.get("epigraph") or "").strip()
+    display_category = str(safe_env.get("display_category") or safe_env.get("category_label") or "未来信").strip()
+    visual = safe_env.get("visual_style") if isinstance(safe_env.get("visual_style"), dict) else {}
+
+    target_label = "自己" if author_id == recipient else recipient_name
+    content = f"✉️ 转发了一封{author_name}写给{target_label}的{display_category}《{title}》"
+    card = {
+        "type": "future_letter_card",
+        "letter_id": str(safe_env.get("id") or letter_id),
+        "author_id": author_id,
+        "author_name": author_name,
+        "recipient_id": recipient,
+        "recipient_name": recipient_name,
+        "title": title,
+        "epigraph": epigraph,
+        "display_category": display_category,
+        "unlock_mode": str(safe_env.get("unlock_mode") or "free").strip().lower(),
+        "category_label": str(safe_env.get("category_label") or "").strip(),
+        "written_at": str(safe_env.get("written_at") or ""),
+        "postmark": str(visual.get("postmark") or "").strip(),
+        "wax_seal": str(visual.get("wax_seal") or "crimson-wax").strip(),
+        "envelope_color": str(visual.get("envelope_color") or "warm-cream").strip(),
+        "href": "/future-letters",
+    }
+    attachments = [card, {"type": "system_model_context"}]
+    created_at = time.time()
+
+    if channel == "private":
+        msg_id = f"msg_{time.time_ns()}_fl_card"
+        msg = {
+            "id": msg_id,
+            "conv_id": target_id,
+            "role": "system",
+            "content": content,
+            "created_at": created_at,
+            "attachments": attachments,
+        }
+        async with get_db() as db:
+            event = await insert_private_message(db, msg, touch=False)
+            await db.commit()
+    else:
+        msg_id = f"cm_{time.time_ns()}_fl_card"
+        msg = {
+            "id": msg_id,
+            "room_id": target_id,
+            "sender": "system",
+            "content": content,
+            "created_at": created_at,
+            "attachments": attachments,
+        }
+        async with get_db() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            await scenes.check_room(db, target_id, "system")
+            event = await insert_room_message(db, msg, touch=False)
+            await db.commit()
+
+    try:
+        from ws import manager
+
+        await manager.broadcast(event)
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "channel": channel,
+        "target_id": target_id,
+        "message_id": msg_id,
+        "recipient_id": recipient,
+        "recipient_name": recipient_name,
+        "envelope": safe_env,
+    }
 
 
 async def run_opportunity_and_notify(

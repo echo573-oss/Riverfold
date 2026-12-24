@@ -44,6 +44,11 @@
       && message.attachments.some(item => item && item.type === 'future_letter_sealed');
   }
 
+  function isFutureLetterCard(message) {
+    return Array.isArray(message?.attachments)
+      && message.attachments.some(item => item && item.type === 'future_letter_card');
+  }
+
   // Display-only labels, matching the controller's factory mode numbering.
   const TOY_STRETCH_NAMES = ['主体关闭', '慢速旋转伸缩', '中速旋转伸缩', '三短一长', '混合变速', '单次停顿脉冲', '快速停顿脉冲', '连续短脉冲'];
   const TOY_VIBRATE_NAMES = ['震动关闭', '高频连续波', '轻柔细振波', '渐强波', '慢速起伏波', '间歇脉冲', '快速锯齿波', '中速锯齿波', '阶梯脉冲', '高速方波脉冲', '低速方波脉冲'];
@@ -104,6 +109,29 @@
     if (futureLetter) {
       const href = futureLetter.href || '/future-letters';
       return `<a class="future-letter-sealed-link" href="${escapeHtml(href)}" onclick="return SystemNoticeUI.openFutureLetters(event)">${escapeHtml(text)}</a>`;
+    }
+    const letterCard = (options?.attachments || []).find(item => item?.type === 'future_letter_card');
+    if (letterCard) {
+      const href = letterCard.href === '/future-letters' ? letterCard.href : '/future-letters';
+      const authorName = String(letterCard.author_name || letterCard.author_id || 'AI').trim();
+      const recipientName = String(letterCard.recipient_name || letterCard.recipient_id || '').trim();
+      const isSelf = String(letterCard.author_id || '').trim().toLowerCase() === String(letterCard.recipient_id || '').trim().toLowerCase();
+      const routeText = isSelf ? `${authorName} 写给自己` : `${authorName} → ${recipientName}`;
+      const categoryText = String(letterCard.display_category || letterCard.category_label || '未来信').trim();
+      const titleText = String(letterCard.title || '无题信笺').trim();
+      const epigraphText = String(letterCard.epigraph || '').trim();
+      const dateText = String(letterCard.postmark || '').trim() || String(letterCard.written_at || '').slice(0, 10);
+      const footText = [dateText, recipientName ? `正文仅${recipientName}可见` : ''].filter(Boolean).join(' · ');
+      const waxSeal = String(letterCard.wax_seal || 'crimson-wax').replace(/[^a-z-]/gi, '');
+      return `<a class="future-letter-chat-card" href="${escapeHtml(href)}" onclick="return SystemNoticeUI.openFutureLetters(event)" aria-label="查看信封：${escapeHtml(titleText)}">
+        <span class="fl-chat-card-seal" data-wax-seal="${escapeHtml(waxSeal || 'crimson-wax')}" aria-hidden="true">✉</span>
+        <span class="fl-chat-card-body">
+          <span class="fl-chat-card-top"><span class="fl-chat-card-route">${escapeHtml(routeText)}</span><span class="fl-chat-card-cat">${escapeHtml(categoryText)}</span></span>
+          <strong class="fl-chat-card-title">《${escapeHtml(titleText)}》</strong>
+          ${epigraphText ? `<span class="fl-chat-card-epigraph">${escapeHtml(epigraphText)}</span>` : ''}
+          ${footText ? `<span class="fl-chat-card-foot">${escapeHtml(footText)}</span>` : ''}
+        </span>
+      </a>`;
     }
     const gameInvite = (options?.attachments || []).find(item => item?.type === 'mini_game_invite');
     if (gameInvite && GAME_LOBBIES.has(gameInvite.game)) {
@@ -170,5 +198,5 @@
     return {content: content.trim(), noticeHtml};
   }
 
-  return {renderSystemNoticeContent, splitInlineToyCommands, openMiniGame, openFutureLetters, isFutureLetterNotice, FUTURE_LETTER_CHAT_PROMPT};
+  return {renderSystemNoticeContent, splitInlineToyCommands, openMiniGame, openFutureLetters, isFutureLetterNotice, isFutureLetterCard, FUTURE_LETTER_CHAT_PROMPT};
 });

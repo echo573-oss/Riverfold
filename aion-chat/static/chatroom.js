@@ -4403,10 +4403,11 @@ function msgHTML(m, nextMessage = null) {
         )
       : '';
     const futureLetterNotice = window.SystemNoticeUI && window.SystemNoticeUI.isFutureLetterNotice?.(m);
+    const futureLetterCard = window.SystemNoticeUI && window.SystemNoticeUI.isFutureLetterCard?.(m);
     const contentHtml = window.AionRps?.inviteHTML(m) || (pat ? `<span class="pat-text">${esc(m.content || '')}</span>` : snapshotHtml || (window.SystemNoticeUI
       ? window.SystemNoticeUI.renderSystemNoticeContent(m.content, {escapeHtml: esc, attachments: m.attachments})
       : `<span class="system-event-text">${esc(m.content || '')}</span>`));
-    return `<div class="system-event-msg${window.AionRps?.isUserInvite(m) ? ' rps-user-invite' : ''}${pat ? ' pat-notice' : ''}${loungeStatus ? ' lounge-visit-status-line' : ''}${futureLetterNotice ? ' future-letter-notice' : ''}" data-msg-id="${msgId}" tabindex="0" onclick="this.focus()"${afterAttr}${beforeAttr}>
+    return `<div class="system-event-msg${window.AionRps?.isUserInvite(m) ? ' rps-user-invite' : ''}${pat ? ' pat-notice' : ''}${loungeStatus ? ' lounge-visit-status-line' : ''}${futureLetterNotice ? ' future-letter-notice' : ''}${futureLetterCard ? ' future-letter-notice future-letter-card-notice' : ''}" data-msg-id="${msgId}" tabindex="0" onclick="this.focus()"${afterAttr}${beforeAttr}>
       <div class="system-event-line">
         <span class="system-notice-marker" aria-hidden="true">&gt;</span>
         ${contentHtml}

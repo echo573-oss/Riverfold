@@ -56,7 +56,18 @@
   const selectMotif = typeof module !== 'undefined' && module.exports
     ? require('./future-art/motifs.js') : root.selectMailMotif;
 
+  function isAiRecipient(env) {
+    if (!env) return false;
+    const recipient = String(env.mapped_recipient_id || env.recipient_id || '').trim().toLowerCase();
+    return recipient === 'aion' || recipient === 'connor';
+  }
+
+  function canForwardToChat(env) {
+    return Boolean(env && isAiRecipient(env) && !env.can_open && (env.is_opened || env.is_available));
+  }
+
   function envelopeActionLabel(env) {
+    if (canForwardToChat(env)) return env.is_opened ? '点火漆再转' : '点火漆转发';
     if (env.is_opened) return '重读';
     if (env.can_open) return '拆信';
     if (env.state === 'sealed') return env.unlock_mode === 'random' ? '待到来' : '未到期';
@@ -71,6 +82,12 @@
       ? `<p class="fl-env-epigraph">${escapeHtml(env.epigraph)}</p>`
       : '';
     const actionLabel = envelopeActionLabel(env);
+    const forwardable = canForwardToChat(env);
+    const recipientLabel = env.recipient_name || env.recipient_id || 'TA';
+    const forwardAria = `${env.is_opened ? '再转发' : '转发'}给${recipientLabel}`;
+    const waxHtml = forwardable
+      ? `<button type="button" class="fl-wax-badge fl-wax-forward mail-wax${env.is_opened ? ' mail-broken' : ''}" data-action="forward-to-chat" data-letter-id="${escapeHtml(env.id)}" aria-label="${escapeHtml(forwardAria)}" title="${escapeHtml('点击火漆' + forwardAria)}"></button>`
+      : `<span class="fl-wax-badge mail-wax${env.is_opened ? ' mail-broken' : ''}" aria-hidden="true"></span>`;
     const btnPrimary = (!env.is_opened && env.can_open) ? ' primary' : '';
     const hint = env.is_opened ? '已拆'
       : env.unlock_mode === 'condition' ? (env.unlock_condition || '由收信人判断是否开启')
@@ -88,7 +105,7 @@
       <article class="fl-envelope mail-paper${openedCls}" data-id="${escapeHtml(env.id)}" data-motif="${motif}">
         <div class="fl-env-top">
           <span class="fl-postmark">${escapeHtml(badge)}</span>
-          <span class="fl-wax-badge mail-wax${env.is_opened ? ' mail-broken' : ''}" aria-hidden="true"></span>
+          ${waxHtml}
         </div>
         <h3 class="fl-env-title">${escapeHtml(env.title || '无题信笺')}</h3>
         <div class="fl-env-details mail-sprig">
@@ -101,7 +118,7 @@
         </div>
         <div class="fl-env-actions">
           <span class="fl-card-meta">${escapeHtml(metaParts.join(' · '))}</span>
-          ${env.is_opened || env.can_open
+          ${!forwardable && (env.is_opened || env.can_open)
             ? `<button type="button" class="fl-env-btn${btnPrimary}" data-action="open-or-read" data-letter-id="${escapeHtml(env.id)}">${actionLabel}</button>`
             : `<span class="fl-locked">${actionLabel}</span>`}
         </div>
@@ -300,6 +317,8 @@
   // 供 Node 单测直接导入验证纯渲染与文案逻辑
   const exportedHelpers = {
     formatShortDate,
+    isAiRecipient,
+    canForwardToChat,
     envelopeActionLabel,
     renderEnvelopeCardHtml,
     canSynthesizeLetterAudio,
@@ -745,6 +764,56 @@
     }
   }
 
+  async function handleForwardLetter(letterId, btn) {
+    const env = currentEnvelopes.find((item) => item.id === letterId);
+    if (!env || !canForwardToChat(env)) return;
+    const recipientName = env.recipient_name || env.recipient_id || '对方';
+    const title = env.title || '无题信笺';
+    let confirmCondition = false;
+
+    if (env.is_opened) {
+      const ok = await askConfirm(
+        `要把《${title}》再以小卡片送到和${recipientName}的聊天窗口吗？正文仍仅${recipientName}可见。`,
+        { title: `再转发给${recipientName}`, confirmText: '转发' }
+      );
+      if (!ok) return;
+    } else if (env.requires_condition_confirm) {
+      const ok = await askConfirm(
+        `写信人留下的开启条件是：「${env.unlock_condition || '由收信人自行判断'}」。确定把《${title}》以小卡片送到和${recipientName}的聊天窗口吗？送达后对方就能读到，正文不会向你展示。`,
+        { title: `转发情境信给${recipientName}`, confirmText: '确认转发' }
+      );
+      if (!ok) return;
+      confirmCondition = true;
+    } else {
+      const ok = await askConfirm(
+        `把《${title}》以小卡片送到和${recipientName}的聊天窗口吗？送达后对方就能读到，正文不会向你展示。`,
+        { title: `转发给${recipientName}`, confirmText: '确认转发' }
+      );
+      if (!ok) return;
+    }
+
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add('is-forwarding');
+    }
+    try {
+      await apiJson(`/api/future-letters/letters/${encodeURIComponent(letterId)}/forward`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm_condition: confirmCondition }),
+      });
+      toast(`已将信封小卡片送到${recipientName}的聊天窗口`);
+      await loadLetters();
+    } catch (err) {
+      toast(err.message || '转发失败');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove('is-forwarding');
+      }
+    }
+  }
+
   function syncUnlockExtraFields() {
     const mode = document.getElementById('flUnlockModeSelect').value;
     document.getElementById('flUnlockExtraScheduled').hidden = mode !== 'scheduled';
@@ -1076,6 +1145,11 @@
     });
 
     document.getElementById('flEnvelopeGrid').addEventListener('click', (e) => {
+      const forwardBtn = e.target.closest('[data-action="forward-to-chat"]');
+      if (forwardBtn) {
+        handleForwardLetter(forwardBtn.dataset.letterId, forwardBtn);
+        return;
+      }
       const btn = e.target.closest('[data-action="open-or-read"]');
       if (btn) handleOpenOrRead(btn.dataset.letterId);
     });

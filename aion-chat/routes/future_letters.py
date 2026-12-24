@@ -31,6 +31,7 @@ from future_letters import (
     import_archive_bytes,
 )
 from future_letters.aionshome_adapter import (
+    forward_letter_to_chat,
     get_campaign_manager,
     get_host,
     get_store,
@@ -69,6 +70,10 @@ class SealLetterBody(BaseModel):
 
 class OpenLetterBody(BaseModel):
     viewer_id: str = Field(default="user", min_length=1, max_length=64)
+    confirm_condition: bool = Field(default=False)
+
+
+class ForwardLetterBody(BaseModel):
     confirm_condition: bool = Field(default=False)
 
 
@@ -207,6 +212,17 @@ async def api_open_letter(letter_id: str, body: OpenLetterBody):
     except LetterError as exc:
         _raise_http(exc)
     return {"letter": letter}
+
+
+@router.post("/letters/{letter_id}/forward")
+async def api_forward_letter(letter_id: str, body: ForwardLetterBody = ForwardLetterBody()):
+    try:
+        return await forward_letter_to_chat(
+            letter_id,
+            confirm_condition=body.confirm_condition,
+        )
+    except LetterError as exc:
+        _raise_http(exc)
 
 
 @router.get("/letters/{letter_id}/content")

@@ -2325,6 +2325,7 @@ function privateSystemMessageHTML(m, nextMessage = null) {
   const aionAction = pat && m.attachments.some(item => item?.type === 'pat' && item.actor === 'aion');
   const loungeStatus = window.LoungeVisitUI && window.LoungeVisitUI.isStatusMessage(m);
   const futureLetterNotice = window.SystemNoticeUI && window.SystemNoticeUI.isFutureLetterNotice?.(m);
+  const futureLetterCard = window.SystemNoticeUI && window.SystemNoticeUI.isFutureLetterCard?.(m);
   const afterMsgId = systemNoticeAfterMsgId(m);
   const beforeMsgId = systemNoticeBeforeMsgId(m, nextMessage);
   const afterAttr = afterMsgId ? ` data-after-msg-id="${escHtml(afterMsgId)}"` : "";
@@ -2345,7 +2346,7 @@ function privateSystemMessageHTML(m, nextMessage = null) {
     ? window.SystemNoticeUI.renderSystemNoticeContent(displayContent, {escapeHtml: escHtml, attachments: m.attachments})
     : `<span class="system-notice-text">${escHtml(displayContent)}</span>`));
   return `
-  <div class="msg-row system${window.AionRps?.isUserInvite(m) ? ' rps-user-invite' : ''}${pat ? ' pat-notice' : ''}${loungeStatus ? ' lounge-visit-status-line' : ''}${futureLetterNotice ? ' future-letter-notice' : ''}" id="m_${m.id}" data-msg-id="${m.id}" tabindex="0" onclick="this.focus()"${afterAttr}${beforeAttr}>
+  <div class="msg-row system${window.AionRps?.isUserInvite(m) ? ' rps-user-invite' : ''}${pat ? ' pat-notice' : ''}${loungeStatus ? ' lounge-visit-status-line' : ''}${futureLetterNotice ? ' future-letter-notice' : ''}${futureLetterCard ? ' future-letter-notice future-letter-card-notice' : ''}" id="m_${m.id}" data-msg-id="${m.id}" tabindex="0" onclick="this.focus()"${afterAttr}${beforeAttr}>
     <div class="system-notice">
       <span class="system-notice-marker" aria-hidden="true">&gt;</span>
       ${contentHtml}

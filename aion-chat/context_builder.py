@@ -24,6 +24,11 @@ from context_blocks import (
 )
 from database import get_db
 from taobao_context import trip_card, load_trip_products, render_trip_context
+from future_letters.context_reader import (
+    future_letter_card,
+    load_opened_future_letters_for_recipient,
+    render_future_letter_context,
+)
 from schedule import get_active_schedules, build_schedule_prompt
 from luckin import LUCKIN_CMD_PATTERN
 from song_gen import SONG_CMD_PATTERN
@@ -1187,6 +1192,31 @@ async def fetch_merged_timeline(
     for message, card in cards:
         if card is not None:
             message["taobao_products"] = products.get(card.get("trip_id"))
+
+    letter_cards = [
+        (message, future_letter_card(_parse_timeline_attachments(message.get("attachments", []))))
+        for message in results
+        if message.get("sender") == "system"
+    ]
+    clean_who = str(who or "").strip().lower()
+    recipient_letter_ids = {
+        str(card.get("letter_id") or "").strip()
+        for _, card in letter_cards
+        if card
+        and card.get("letter_id")
+        and str(card.get("recipient_id") or "").strip().lower() in (clean_who, "all")
+    }
+    if recipient_letter_ids:
+        opened_letters = await asyncio.to_thread(
+            load_opened_future_letters_for_recipient,
+            recipient_letter_ids,
+            clean_who,
+        )
+        for message, card in letter_cards:
+            if card is not None and card.get("letter_id"):
+                loaded = opened_letters.get(str(card["letter_id"]))
+                if loaded is not None:
+                    message["future_letter_data"] = loaded
     return results
 
 
@@ -1334,6 +1364,14 @@ def render_merged_timeline(
             content = render_trip_context(
                 card, msg.get("taobao_products"), {"aion": ai_name, "connor": connor_name},
             )
+        else:
+            letter_card = future_letter_card(message_attachments) if sender == "system" else None
+            if letter_card is not None:
+                content = render_future_letter_context(
+                    letter_card,
+                    msg.get("future_letter_data"),
+                    (user_name, ai_name, connor_name),
+                )
 
         # ── 场景切换标记：不再插入 fake 应答对，仅记录下来在下一条消息前内联输出 ──
         if has_mixed and source != current_source:
