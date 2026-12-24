@@ -443,6 +443,42 @@ async def open_direct(db, room_id: str, member: str) -> Roster:
     return await roster(db, room_id)
 
 
+async def open_group(db, room_id: str, members) -> Roster:
+    """在调用方写事务内给刚建好的群聊定下初始居民名单（主人始终在 position=0）。
+
+    只接受还没有消息的群聊；与旧默认名单（原两人）完全一致时不改写也不提升最低读者版本。
+    """
+    current = await roster(db, room_id)
+    if current.kind != GROUP:
+        raise IdentityError()
+    chosen: list[str] = []
+    for raw in members or ():
+        member = str(raw or "").strip()
+        if not member or member == OWNER:
+            raise IdentityError("群聊成员需为在住居民")
+        if member in chosen:
+            continue
+        residents.DIRECTORY.require(member)
+        _reader(member)
+        chosen.append(member)
+    if not chosen:
+        raise IdentityError("群聊至少需要选择一位居民")
+    if tuple(chosen) == residents.LEGACY_IDS:
+        return current
+    if await (await db.execute("SELECT 1 FROM chatroom_messages WHERE room_id=? LIMIT 1", (room_id,))).fetchone():
+        raise IdentityError()
+    now = time.time()
+    await db.execute("DELETE FROM chatroom_members WHERE room_id=? AND member_id != ?", (room_id, OWNER))
+    for position, member in enumerate(chosen, start=1):
+        await db.execute(
+            "INSERT INTO chatroom_members(room_id, member_id, position, joined_seq, left_seq, persona, model, "
+            "created_at, updated_at) VALUES (?,?,?,0,NULL,'','',?,?)",
+            (room_id, member, position, now, now),
+        )
+    await _changed(db, room_id)
+    return await roster(db, room_id)
+
+
 def legacy_room_fields(current: Roster | None) -> dict:
     """旧客户端仍按成对字段读写房间覆盖：在接口边缘从成员表翻译，冻结的旧列不再参与。"""
     fields = {}

@@ -42,18 +42,20 @@ async def sync_changes(
         rows = await cur.fetchall()
 
     has_more = len(rows) > limit
+    from group_anonymous import mask_outbound_event
     events = []
     for row in rows[:limit]:
         try:
             data = json.loads(row["payload"] or "null")
         except Exception:
             data = None
-        events.append({
+        # 补读与实时帧同一出口：群聊匿名未揭晓期间的消息只给匿名投影。
+        events.append(mask_outbound_event({
             "type": row["event_type"],
             "data": data,
             "sync_seq": int(row["seq"]),
             "created_at": row["created_at"],
-        })
+        }))
     return {
         "events": events,
         "latest_seq": latest_seq,

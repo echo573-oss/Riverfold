@@ -110,6 +110,8 @@ test('resident stream events drive the same streaming bubble with the event send
     crFinalMessageIds: new Set(), crSseMessageIds: {}, streamingBubble: null, streamingText: '',
     pendingStreamSender: null, pendingStreamId: null,
     crIsResident: id => id === MAN,
+    // 匿名讨论的 anon:代号 发言人（handleSSE 一并认可）；这里只发普通居民事件，判断恒为否。
+    crIsAnonymousSender: id => typeof id === 'string' && id.startsWith('anon:'),
     crName: id => (id === MAN ? '小满' : id),
     crRememberTTSMsgSender: (id, sender) => calls.push(['tts', id, sender]),
     appendTyping: name => calls.push(['typing', name]),

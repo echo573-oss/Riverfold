@@ -1,0 +1,460 @@
+/* Riverfold 群聊体验升级：遵循既有温暖磨砂与双主题语义变量 */
+
+.gc-anonymous-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--glass-panel, var(--surface));
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--text);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.gc-anonymous-banner[hidden] {
+  display: none;
+}
+
+.gc-anonymous-banner-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.gc-anonymous-alias-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.gc-anonymous-banner-sub {
+  color: var(--text2);
+  font-size: 12px;
+}
+
+.gc-inline-btn {
+  padding: 6px 12px;
+  min-height: 32px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition: background 160ms ease, border-color 160ms ease;
+}
+
+.gc-inline-btn:hover {
+  border-color: var(--accent);
+}
+
+.gc-inline-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.gc-inline-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.gc-inline-btn.danger {
+  color: var(--danger);
+}
+
+.gc-inline-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.anon-revealed-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--text3);
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+/* 设置面板中的群聊体验与成员区 */
+.gc-settings-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gc-settings-block[hidden] {
+  display: none;
+}
+
+.gc-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text2);
+  letter-spacing: 0.02em;
+}
+
+.gc-member-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gc-member-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+}
+
+.gc-member-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.gc-member-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gc-member-route-select {
+  max-width: 155px;
+  min-height: 30px;
+  padding: 3px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.gc-member-remove {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text3);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gc-member-remove:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: var(--border);
+}
+
+.gc-member-remove:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.gc-member-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gc-member-add-row select {
+  flex: 1;
+  min-height: 34px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.gc-scene-textarea {
+  width: 100%;
+  min-height: 62px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+  font-family: inherit;
+}
+
+.gc-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gc-hint {
+  font-size: 12px;
+  color: var(--text3);
+  line-height: 1.45;
+}
+
+/* 自由组局 & 各自整理记忆轻弹窗 */
+.gc-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(15, 12, 10, 0.45);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+}
+
+.gc-modal-overlay.active {
+  display: flex;
+}
+
+.gc-modal-card {
+  width: min(460px, 100%);
+  max-height: min(84vh, 680px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: var(--glass-popup, var(--surface));
+  border: 1px solid var(--border);
+  box-shadow: var(--glass-shadow, 0 18px 44px rgba(0, 0, 0, 0.24));
+  color: var(--text);
+  overflow: hidden;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.gc-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.gc-modal-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.gc-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.gc-picker-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gc-picker-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  min-height: 40px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+}
+
+.gc-picker-chip input {
+  accent-color: var(--accent);
+}
+
+.gc-picker-chip.selected {
+  border-color: var(--accent);
+}
+
+.gc-reflect-warn {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--text2);
+}
+
+.gc-reflect-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gc-reflect-item {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gc-reflect-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.gc-reflect-status {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text2);
+}
+
+.gc-reflect-status.failed {
+  color: var(--danger);
+}
+
+.gc-reflect-memories {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: var(--text2);
+  line-height: 1.5;
+}
+
+.gc-chapter-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.gc-chapter-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+@media (max-width: 768px) {
+  .gc-anonymous-banner {
+    padding: 8px 10px;
+    font-size: 12.5px;
+  }
+  .gc-inline-btn {
+    min-height: 40px;
+    padding: 8px 12px;
+  }
+  .gc-scene-textarea,
+  .gc-member-add-row select,
+  .gc-modal-body input,
+  .gc-modal-body select,
+  .gc-modal-body textarea {
+    font-size: 16px;
+  }
+}
+
+/* 新建群聊 / 各自整理记忆弹窗：表单控件沿用房间设置面板的同一套样式与主题变量，避免深色主题下露出浏览器默认白底控件。 */
+.gc-modal-card .field > label {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text2);
+  margin-bottom: 4px;
+}
+.gc-modal-card .field input:not([type="checkbox"]),
+.gc-modal-card .field textarea,
+.gc-modal-card .field select {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 16px;
+  font-family: inherit;
+  background: var(--bg);
+  color: var(--text);
+  outline: none;
+}
+.gc-modal-card .field textarea {
+  resize: vertical;
+  min-height: 72px;
+  line-height: 1.45;
+}
+.gc-modal-card .field input:focus-visible,
+.gc-modal-card .field textarea:focus-visible,
+.gc-modal-card .field select:focus-visible {
+  border-color: var(--accent);
+}
+.gc-modal-card .settings-inline-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+.gc-modal-head .close-btn {
+  min-width: 32px;
+  min-height: 32px;
+  background: none;
+  border: none;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  color: var(--text2);
+  touch-action: manipulation;
+}
+.gc-action-row > span:first-child {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text2);
+}

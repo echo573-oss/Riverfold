@@ -162,7 +162,23 @@ let crConnorName = '第二AI';
 // 新居民的显示名：来自房间成员投影与可单聊居民列表（服务端按居民登记给出），不按 ID 显示。
 const crResidentNames = {};
 
+// 给分文件的群聊模块（group-chat-upgrade.js）读当前房间与模型列表；这两个是脚本级 let 变量，不在 window 上。
+function crGetCurrentRoom() { return currentRoom; }
+function crGetChatroomModels() { return chatroomModels; }
+
+function crIsAnonymousSender(sender) {
+  return typeof sender === 'string' && sender.startsWith('anon:');
+}
+
+function crAnonymousAvatar(alias) {
+  if (typeof window !== 'undefined' && window.GroupChatUpgrade?.anonymousAvatarDataUrl) {
+    return window.GroupChatUpgrade.anonymousAvatarDataUrl(alias);
+  }
+  return crResidentInitialAvatar(alias || '匿名');
+}
+
 function crName(sender) {
+  if (crIsAnonymousSender(sender)) return sender.slice(5) || '匿名成员';
   return { user: crUserName || '我', aion: crAiName || 'AI', connor: crConnorName || '第二AI' }[sender]
     || crResidentNames[sender] || (crIsResident(sender) ? '居民' : sender);
 }
@@ -3072,9 +3088,13 @@ function renderModelOptions(selected) {
 function updateHeaderActions() {
   const isGroup = currentRoom && currentRoom.type === 'group';
   const manualMode = isGroup && chatroomReplyOrder === 'manual';
+  const anonActive = !!(isGroup && currentRoom?.group_options?.anonymous?.active);
   if (aiChatBtn) aiChatBtn.style.display = isGroup ? '' : 'none';
-  if (replyAionBtn) replyAionBtn.style.display = manualMode ? '' : 'none';
-  if (replyConnorBtn) replyConnorBtn.style.display = manualMode ? '' : 'none';
+  if (replyAionBtn) replyAionBtn.style.display = (manualMode && !anonActive) ? '' : 'none';
+  if (replyConnorBtn) replyConnorBtn.style.display = (manualMode && !anonActive) ? '' : 'none';
+  const reflectItem = document.getElementById('gcReflectPlusMenuItem');
+  if (reflectItem) reflectItem.style.display = isGroup ? '' : 'none';
+  if (typeof window !== 'undefined') window.GroupChatUpgrade?.syncRoomBanner?.(currentRoom);
 }
 
 // ══════════════════════════════════════════════════
@@ -3217,6 +3237,10 @@ async function crOpenResidentDirect(resident) {
 }
 
 async function createRoom(type, resident = '') {
+  if (type === 'group' && !resident && typeof window !== 'undefined' && window.GroupChatUpgrade?.openCreateGroupDialog) {
+    const opened = await window.GroupChatUpgrade.openCreateGroupDialog();
+    if (opened) return;
+  }
   if (type === 'connor_1v1' && !resident) {
     const candidates = await crDirectCandidates();
     if (candidates.some(candidate => crIsResident(candidate.id))) {
@@ -3716,7 +3740,7 @@ function crMsgSelector(msgId) {
 const CR_LEGACY_COMMAND_SYSTEM_NOTICE_RE = /^(?:🎵\s+.+点了一首|(?:⏰|📅|👀)\s*【[^】]+】设定了|📊\s+.+查看了用户动态|💾\s+.+记住了)/;
 
 function crIsAiSender(sender) {
-  return sender === 'aion' || sender === 'connor' || crIsResident(sender);
+  return sender === 'aion' || sender === 'connor' || crIsResident(sender) || (typeof sender === 'string' && sender.startsWith('anon:'));
 }
 
 function crSystemNoticeAfterMsgId(m) {
@@ -4042,10 +4066,14 @@ function crIsResident(sender) {
 }
 
 function crSenderClass(sender) {
+  if (typeof sender === 'string' && sender.startsWith('anon:')) return 'resident anonymous';
   return crIsResident(sender) ? 'resident' : sender;
 }
 
 function crSenderAvatar(sender) {
+  if (typeof sender === 'string' && sender.startsWith('anon:')) {
+    return typeof crAnonymousAvatar === 'function' ? crAnonymousAvatar(sender.slice(5)) : crResidentInitialAvatar(sender.slice(5));
+  }
   if (crIsResident(sender)) {
     const skinned = typeof window !== 'undefined' ? window.AionSkin?.getAvatar(sender, '') : '';
     return skinned || crResidentInitialAvatar(sender);
@@ -4258,10 +4286,13 @@ function crMsgSenderLineHtml(sender, name, msgId, msg = null, opts = {}) {
     ? `<button class="memory-record-hint" onclick="event.stopPropagation();crShowMemoryRecordCard('${msgId}')" title="已记录到记忆库">💡</button>`
     : '';
   const starBadge = starred ? '<span class="msg-star-badge">✨</span>' : '';
+  const revealedTag = msg?.revealed_anonymous_alias
+    ? `<span class="anon-revealed-tag">曾 ${esc(msg.revealed_anonymous_alias)}</span>`
+    : '';
   if (sender !== 'user') {
-    return `<div class="sender-line"><span class="sender-label ${crSenderClass(sender)}">${esc(name)}</span>${reasoningHtml}${timeHtml}${menuHtml}${feedbackHtml}${ttsHtml}${memoryHtml}${starBadge}</div>`;
+    return `<div class="sender-line"><span class="sender-label ${crSenderClass(sender)}">${esc(name)}</span>${revealedTag}${reasoningHtml}${timeHtml}${menuHtml}${feedbackHtml}${ttsHtml}${memoryHtml}${starBadge}</div>`;
   }
-  return `<div class="sender-line user-line">${menuHtml}${timeHtml}<span class="sender-label user">${esc(name)}</span>${starBadge}</div>`;
+  return `<div class="sender-line user-line">${menuHtml}${timeHtml}${revealedTag}<span class="sender-label user">${esc(name)}</span>${starBadge}</div>`;
 }
 
 function crEnsureMsgMenu(row, sender, msgId) {
@@ -4571,9 +4602,14 @@ function msgHTML(m, nextMessage = null) {
     </div>`;
   }
 
-  const name = crName(sender);
-  const avatar = crSenderAvatar(sender);
   const isUser = sender === 'user';
+  const isAnonSender = typeof sender === 'string' && sender.startsWith('anon:');
+  const name = (isUser && m.anonymous && m.anonymous_alias)
+    ? `${m.anonymous_alias}（你）`
+    : (m.anonymous_alias && isAnonSender ? m.anonymous_alias : crName(sender));
+  const avatar = (isUser && m.anonymous && m.anonymous_alias)
+    ? (typeof crAnonymousAvatar === 'function' ? crAnonymousAvatar(m.anonymous_alias) : crSenderAvatar(sender))
+    : crSenderAvatar(sender);
   const originalRaw = m.content || '';
   const inlineToy = !isUser && window.SystemNoticeUI?.splitInlineToyCommands?.(originalRaw);
   const messageAttachments = crWithWishFallbackAttachments(m);
@@ -5551,7 +5587,10 @@ function crHandleReplyFailure(data) {
 function handleSSE(data) {
   const prefix = /^(aion|connor|resident)_/.exec(data.type)?.[1];
   // 新居民的流事件统一用 resident_ 前缀，是谁在说看事件里的 sender；认不出的居民事件不处理。
-  const sender = prefix === 'resident' ? (crIsResident(data.sender) ? data.sender : '') : prefix;
+  // 匿名讨论未揭晓时，服务端把所有居民的流事件统一成 resident_ 前缀、sender 为 anon:代号。
+  const sender = prefix === 'resident'
+    ? ((crIsResident(data.sender) || crIsAnonymousSender(data.sender)) ? data.sender : '')
+    : prefix;
   if (prefix === 'resident' && !sender) return;
   if (sender) {
     if (data.type.endsWith('_start')) crSseMessageIds[sender] = data.id;
@@ -5644,6 +5683,22 @@ function handleSSE(data) {
           && !document.querySelector(`[data-msg-id="${data.message.id}"]`)) {
         appendMessage(data.message);
       }
+      break;
+    case 'connor_skipped':
+    case 'aion_skipped':
+    case 'resident_skipped':
+      pendingStreamSender = null;
+      pendingStreamId = null;
+      discardStreamingBubble();
+      break;
+    case 'independent_start':
+      appendAiChatStatus(`🔒 独立作答中… (0/${data.total || 0})`);
+      break;
+    case 'independent_progress':
+      appendAiChatStatus(`🔒 独立作答中… (${data.completed || 0}/${data.total || 0} 完成)`);
+      break;
+    case 'independent_reveal':
+      removeAiChatStatus();
       break;
     case 'round_start':
       appendAiChatStatus(`AI 互聊 第 ${data.round}/${data.total} 轮`);
@@ -5752,7 +5807,7 @@ async function triggerAiChat() {
 async function triggerReplyOnce(speaker) {
   if (!crRequireModels()) return;
   if (!currentRoom || currentRoom.type !== 'group' || isSending || isAiChatting || isReplyOnce) return;
-  if (!['aion', 'connor'].includes(speaker)) return;
+  if (!speaker || speaker === 'user') return;
   if (typeof crHistoryPager !== 'undefined' && crHistoryPager?.hasNewer) {
     const targetRoomId = currentRoom.id;
     const ok = await crHistoryPager.ensureLatestBeforeAction();
@@ -5958,6 +6013,7 @@ function crPopulateSettings(room, cfg = {}) {
       ? room.include_peer_dm
       : room?.include_cross_messages !== false;
   }
+  if (typeof window !== 'undefined') window.GroupChatUpgrade?.renderGroupSettings?.(room);
 }
 
 async function openSettings() {
@@ -6315,13 +6371,21 @@ async function saveSettings() {
   const ambient = crAmbientReadInputs();
   const chatOnly = crRoomAccess(currentRoom) === 'chat';
   const contextLimit = parseInt(document.getElementById('setContextLimit').value) || 30;
-  const payload = chatOnly ? { context_limit: contextLimit } : {
+  const groupUpgradeInputs = (currentRoom?.type === 'group' && typeof window !== 'undefined' && window.GroupChatUpgrade?.readGroupSettingsInputs)
+    ? window.GroupChatUpgrade.readGroupSettingsInputs()
+    : {};
+  const payload = chatOnly ? {
+      context_limit: contextLimit,
+      ...(currentRoom?.type === 'group'
+        ? { ai_chat_rounds: parseInt(document.getElementById('setAiRounds').value) || 1, ...groupUpgradeInputs }
+        : {}),
+  } : {
       context_limit: contextLimit,
       ai_chat_rounds: parseInt(document.getElementById('setAiRounds').value) || 1,
       include_cross_messages: !!document.getElementById('setIncludeCrossMessages')?.checked,
       ...(currentRoom?.type === 'connor_1v1'
         ? { include_peer_dm: !!document.getElementById('setIncludePeerDm')?.checked }
-        : {}),
+        : groupUpgradeInputs),
       aion_model: nextAionModel,
       connor_model: nextConnorModel,
       tts_enabled: !!document.getElementById('setTtsEnabled').checked,
@@ -6342,9 +6406,11 @@ async function saveSettings() {
       // 超时可能发生在服务器已落盘之后；只读核对避免误报失败。
       const checked = await api(`/rooms/${roomId}/settings`, { timeoutMs: 8000 }).catch(() => null);
       if (!checked || !Object.entries(payload).every(([key, value]) =>
-        (key === 'context_limit' || key === 'ai_chat_rounds' || key === 'include_cross_messages' || key === 'include_peer_dm'
-          ? checked.room?.[key]
-          : checked.config?.[key]) === value)) {
+        (key === 'speak_mode' || key === 'length_preset' || key === 'scene_context'
+          ? checked.room?.group_options?.[key]
+          : (key === 'context_limit' || key === 'ai_chat_rounds' || key === 'include_cross_messages' || key === 'include_peer_dm'
+            ? checked.room?.[key]
+            : checked.config?.[key])) === value)) {
         throw saveError;
       }
       result = { ok: true, ...checked };
@@ -7220,6 +7286,12 @@ function connectWS() {
         // 居民改名、停用或重新入住：重读房间列表，成员名字跟着更新。
         if (data.type === 'chatroom_room_deleted' && data.data?.id) window.AionOfflineChat?.remove('room:' + data.data.id);
         loadRooms();
+      } else if (data.type === 'chatroom_anonymous_revealed' && data.data) {
+        if (currentRoom?.id === data.data.room_id) {
+          if (data.data.group_options) currentRoom.group_options = data.data.group_options;
+          if (typeof window !== 'undefined') window.GroupChatUpgrade?.syncRoomBanner?.(currentRoom);
+          selectRoom(currentRoom.id);
+        }
       } else if (data.type === 'chatroom_room_updated' && data.data) {
         rooms = rooms.map(room => room.id === data.data.id ? { ...room, ...data.data } : room);
         if (currentRoom?.id === data.data.id) {
@@ -7227,6 +7299,7 @@ function connectWS() {
           if (data.data.title != null && typeof roomTitleEl !== 'undefined' && roomTitleEl) {
             roomTitleEl.textContent = currentRoom.title;
           }
+          updateHeaderActions();
           if (document.getElementById('settingsOverlay').classList.contains('active') && !crSettingsDirtyAt) {
             const crossToggle = document.getElementById('setIncludeCrossMessages');
             if (crossToggle) crossToggle.checked = currentRoom.include_cross_messages !== false;
@@ -7236,6 +7309,7 @@ function connectWS() {
                 ? currentRoom.include_peer_dm
                 : currentRoom.include_cross_messages !== false;
             }
+            if (typeof window !== 'undefined') window.GroupChatUpgrade?.renderGroupSettings?.(currentRoom);
           }
         }
         renderRoomList();

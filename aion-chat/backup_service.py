@@ -99,6 +99,8 @@ EXTRA_FILES = (
     "agent_delegation/config.json",
     # 居民登记与库里的成员、署名成对：缺了它，引用新居民的房间恢复后会被拒绝。
     "residents.json",
+    # 群聊房间级体验设置（发言模式、篇幅、背景说明、匿名状态与整理锚点）。
+    "group_room_options.json",
 )
 # 目录按重要度从高到低排列，受 MAX_BUNDLE_BYTES 总预算约束（不纳入可再生缓存目录与密钥目录）。
 # 其中包含受管 SQLite 数据库的目录（如 album/），数据库本体由 EXTRA_DBS 走在线快照，打包目录时自动跳过裸库与副文件。

@@ -1,0 +1,160 @@
+{
+  "routes": {
+    "api": "MiniMax M4",
+    "codex": "Codex-5.6-Sol"
+  },
+  "errors": [],
+  "anonymous": {
+    "pre_anon_turns": [
+      {
+        "actor": "1b6f0c2e-4a1d-4c3b-9e5f-7a8b9c0d1e2f",
+        "model": "MiniMax M4",
+        "ephemeral": false,
+        "reply_excerpt": "我是青柚，来和大家打个招呼。青柚收工"
+      },
+      {
+        "actor": "2c7a1d3f-5b2e-4d4c-8f6a-8b9c0d1e2f3a",
+        "model": "Codex-5.6-Sol",
+        "ephemeral": false,
+        "reply_excerpt": "我是墨竹，愿今夜与诸位静谈几页心事，墨竹落笔"
+      }
+    ],
+    "anon_turn_checks": {
+      "2c7a1d3f-5b2e-4d4c-8f6a-8b9c0d1e2f3a": {
+        "ephemeral_session": true,
+        "has_anonymous_note": true,
+        "owner_alias_singled_out": false,
+        "owner_question_under_alias": true,
+        "current_user_label_present": false,
+        "other_anon_reply_labelled_real_name": false,
+        "other_anon_reply_under_alias": false,
+        "reply_excerpt": "我更偏爱看书，因为周末难得能把喧闹关在门外，安静走进另一重天地。墨竹落笔"
+      },
+      "1b6f0c2e-4a1d-4c3b-9e5f-7a8b9c0d1e2f": {
+        "ephemeral_session": true,
+        "has_anonymous_note": true,
+        "owner_alias_singled_out": false,
+        "owner_question_under_alias": true,
+        "current_user_label_present": false,
+        "other_anon_reply_labelled_real_name": false,
+        "other_anon_reply_under_alias": true,
+        "reply_excerpt": "我选爬山，因为山风能把一周的疲惫吹散，还能换个视角看世界。青柚收工"
+      }
+    },
+    "anon_codex_threads_started": 1,
+    "anon_db_rows_real_senders": [
+      "1b6f0c2e-4a1d-4c3b-9e5f-7a8b9c0d1e2f",
+      "2c7a1d3f-5b2e-4d4c-8f6a-8b9c0d1e2f3a"
+    ],
+    "sse_leaked_event_types": [],
+    "ws_leaked_frame_types": [],
+    "ws_anon_frames_checked": 3,
+    "after_reveal_turns": [
+      {
+        "actor": "1b6f0c2e-4a1d-4c3b-9e5f-7a8b9c0d1e2f",
+        "ephemeral": false,
+        "sees_reveal_summary": true,
+        "reply_excerpt": "我刚才没留下猜测，所以谈不上猜对，不过揭晓的结果并不意外。青柚收工"
+      },
+      {
+        "actor": "2c7a1d3f-5b2e-4d4c-8f6a-8b9c0d1e2f3a",
+        "ephemeral": false,
+        "sees_reveal_summary": true,
+        "reply_excerpt": "我也未曾落下猜测，不过青柚选择山风，确实很合她的明朗气息，墨竹落笔"
+      }
+    ],
+    "after_reveal_sse_real_senders": [
+      "1b6f0c2e-4a1d-4c3b-9e5f-7a8b9c0d1e2f",
+      "2c7a1d3f-5b2e-4d4c-8f6a-8b9c0d1e2f3a"
+    ],
+    "listed_after_reveal_senders": [
+      "1b6f0c2e-4a1d-4c3b-9e5f-7a8b9c0d1e2f",
+      "2c7a1d3f-5b2e-4d4c-8f6a-8b9c0d1e2f3a"
+    ],
+    "aliases": {
+      "api": "匿名A",
+      "codex": "匿名B",
+      "owner": "匿名C"
+    }
+  },
+  "independent": {
+    "turn_checks": {
+      "2c7a1d3f-5b2e-4d4c-8f6a-8b9c0d1e2f3a": {
+        "ephemeral_session": true,
+        "has_independent_note": true,
+        "sees_question": true,
+        "sees_other_answer": false,
+        "sees_other_tag": false,
+        "reply_excerpt": "我选 73，因为它像读到一本书的七成处，已见脉络，却仍留着三分期待。墨竹落笔"
+      },
+      "1b6f0c2e-4a1d-4c3b-9e5f-7a8b9c0d1e2f": {
+        "ephemeral_session": true,
+        "has_independent_note": true,
+        "sees_question": true,
+        "sees_other_answer": false,
+        "sees_other_tag": false,
+        "reply_excerpt": "我选 37，因为它足够具体，又保留了一点随性的趣味。青柚收工"
+      }
+    },
+    "event_types": [
+      "independent_start",
+      "independent_progress",
+      "independent_progress",
+      "resident_done",
+      "debug",
+      "resident_done",
+      "debug",
+      "independent_reveal"
+    ],
+    "chunk_events_before_reveal": 0,
+    "saved_answers": {
+      "api": "我选 37，因为它足够具体，又保留了一点随性的趣味。青柚收工",
+      "codex": "我选 73，因为它像读到一本书的七成处，已见脉络，却仍留着三分期待。墨竹落笔"
+    },
+    "codex_threads_started": 1,
+    "seconds": 7.1
+  },
+  "all_turns": [
+    {
+      "actor": "api",
+      "model": "MiniMax M4",
+      "ephemeral": false
+    },
+    {
+      "actor": "codex",
+      "model": "Codex-5.6-Sol",
+      "ephemeral": false
+    },
+    {
+      "actor": "codex",
+      "model": "Codex-5.6-Sol",
+      "ephemeral": true
+    },
+    {
+      "actor": "api",
+      "model": "MiniMax M4",
+      "ephemeral": true
+    },
+    {
+      "actor": "api",
+      "model": "MiniMax M4",
+      "ephemeral": false
+    },
+    {
+      "actor": "codex",
+      "model": "Codex-5.6-Sol",
+      "ephemeral": false
+    },
+    {
+      "actor": "codex",
+      "model": "Codex-5.6-Sol",
+      "ephemeral": true
+    },
+    {
+      "actor": "api",
+      "model": "MiniMax M4",
+      "ephemeral": true
+    }
+  ],
+  "codex_thread_ids_unique": true
+}

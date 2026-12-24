@@ -5,6 +5,8 @@ import resident_scenes as scenes
 import resident_runtime
 import resident_memory
 import group_turns
+import group_room_options
+import group_anonymous
 import memory_store
 from memory_store import ROOM_TABLE, ROOM_SCOPE, legacy_source_selection, source_rows
 from toy_profiles import allow_legacy as allow_legacy_toy, state as toy_selection_state
@@ -47,7 +49,7 @@ from text_command_logging import (
     finalize_text_command_records,
 )
 from reply_timing import model_started
-from generation_control import (cancellable, cancel_generation, generation_status, GenerationQueue, spawn_generation_task, current_generation)
+from generation_control import (cancellable, cancel_generation, generation_status, GenerationQueue, spawn_generation_task, current_generation, has_active_generation)
 from cancelled_reply import save_cancelled_replies
 from active_window_state import record_chatroom_active
 from ai_providers import stream_ai, CLI_STATUS_PREFIX, model_chat_idle_timeout
@@ -398,6 +400,19 @@ def _chatroom_reply_failure_text(sender: str, reason: str | None = None) -> str:
     return f"{label} 本次回复失败：{detail}"
 
 
+def _active_anonymous_alias(room_id: str, sender: str) -> str | None:
+    """匿名讨论未揭晓时这位居民的代号；不在匿名中或是主人/系统时返回 None。"""
+    if not room_id or sender in ("user", "system"):
+        return None
+    try:
+        session = group_anonymous.get_active_session(room_id)
+    except Exception:
+        return None
+    if not session:
+        return None
+    return str((session.get("aliases") or {}).get(sender) or "匿名成员")
+
+
 async def _save_chatroom_reply_failure(
     room_id: str,
     sender: str,
@@ -412,7 +427,13 @@ async def _save_chatroom_reply_failure(
     失败提示本身也写不进去时（库不可用、补读登记失败），照样把失败告诉客户端：message 为空，
     客户端在本地留一条失败提示，回复不会静默停住；撤权与成员变化仍按原规则向上抛出。
     """
-    content = _chatroom_reply_failure_text(sender, reason)
+    anon_alias = _active_anonymous_alias(room_id, sender)
+    if anon_alias:
+        # 匿名讨论未揭晓：失败提示也进模型上下文与界面，只写代号，不带真实名字与线路报错细节。
+        print(f"[CHATROOM] 匿名讨论中 {sender} 回复失败：{reason}")
+        content = f"{anon_alias} 本次没有成功返回回复，请重试。"
+    else:
+        content = _chatroom_reply_failure_text(sender, reason)
     partial_text = _visible_chatroom_text(KnownCommandStreamFilter().feed(partial_text)).strip()
     if partial_text:
         content = f"{partial_text}\n\n[{content}]"
@@ -3156,17 +3177,21 @@ async def _maybe_handle_connor_browser_context(
 async def _call_room_context_builder(builder, *args, toc_meta: dict, recall_trace=None, participants=None, **kwargs):
     try:
         sig = inspect.signature(builder)
-        accepts_meta = "toc_refresh_out" in sig.parameters
-        accepts_trace = "recall_trace" in sig.parameters
-        accepts_participants = "participants" in sig.parameters
+        params = sig.parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
     except (TypeError, ValueError):
-        accepts_meta = accepts_trace = accepts_participants = False
-    if accepts_meta:
+        params = {}
+        has_var_kw = False
+    if "toc_refresh_out" in params:
         kwargs["toc_refresh_out"] = toc_meta
-    if accepts_trace and recall_trace is not None:
+    if "recall_trace" in params and recall_trace is not None:
         kwargs["recall_trace"] = recall_trace
-    if accepts_participants and participants is not None:
+    if "participants" in params and participants is not None:
         kwargs["participants"] = participants
+    if not has_var_kw:
+        for opt_key in ("max_seq", "independent_mode", "allow_pass", "anonymous_session"):
+            if opt_key in kwargs and opt_key not in params:
+                kwargs.pop(opt_key, None)
     return await builder(*args, **kwargs)
 
 
@@ -3572,6 +3597,11 @@ class RoomCreate(BaseModel):
     include_peer_dm: bool = True
     # 单聊对象：居民的稳定 ID；空着沿用旧客户端的写法，即原第二槽。
     resident: str = ""
+    # 群聊初始居民 ID 列表；None 沿用默认原两人。
+    members: Optional[List[str]] = None
+    speak_mode: Optional[str] = None
+    length_preset: Optional[str] = None
+    scene_context: Optional[str] = None
 
 
 class RoomUpdate(BaseModel):
@@ -3583,6 +3613,20 @@ class RoomUpdate(BaseModel):
     ai_chat_rounds: Optional[int] = None
     include_cross_messages: Optional[bool] = None
     include_peer_dm: Optional[bool] = None
+    speak_mode: Optional[str] = None
+    length_preset: Optional[str] = None
+    scene_context: Optional[str] = None
+
+
+class MemberAdd(BaseModel):
+    member_id: str
+    model: str = ""
+    persona: str = ""
+
+
+class MemberOverrideUpdate(BaseModel):
+    model: Optional[str] = None
+    persona: Optional[str] = None
 
 
 class IntimacyToggle(BaseModel):
@@ -3674,6 +3718,17 @@ class MsgRegenerate(BaseModel):
 
 
 class DigestTrigger(BaseModel):
+    connor_model: Optional[str] = None
+
+
+class ReflectMemoriesRequest(BaseModel):
+    scope_mode: str = "since_last"  # "since_last" | "recent" | "range"
+    recent_count: int = 40
+    start_msg_id: Optional[str] = None
+    end_msg_id: Optional[str] = None
+    chapter_ids: Optional[List[str]] = None
+    actors: Optional[List[str]] = None
+    model: Optional[str] = None
     connor_model: Optional[str] = None
 
 
@@ -3835,6 +3890,9 @@ class ChatroomSettingsUpdate(ConfigUpdate):
     ai_chat_rounds: Optional[int] = None
     include_cross_messages: Optional[bool] = None
     include_peer_dm: Optional[bool] = None
+    speak_mode: Optional[str] = None
+    length_preset: Optional[str] = None
+    scene_context: Optional[str] = None
 
 
 def _apply_config_update(cfg: dict, body: ConfigUpdate, *, include_models: bool = True) -> dict:
@@ -4039,9 +4097,13 @@ async def list_rooms():
         rows = await cur.fetchall()
         result = []
         for r in rows:
+            try:
+                cur_roster = await scenes.roster(db, r["id"])
+            except residents.IdentityError:
+                cur_roster = None
             item = _room_with_model_defaults({**dict(r), **await _legacy_fields_or_blank(db, r["id"])}, cfg)
             item["context_limit"] = item.get("context_minutes", 30)
-            result.append(item)
+            result.append(_attach_group_metadata(item, cur_roster))
         return result
 
 
@@ -4051,6 +4113,384 @@ async def list_direct_residents():
     keys = [r.id for r in residents.DIRECTORY.active() if r.id != residents.PRIMARY]
     labels = _member_labels(keys)
     return [{"id": key, "name": labels[key]} for key in keys]
+
+
+@router.get("/group-candidates")
+async def list_group_candidates():
+    """所有可以加入群聊的在住居民（含原两人与所有新居民），给自由组局与成员管理用。"""
+    cfg = load_chatroom_config()
+    active_list = list(residents.DIRECTORY.active())
+    labels = _member_labels([r.id for r in active_list])
+    result = []
+    for rec in active_list:
+        default_route = (
+            (cfg.get("aion_model") or "").strip() if rec.id == residents.PRIMARY
+            else ((cfg.get("connor_model") or "").strip() or "Codex") if rec.id == residents.COMPANION
+            else rec.route
+        )
+        result.append({
+            "id": rec.id,
+            "name": labels[rec.id],
+            "is_legacy": rec.id in residents.LEGACY_IDS,
+            "route": default_route,
+        })
+    return result
+
+
+def _group_options_projection(room_id: str, room_type: str, participant_ids=None) -> dict:
+    if room_type != scenes.GROUP:
+        return {}
+    raw = group_room_options.get_room_options(room_id)
+    proj = group_room_options.public_room_options(raw)
+    proj["anonymous"] = group_anonymous.public_anonymous_state(raw, participant_ids)
+    return proj
+
+
+def _attach_group_metadata(room: dict, current_roster: scenes.Roster | None = None) -> dict:
+    if room.get("type") != scenes.GROUP:
+        return room
+    out = dict(room)
+    participant_ids = current_roster.ids if current_roster else None
+    out["group_options"] = _group_options_projection(room["id"], room["type"], participant_ids)
+    if current_roster is not None:
+        speakers = current_roster.speakers
+        labels = _member_labels(speakers)
+        out["current_speakers"] = [{"id": key, "name": labels[key]} for key in speakers]
+    return out
+
+
+async def _room_members_payload(db, room_id: str) -> dict:
+    current = await scenes.roster(db, room_id)
+    cfg = load_chatroom_config()
+    seen_ids = list(dict.fromkeys([
+        *(s.member for s in current.stints),
+        *(r.id for r in residents.DIRECTORY.active()),
+    ]))
+    labels = _member_labels(seen_ids)
+    current_map = {s.member: s for s in current.current}
+    members = []
+    for stint in current.current:
+        if stint.member == scenes.OWNER:
+            continue
+        rec = residents.DIRECTORY.history(stint.member)
+        members.append({
+            "id": stint.member,
+            "name": labels[stint.member],
+            "active": rec.active,
+            "current": True,
+            "position": stint.position,
+            "joined_seq": stint.joined_seq,
+            "model": stint.model,
+            "persona": stint.persona,
+            "is_legacy": stint.member in residents.LEGACY_IDS,
+            "default_route": (
+                (cfg.get("aion_model") or "").strip() if stint.member == residents.PRIMARY
+                else ((cfg.get("connor_model") or "").strip() or "Codex") if stint.member == residents.COMPANION
+                else rec.route
+            ),
+        })
+    available = []
+    for rec in residents.DIRECTORY.active():
+        available.append({
+            "id": rec.id,
+            "name": labels[rec.id],
+            "is_legacy": rec.id in residents.LEGACY_IDS,
+            "in_room": rec.id in current_map,
+            "route": (
+                (cfg.get("aion_model") or "").strip() if rec.id == residents.PRIMARY
+                else ((cfg.get("connor_model") or "").strip() or "Codex") if rec.id == residents.COMPANION
+                else rec.route
+            ),
+        })
+    return {
+        "room_id": room_id,
+        "kind": current.kind,
+        "version": current.version,
+        "members": members,
+        "available": available,
+        "current_speakers": [{"id": key, "name": labels[key]} for key in current.speakers],
+    }
+
+
+@router.get("/rooms/{room_id}/members")
+async def get_room_members(room_id: str):
+    async with get_db() as db:
+        row = await (await db.execute("SELECT id FROM chatroom_rooms WHERE id=?", (room_id,))).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="房间不存在")
+        try:
+            return await _room_members_payload(db, room_id)
+        except residents.IdentityError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/rooms/{room_id}/members")
+async def add_room_member(room_id: str, body: MemberAdd):
+    member_id = str(body.member_id or "").strip()
+    if not member_id or member_id == scenes.OWNER:
+        raise HTTPException(status_code=400, detail="请选择一位在住居民")
+    async with get_db() as db:
+        await db.execute("BEGIN IMMEDIATE")
+        try:
+            row = await (await db.execute("SELECT id, type FROM chatroom_rooms WHERE id=?", (room_id,))).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="房间不存在")
+            if row[1] != scenes.GROUP:
+                raise HTTPException(status_code=400, detail="只有群聊可以增减成员")
+            current = await scenes.roster(db, room_id)
+            if member_id in current.ids:
+                raise HTTPException(status_code=409, detail="这位居民已经在这个群聊里了")
+            model = str(body.model or "").strip()
+            if model and member_id not in residents.LEGACY_IDS:
+                resident_runtime.require_companion_route(model)
+            await scenes.join(db, room_id, member_id, model=model, persona=str(body.persona or ""))
+            payload = await _room_members_payload(db, room_id)
+            fields = await _legacy_fields_or_blank(db, room_id)
+            await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (time.time(), room_id))
+            await db.commit()
+        except HTTPException:
+            await db.rollback()
+            raise
+        except (residents.IdentityError, resident_runtime.RouteError) as exc:
+            await db.rollback()
+            raise HTTPException(status_code=400, detail=str(exc))
+    group_anonymous.ensure_member_alias(room_id, member_id)
+    native_working_memory.clear("room", room_id)
+    group_options = _group_options_projection(room_id, scenes.GROUP, ("user", *(m["id"] for m in payload["members"])))
+    await manager.broadcast({"type": "chatroom_room_updated", "data": {
+        "id": room_id, **fields, "current_speakers": payload["current_speakers"], "group_options": group_options,
+    }})
+    return {"ok": True, **payload, "group_options": group_options}
+
+
+@router.delete("/rooms/{room_id}/members/{member_id}")
+async def remove_room_member(room_id: str, member_id: str):
+    target = str(member_id or "").strip()
+    if not target or target == scenes.OWNER:
+        raise HTTPException(status_code=400, detail="不能移除当前用户")
+    async with get_db() as db:
+        await db.execute("BEGIN IMMEDIATE")
+        try:
+            row = await (await db.execute("SELECT id, type FROM chatroom_rooms WHERE id=?", (room_id,))).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="房间不存在")
+            if row[1] != scenes.GROUP:
+                raise HTTPException(status_code=400, detail="只有群聊可以增减成员")
+            current = await scenes.roster(db, room_id)
+            if target not in current.ids:
+                raise HTTPException(status_code=404, detail="这位居民不在当前群聊中")
+            remaining_ai = [s.member for s in current.current if s.member not in (scenes.OWNER, target)]
+            if not remaining_ai:
+                raise HTTPException(status_code=400, detail="群聊至少保留一位居民")
+            await scenes.leave(db, room_id, target)
+            payload = await _room_members_payload(db, room_id)
+            fields = await _legacy_fields_or_blank(db, room_id)
+            await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (time.time(), room_id))
+            await db.commit()
+        except HTTPException:
+            await db.rollback()
+            raise
+        except residents.IdentityError as exc:
+            await db.rollback()
+            raise HTTPException(status_code=400, detail=str(exc))
+    native_working_memory.clear("room", room_id)
+    group_options = _group_options_projection(room_id, scenes.GROUP, ("user", *(m["id"] for m in payload["members"])))
+    await manager.broadcast({"type": "chatroom_room_updated", "data": {
+        "id": room_id, **fields, "current_speakers": payload["current_speakers"], "group_options": group_options,
+    }})
+    return {"ok": True, **payload, "group_options": group_options}
+
+
+@router.patch("/rooms/{room_id}/members/{member_id}")
+async def update_room_member_override(room_id: str, member_id: str, body: MemberOverrideUpdate):
+    target = str(member_id or "").strip()
+    if not target or target == scenes.OWNER:
+        raise HTTPException(status_code=400, detail="不支持修改该成员覆盖")
+    async with get_db() as db:
+        await db.execute("BEGIN IMMEDIATE")
+        try:
+            row = await (await db.execute("SELECT id, type FROM chatroom_rooms WHERE id=?", (room_id,))).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="房间不存在")
+            current = await scenes.roster(db, room_id)
+            if target not in current.ids:
+                raise HTTPException(status_code=404, detail="这位居民不在当前群聊中")
+            model_val = body.model.strip() if body.model is not None else None
+            if model_val and (target not in residents.LEGACY_IDS or not resident_runtime.legacy_scene(current)):
+                resident_runtime.require_companion_route(model_val)
+            await scenes.set_override(db, room_id, target, model=model_val, persona=body.persona)
+            payload = await _room_members_payload(db, room_id)
+            fields = await _legacy_fields_or_blank(db, room_id)
+            await db.commit()
+        except HTTPException:
+            await db.rollback()
+            raise
+        except (residents.IdentityError, resident_runtime.RouteError) as exc:
+            await db.rollback()
+            raise HTTPException(status_code=400, detail=str(exc))
+    native_working_memory.clear("room", room_id)
+    await manager.broadcast({"type": "chatroom_room_updated", "data": {
+        "id": room_id, **fields, "current_speakers": payload["current_speakers"],
+    }})
+    return {"ok": True, **payload}
+
+
+async def _room_current_max_seq(db) -> int:
+    row = await (await db.execute("SELECT value FROM chatroom_message_seq WHERE id = 1")).fetchone()
+    return int(row[0]) if row and row[0] is not None else 0
+
+
+@router.get("/rooms/{room_id}/anonymous")
+async def get_room_anonymous(room_id: str):
+    async with get_db() as db:
+        row = await (await db.execute("SELECT id, type FROM chatroom_rooms WHERE id=?", (room_id,))).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="房间不存在")
+        if row[1] != scenes.GROUP:
+            raise HTTPException(status_code=400, detail="只有群聊支持匿名模式")
+        cur_roster = await scenes.roster(db, room_id)
+    opt = group_room_options.get_room_options(room_id)
+    return {
+        "room_id": room_id,
+        "anonymous": group_anonymous.public_anonymous_state(opt, cur_roster.ids),
+        "history": opt.get("anonymous_history") or [],
+    }
+
+
+@router.post("/rooms/{room_id}/anonymous/start")
+async def start_room_anonymous(room_id: str):
+    async with get_db() as db:
+        row = await (await db.execute("SELECT id, type FROM chatroom_rooms WHERE id=?", (room_id,))).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="房间不存在")
+        if row[1] != scenes.GROUP:
+            raise HTTPException(status_code=400, detail="只有群聊支持匿名模式")
+        cur_roster = await scenes.roster(db, room_id)
+        max_seq = await _room_current_max_seq(db)
+    if group_anonymous.get_active_session(room_id):
+        raise HTTPException(status_code=409, detail="这个群聊已经在匿名讨论中")
+    if has_active_generation("chatroom", room_id):
+        # 正在回复的那一位已经以真实身份出现在输入提示里，此时开启会让它的代号与真实身份对上。
+        raise HTTPException(status_code=409, detail="有人正在回复，等这一轮说完再开启匿名")
+    try:
+        session = group_anonymous.start_anonymous(room_id, cur_roster.ids, max_seq)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    native_working_memory.clear("room", room_id)
+    opt = group_room_options.get_room_options(room_id)
+    public_view = group_anonymous.public_anonymous_state(opt, cur_roster.ids)
+    # 这条系统提示会进所有居民的上下文：只说规则，不写主人的代号（主人的代号只在本人界面横幅与提示里显示）。
+    notice = await _chatroom_sys_msg(
+        room_id,
+        "🎭 已开启匿名讨论模式：所有参与者均以匿名代号发言，结束匿名后可揭晓真实身份。",
+    )
+    group_options = _group_options_projection(room_id, scenes.GROUP, cur_roster.ids)
+    await manager.broadcast({"type": "chatroom_room_updated", "data": {
+        "id": room_id, "group_options": group_options,
+    }})
+    return {"ok": True, "anonymous": public_view, "group_options": group_options, "notice": notice, "session_id": session["session_id"]}
+
+
+@router.post("/rooms/{room_id}/anonymous/reveal")
+async def reveal_room_anonymous(room_id: str):
+    async with get_db() as db:
+        row = await (await db.execute("SELECT id, type FROM chatroom_rooms WHERE id=?", (room_id,))).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="房间不存在")
+        if row[1] != scenes.GROUP:
+            raise HTTPException(status_code=400, detail="只有群聊支持匿名模式")
+        cur_roster = await scenes.roster(db, room_id)
+        max_seq = await _room_current_max_seq(db)
+    try:
+        record = group_anonymous.reveal_anonymous(room_id, max_seq)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    native_working_memory.clear("room", room_id)
+    all_ids = list(dict.fromkeys([*cur_roster.ids, *record["aliases"].keys()]))
+    labels = _member_labels(all_ids)
+    summary = group_anonymous.format_reveal_summary(record["aliases"], labels)
+    notice = await _chatroom_sys_msg(room_id, summary)
+    group_options = _group_options_projection(room_id, scenes.GROUP, cur_roster.ids)
+    reveal_payload = {
+        "room_id": room_id,
+        "session_id": record["session_id"],
+        "started_seq": record["started_seq"],
+        "ended_seq": record["ended_seq"],
+        "aliases": record["aliases"],
+        "labels": {pid: labels.get(pid, pid) for pid in record["aliases"]},
+        "summary": summary,
+        "group_options": group_options,
+    }
+    await manager.broadcast({"type": "chatroom_anonymous_revealed", "data": reveal_payload})
+    await manager.broadcast({"type": "chatroom_room_updated", "data": {
+        "id": room_id, "group_options": group_options,
+    }})
+    return {"ok": True, **reveal_payload, "notice": notice}
+
+
+def _mask_messages_for_room(room_id: str, messages: list[dict]) -> list[dict]:
+    opt = group_room_options.get_room_options(room_id)
+    if not opt.get("anonymous") and not opt.get("anonymous_history"):
+        return messages
+    return [group_anonymous.mask_message_for_client(m, opt) for m in messages]
+
+
+def _validate_group_option_inputs(speak_mode: str | None, length_preset: str | None) -> None:
+    if speak_mode is not None and str(speak_mode).strip().lower() not in group_room_options.SPEAK_MODES:
+        raise HTTPException(status_code=400, detail=f"不支持的发言模式：{speak_mode}")
+    if length_preset is not None and str(length_preset).strip().lower() not in group_room_options.LENGTH_PRESETS:
+        raise HTTPException(status_code=400, detail=f"不支持的篇幅档位：{length_preset}")
+
+
+def _mask_message_for_room(msg: dict) -> dict:
+    """单条消息接口回包（编辑、星标、评价）与列表同一投影。"""
+    room_id = str((msg or {}).get("room_id") or "")
+    return _mask_messages_for_room(room_id, [msg])[0] if room_id else msg
+
+
+_ANON_EVENT_SUFFIXES = ("start", "chunk", "done", "status", "failed", "skipped", "reset")
+
+
+def _mask_sse_event(room_id: str, data: dict) -> dict:
+    """匿名未揭晓期间在 SSE 出口统一掩码，内部数据库与 GenerationQueue 仍使用真实参与者 ID。"""
+    if not isinstance(data, dict):
+        return data
+    opt = group_room_options.get_room_options(room_id)
+    anon = opt.get("anonymous")
+    if not isinstance(anon, dict) or not anon.get("active"):
+        return data
+    aliases = anon.get("aliases") or {}
+    out = dict(data)
+    evt_type = str(out.get("type") or "")
+    for legacy_prefix in residents.LEGACY_IDS:
+        for suffix in _ANON_EVENT_SUFFIXES:
+            if evt_type == f"{legacy_prefix}_{suffix}":
+                out["type"] = f"resident_{suffix}"
+                break
+    sender = str(out.get("sender") or "")
+    if sender and sender not in ("user", "system"):
+        alias = str(aliases.get(sender) or "匿名成员")
+        out["sender"] = f"anon:{alias}"
+        out["anonymous"] = True
+        out["anonymous_alias"] = alias
+    elif sender == "user":
+        alias = str(aliases.get("user") or "匿名成员")
+        out["anonymous"] = True
+        out["anonymous_alias"] = alias
+    if isinstance(out.get("message"), dict):
+        out["message"] = group_anonymous.mask_message_for_client(out["message"], opt)
+    if isinstance(out.get("messages"), list):
+        out["messages"] = [
+            group_anonymous.mask_message_for_client(m, opt) if isinstance(m, dict) else m
+            for m in out["messages"]
+        ]
+    if out.get("type") == "debug" and isinstance(out.get("debug"), dict):
+        dbg = dict(out["debug"])
+        dbg.pop("model_key", None)
+        dbg.pop("model", None)
+        dbg["anonymous"] = True
+        out["debug"] = dbg
+    return out
 
 
 async def _legacy_fields_or_blank(db, room_id: str) -> dict:
@@ -4076,11 +4516,16 @@ async def get_room_settings(room_id: str):
         cur = await db.execute("SELECT * FROM chatroom_rooms WHERE id=?", (room_id,))
         row = await cur.fetchone()
         fields = await _legacy_fields_or_blank(db, room_id) if row else {}
+        try:
+            cur_roster = await scenes.roster(db, room_id) if row else None
+        except residents.IdentityError:
+            cur_roster = None
     if not row:
         raise HTTPException(status_code=404, detail="房间不存在")
     cfg = load_chatroom_config()
     room = _room_with_model_defaults({**dict(row), **fields}, cfg)
     room["context_limit"] = room.get("context_minutes", 30)
+    room = _attach_group_metadata(room, cur_roster)
     public_cfg = _public_chatroom_config({
         **cfg,
         "aion_model": room["aion_model"],
@@ -4131,9 +4576,27 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
         # write therefore rolls back the room update instead of reporting a
         # misleading partial success.
         cur = await db.execute("SELECT * FROM chatroom_rooms WHERE id=?", (room_id,))
+        row_after = await cur.fetchone()
+        try:
+            cur_roster = await scenes.roster(db, room_id)
+        except residents.IdentityError:
+            cur_roster = None
+        if row_after and row_after["type"] == scenes.GROUP and any(
+            v is not None for v in (body.speak_mode, body.length_preset, body.scene_context)
+        ):
+            try:
+                group_room_options.update_room_options(
+                    room_id,
+                    speak_mode=body.speak_mode,
+                    length_preset=body.length_preset,
+                    scene_context=body.scene_context,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
         room = _room_with_model_defaults(
-            {**dict(await cur.fetchone()), **await _legacy_fields_or_blank(db, room_id)}, cfg)
+            {**dict(row_after), **await _legacy_fields_or_blank(db, room_id)}, cfg)
         room["context_limit"] = room.get("context_minutes", 30)
+        room = _attach_group_metadata(room, cur_roster)
         public_cfg = _public_chatroom_config({
             **cfg,
             "aion_model": room["aion_model"],
@@ -4145,7 +4608,7 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
         save_chatroom_config(cfg)
         await db.commit()
 
-    if any(v is not None for v in (body.include_cross_messages, body.include_peer_dm, body.aion_model, body.connor_model)):
+    if any(v is not None for v in (body.include_cross_messages, body.include_peer_dm, body.aion_model, body.connor_model, body.speak_mode, body.length_preset, body.scene_context)):
         native_working_memory.clear("room", room_id)
     # The HTTP save result no longer waits for every WebSocket client.
     spawn_generation_task(manager.broadcast(attach_sync_seq(sync_event, seq)))
@@ -4159,6 +4622,8 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
         "connor_model": room.get("connor_model"),
         "include_cross_messages": room.get("include_cross_messages"),
         "include_peer_dm": room.get("include_peer_dm"),
+        **({"group_options": room["group_options"]} if "group_options" in room else {}),
+        **({"current_speakers": room["current_speakers"]} if "current_speakers" in room else {}),
     }}))
     return {"ok": True, **payload}
 
@@ -4168,6 +4633,10 @@ async def create_room(body: RoomCreate):
     import scene_migration
     if body.type not in scene_migration.LEGACY_ROSTERS or (body.resident and body.type != scenes.DIRECT):
         raise residents.IdentityError()
+    if body.members is not None and body.type != scenes.GROUP:
+        raise HTTPException(status_code=400, detail="只有群聊支持指定初始成员")
+    # 先核对再建房：建好房间后才发现档位无效，会留下一个没有设置、客户端又报失败的房间。
+    _validate_group_option_inputs(body.speak_mode, body.length_preset)
     now = time.time()
     room_id = f"cr_{int(now * 1000)}"
     cfg = load_chatroom_config()
@@ -4187,6 +4656,12 @@ async def create_room(body: RoomCreate):
         if body.resident:
             # 单聊对象按居民登记与成员表定下：不是原第二槽就在同一事务里换成这位居民。
             room_roster = await scenes.open_direct(db, room_id, body.resident.strip())
+        elif body.members is not None and body.type == scenes.GROUP:
+            try:
+                room_roster = await scenes.open_group(db, room_id, body.members)
+            except residents.IdentityError as exc:
+                await db.rollback()
+                raise HTTPException(status_code=400, detail=str(exc))
         for member, model in ((residents.PRIMARY, aion_model), (residents.COMPANION, connor_model)):
             if member in room_roster.ids:
                 await scenes.set_override(db, room_id, member, model=model)
@@ -4198,6 +4673,19 @@ async def create_room(body: RoomCreate):
             pass
         await db.commit()
 
+    if body.type == scenes.GROUP and any(
+        v is not None for v in (body.speak_mode, body.length_preset, body.scene_context)
+    ):
+        try:
+            group_room_options.update_room_options(
+                room_id,
+                speak_mode=body.speak_mode,
+                length_preset=body.length_preset,
+                scene_context=body.scene_context,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
     room = _room_with_model_defaults({
         "id": room_id, "title": body.title, "type": body.type, **fields,
         "include_cross_messages": include_cross_messages,
@@ -4205,13 +4693,19 @@ async def create_room(body: RoomCreate):
         "context_limit": 30, "context_minutes": 30, "ai_chat_rounds": 1,
         "created_at": now, "updated_at": now, "message_count": 0,
     }, cfg)
+    room = _attach_group_metadata(room, room_roster)
     await manager.broadcast({"type": "chatroom_room_created", "data": room})
     return room
 
 
 @router.put("/rooms/{room_id}")
 async def update_room(room_id: str, body: RoomUpdate):
+    _validate_group_option_inputs(body.speak_mode, body.length_preset)
+    room_type = scenes.GROUP
     async with get_db() as db:
+        row = await (await db.execute("SELECT type FROM chatroom_rooms WHERE id=?", (room_id,))).fetchone()
+        if row:
+            room_type = row[0]
         sets, vals = [], []
         for field in ["title", "ai_chat_rounds"]:
             v = getattr(body, field, None)
@@ -4234,7 +4728,20 @@ async def update_room(room_id: str, body: RoomUpdate):
             vals.append(room_id)
             await db.execute(f"UPDATE chatroom_rooms SET {', '.join(sets)} WHERE id=?", vals)
             await db.commit()
-    payload = {"id": room_id, **body.dict(exclude_none=True)}
+    group_opt_changed = room_type == scenes.GROUP and any(
+        v is not None for v in (body.speak_mode, body.length_preset, body.scene_context)
+    )
+    if group_opt_changed:
+        try:
+            group_room_options.update_room_options(
+                room_id,
+                speak_mode=body.speak_mode,
+                length_preset=body.length_preset,
+                scene_context=body.scene_context,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    payload = {"id": room_id, **body.model_dump(exclude_none=True)}
     if context_limit is not None:
         payload["context_limit"] = context_limit
         payload["context_minutes"] = context_limit
@@ -4242,7 +4749,9 @@ async def update_room(room_id: str, body: RoomUpdate):
         payload["include_cross_messages"] = bool(body.include_cross_messages)
     if body.include_peer_dm is not None:
         payload["include_peer_dm"] = bool(body.include_peer_dm)
-    if body.include_cross_messages is not None or body.include_peer_dm is not None:
+    if group_opt_changed:
+        payload["group_options"] = _group_options_projection(room_id, room_type)
+    if body.include_cross_messages is not None or body.include_peer_dm is not None or group_opt_changed:
         native_working_memory.clear("room", room_id)
     await manager.broadcast({"type": "chatroom_room_updated", "data": payload})
     return {"ok": True}
@@ -4270,6 +4779,7 @@ async def delete_room(room_id: str):
         await window_toc.delete_scope_in_tx(db, "chatroom", room_id)
         await db.commit()
     native_working_memory.clear("room", room_id)
+    group_room_options.delete_room_options(room_id)
     window_toc.cancel_scope_runtime("chatroom", room_id)
     try:
         import post_sentinel
@@ -4289,13 +4799,17 @@ async def get_room(room_id: str):
         if not row:
             return {"error": "房间不存在"}
         room = {**dict(row), **await _legacy_fields_or_blank(db, room_id)}
+        try:
+            cur_roster = await scenes.roster(db, room_id)
+        except residents.IdentityError:
+            cur_roster = None
         room["context_limit"] = room.get("context_minutes", 30)
         raw_cross = room.get("include_cross_messages")
         include_cross = True if raw_cross is None else bool(raw_cross)
         room["include_cross_messages"] = include_cross
         raw_peer_dm = room.get("include_peer_dm")
         room["include_peer_dm"] = include_cross if raw_peer_dm is None else bool(raw_peer_dm)
-        return room
+        return _attach_group_metadata(room, cur_roster)
 
 
 # ══════════════════════════════════════════════════
@@ -4326,7 +4840,7 @@ async def list_messages(
             after=after,
             after_id=after_id,
         )
-        return [_chatroom_message_dict(r) for r in rows]
+        return _mask_messages_for_room(room_id, [_chatroom_message_dict(r) for r in rows])
 
 
 def _like_escape(text: str) -> str:
@@ -4357,7 +4871,7 @@ async def search_messages(room_id: str, q: str = Query(..., min_length=1, max_le
             (room_id, like, limit),
         )
         rows = await cur.fetchall()
-    return {"items": [_chatroom_message_dict(r) for r in rows]}
+    return {"items": _mask_messages_for_room(room_id, [_chatroom_message_dict(r) for r in rows])}
 
 
 @router.get("/rooms/{room_id}/messages/around/{msg_id}")
@@ -4378,7 +4892,7 @@ async def messages_around(room_id: str, msg_id: str, before_count: int = Query(6
         if not found:
             return {"ok": False, "error": "message not found", "messages": []}
 
-    messages = [_chatroom_message_dict(r) for r in rows]
+    messages = _mask_messages_for_room(room_id, [_chatroom_message_dict(r) for r in rows])
     return {
         "ok": True,
         "target_id": msg_id,
@@ -4449,7 +4963,7 @@ async def update_message(msg_id: str, body: MsgUpdate):
     await broadcast_synced(manager, event)
     if toc_changed:
         await window_toc.notify_toc_updated("chatroom", data["room_id"])
-    return {"ok": True, "message": data}
+    return {"ok": True, "message": _mask_message_for_room(data)}
 
 
 # ── 星标消息 ─────────────────────────────────────
@@ -4468,7 +4982,7 @@ async def toggle_star_message(msg_id: str):
         event = await update_room_message(db, data, starred=new_val)
         await db.commit()
     await broadcast_synced(manager, event)
-    return {"ok": True, "starred": new_val, "message": data}
+    return {"ok": True, "starred": new_val, "message": _mask_message_for_room(data)}
 
 
 @router.get("/rooms/{room_id}/starred-messages")
@@ -4483,7 +4997,7 @@ async def list_starred_messages(room_id: str):
             (room_id,),
         )
         rows = await cur.fetchall()
-    return [_chatroom_message_dict(r) for r in rows]
+    return _mask_messages_for_room(room_id, [_chatroom_message_dict(r) for r in rows])
 
 
 @router.patch("/messages/{msg_id}/feedback")
@@ -4523,7 +5037,7 @@ async def update_message_feedback(msg_id: str, body: MessageFeedbackUpdate):
         event = await update_room_message(db, data, **feedback)
         await db.commit()
     await broadcast_synced(manager, event)
-    return {"ok": True, "message": data}
+    return {"ok": True, "message": _mask_message_for_room(data)}
 
 
 # ══════════════════════════════════════════════════
@@ -4784,15 +5298,64 @@ async def _dispatch_group_reply(
         return
 
     room_roster = await _room_roster(room_id)
-    if room_roster.speakers != residents.LEGACY_IDS:
+    room_opt = group_room_options.get_room_options(room_id)
+    speak_mode = room_opt.get("speak_mode", "free")
+    anon = room_opt.get("anonymous")
+    anon_active = isinstance(anon, dict) and bool(anon.get("active"))
+    speakers = room_roster.speakers
+
+    if anon_active:
+        mentioned = group_anonymous.resolve_alias_mentions(query_text, anon.get("aliases") or {}, speakers)
+    elif speakers == residents.LEGACY_IDS:
+        mentioned = resolve_group_mentioned_speakers(query_text, names=get_chatroom_names())
+    else:
+        mentioned = resolve_mentions(query_text, member_labels(speakers), speakers)
+
+    # 1) 独立作答模式：单人点名走单人追问；否则全员（或多位点名）基于同一作答前上下文快照独立生成、统一公开。
+    if speak_mode == "independent":
+        if len(mentioned) == 1:
+            await _reply_or_skip(mentioned[0], _q, None, _reply_member(
+                mentioned[0], room_id, msgs, context_limit, query_text, _q,
+                model_key=model_key, connor_model_key=connor_model_key,
+                tts_enabled=tts_enabled, tts_aion_voice=tts_aion_voice, tts_connor_voice=tts_connor_voice,
+                whisper_mode=whisper_mode, voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+            ))
+            return
+        if not mentioned and _is_manual_group_reply_mode():
+            return
+        order = tuple(mentioned) if mentioned else group_turns.ai_chat_order(room_id, speakers)
+        await _generate_independent_replies(
+            room_id, room_roster, msgs, order, query_text, model_key, connor_model_key, _q, context_limit,
+            tts_enabled=tts_enabled, tts_aion_voice=tts_aion_voice, tts_connor_voice=tts_connor_voice,
+            whisper_mode=whisper_mode, voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+            anon_active=anon_active,
+        )
+        return
+
+    # 2) 全员顺序发言模式：点名优先；否则全员按轮换起点依次发言，后者可见前者公开发言。
+    if speak_mode == "all_turn":
+        if not mentioned and _is_manual_group_reply_mode():
+            return
+        order = tuple(mentioned) if mentioned else group_turns.ai_chat_order(room_id, speakers)
+        await _generate_ordered_replies(
+            room_id, room_roster, msgs, order, query_text, model_key, connor_model_key, _q, context_limit,
+            tts_enabled=tts_enabled, tts_aion_voice=tts_aion_voice, tts_connor_voice=tts_connor_voice,
+            whisper_mode=whisper_mode, voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+            allow_pass=not bool(mentioned),
+            anon_active=anon_active,
+        )
+        return
+
+    # 3) 自由聊天模式：非匿名且原两人同房时保持 100% 既有路径与提示词；其余走统一场景调度。
+    if anon_active or speakers != residents.LEGACY_IDS:
         await _generate_scene_replies(
             room_id, room_roster, msgs, query_text, model_key, connor_model_key, _q, context_limit,
             tts_enabled=tts_enabled, tts_aion_voice=tts_aion_voice, tts_connor_voice=tts_connor_voice,
             whisper_mode=whisper_mode, voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+            mentioned=mentioned, anon_active=anon_active,
         )
         return
 
-    mentioned = resolve_group_mentioned_speakers(query_text, names=get_chatroom_names())
     if mentioned == ["aion"]:
         await _reply_aion(
             room_id, msgs, context_limit, query_text, model_key, _q,
@@ -4977,7 +5540,7 @@ async def send_message(room_id: str, body: MsgSend):
             data = await _q.get()
             if data.get("type") == "done":
                 break
-            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps(_mask_sse_event(room_id, data), ensure_ascii=False)}\n\n"
 
     return StreamingResponse(generate(), media_type="text/event-stream")
 
@@ -5040,7 +5603,7 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
             data = await _q.get()
             if data.get("type") == "done":
                 break
-            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps(_mask_sse_event(room_id, data), ensure_ascii=False)}\n\n"
 
     return StreamingResponse(generate(), media_type="text/event-stream")
 
@@ -5280,7 +5843,7 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
             data = await _q.get()
             if data.get("type") == "done":
                 break
-            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps(_mask_sse_event(room_id, data), ensure_ascii=False)}\n\n"
 
     return StreamingResponse(generate(), media_type="text/event-stream")
 
@@ -5382,20 +5945,24 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
             data = await _q.get()
             if data.get("type") == "done":
                 break
-            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps(_mask_sse_event(room_id, data), ensure_ascii=False)}\n\n"
 
     return StreamingResponse(generate(), media_type="text/event-stream")
 
 
 async def _reply_member(actor, room_id, msgs, context_limit, query_text, _q, *, model_key="", connor_model_key="Codex",
                         tts_enabled=False, tts_aion_voice="", tts_connor_voice="", digest_result=None,
-                        whisper_mode=False, voice_call=False, voice_runtime_text=""):
+                        whisper_mode=False, voice_call=False, voice_runtime_text="",
+                        max_seq: int | None = None, independent_mode: bool = False,
+                        allow_pass: bool = False, hold_save: bool = False, buffered_out: dict | None = None):
     """按发言者进同一条回复核：原两人沿用各自入口（线路与语音参数照旧），新居民不带语音与通话状态。"""
     if actor == residents.PRIMARY:
         return await _reply_aion(
             room_id, msgs, context_limit, query_text, model_key, _q,
             tts_enabled=tts_enabled, tts_voice=tts_aion_voice, digest_result=digest_result,
             whisper_mode=whisper_mode, voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+            max_seq=max_seq, independent_mode=independent_mode, allow_pass=allow_pass,
+            hold_save=hold_save, buffered_out=buffered_out,
         )
     if actor == residents.COMPANION:
         return await _reply_connor(
@@ -5403,10 +5970,14 @@ async def _reply_member(actor, room_id, msgs, context_limit, query_text, _q, *, 
             connor_model_key=connor_model_key, tts_enabled=tts_enabled, tts_voice=tts_connor_voice,
             digest_result=digest_result, whisper_mode=whisper_mode,
             voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+            max_seq=max_seq, independent_mode=independent_mode, allow_pass=allow_pass,
+            hold_save=hold_save, buffered_out=buffered_out,
         )
     return await _reply_resident(
         actor, room_id, msgs, context_limit, query_text, _q, scene=scenes.GROUP,
         digest_result=digest_result, whisper_mode=whisper_mode,
+        max_seq=max_seq, independent_mode=independent_mode, allow_pass=allow_pass,
+        hold_save=hold_save, buffered_out=buffered_out,
     )
 
 
@@ -5434,27 +6005,27 @@ async def _reply_direct(room_id, room, msgs, _q, context_limit, *, connor_model_
 
 
 @intimacy_generation_guard("room", "group")
-async def _generate_scene_replies(room_id, room_roster, msgs, query_text, model_key, connor_model_key, _q,
-                                  context_limit, *, tts_enabled=False, tts_aion_voice="", tts_connor_voice="",
-                                  whisper_mode=False, voice_call=False, voice_runtime_text=""):
-    """不是原两人同房的群聊：点名优先；没点名时最多两位按房内顺序轮换。后一位能看到前一位的回复。"""
+async def _generate_ordered_replies(
+    room_id, room_roster, msgs, order, query_text, model_key, connor_model_key, _q,
+    context_limit, *, tts_enabled=False, tts_aion_voice="", tts_connor_voice="",
+    whisper_mode=False, voice_call=False, voice_runtime_text="",
+    allow_pass: bool = False, anon_active: bool = False,
+):
+    """按指定顺序依次发言：后发言者能看到前一位已落库的公开发言；允许在合适模式下自然略过。"""
     speakers = room_roster.speakers
     labels = member_labels(speakers)
-    order = resolve_mentions(query_text, labels, speakers)
-    if not order:
-        if _is_manual_group_reply_mode():
-            return
-        order = group_turns.unmentioned(room_id, speakers)
-    recent = [
-        {"role": "user" if msg.get("sender") == "user" else "assistant", "sender": msg.get("sender"),
-         "content": str(msg.get("content") or "")[:200]}
-        for msg in msgs[-6:] if msg.get("sender") not in (None, "", "system")
-    ]
-    try:
-        with room_log_context(room_id):
-            digest = await instant_digest(recent, group_participants={key: labels[key] for key in ("user", *speakers)})
-    except Exception:
-        digest = None
+    digest = None
+    if not anon_active and order:
+        recent = [
+            {"role": "user" if msg.get("sender") == "user" else "assistant", "sender": msg.get("sender"),
+             "content": str(msg.get("content") or "")[:200]}
+            for msg in msgs[-6:] if msg.get("sender") not in (None, "", "system")
+        ]
+        try:
+            with room_log_context(room_id):
+                digest = await instant_digest(recent, group_participants={key: labels[key] for key in ("user", *speakers)})
+        except Exception:
+            digest = None
     for index, actor in enumerate(order):
         if actor not in (await _room_roster(room_id)).speakers:
             continue
@@ -5466,16 +6037,162 @@ async def _generate_scene_replies(room_id, room_roster, msgs, query_text, model_
                 connor_model_key=connor_model_key, tts_enabled=tts_enabled, tts_aion_voice=tts_aion_voice,
                 tts_connor_voice=tts_connor_voice, digest_result=digest, whisper_mode=whisper_mode,
                 voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+                allow_pass=allow_pass,
             )
         except residents.IdentityError:
             await _skip_departed(actor, _q)
 
 
+@intimacy_generation_guard("room", "group")
+async def _generate_independent_replies(
+    room_id, room_roster, msgs, order, query_text, model_key, connor_model_key, _q,
+    context_limit, *, tts_enabled=False, tts_aion_voice="", tts_connor_voice="",
+    whisper_mode=False, voice_call=False, voice_runtime_text="", anon_active: bool = False,
+):
+    """独立作答模式：所有参与居民基于同一份作答前快照（seq <= snapshot_seq）独立生成，
+    作答过程中互不可见且不提前写库，全员完成后统一落库并一次性公开。"""
+    order = tuple(actor for actor in order if actor in room_roster.speakers)
+    if not order:
+        return
+    snapshot_seq = max((int(m.get("seq") or 0) for m in msgs), default=0)
+    snapshot_msgs = list(msgs)
+    total = len(order)
+    await _q.put({"type": "independent_start", "total": total, "anonymous": bool(anon_active)})
+
+    sem = asyncio.Semaphore(4)
+    completed = 0
+    failed_count = 0
+    outcomes: dict[str, dict] = {}
+    errors: dict[str, Exception] = {}
+
+    async def _run_one(actor: str):
+        nonlocal completed, failed_count
+        buf: dict = {}
+        local_q: asyncio.Queue = asyncio.Queue()
+        async with sem:
+            try:
+                await _reply_member(
+                    actor, room_id, snapshot_msgs, context_limit, query_text, local_q,
+                    model_key=model_key, connor_model_key=connor_model_key,
+                    tts_enabled=False, tts_aion_voice="", tts_connor_voice="",
+                    digest_result=None, whisper_mode=whisper_mode,
+                    voice_call=False, voice_runtime_text=voice_runtime_text,
+                    max_seq=snapshot_seq, independent_mode=True,
+                    allow_pass=False, hold_save=True, buffered_out=buf,
+                )
+                outcomes[actor] = buf
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                errors[actor] = exc
+                failed_count += 1
+            finally:
+                completed += 1
+                await _q.put({
+                    "type": "independent_progress",
+                    "completed": completed,
+                    "total": total,
+                    "failed": failed_count,
+                })
+
+    tasks = [asyncio.create_task(_run_one(actor)) for actor in order]
+    try:
+        await asyncio.gather(*tasks)
+    except asyncio.CancelledError:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+    # 统一公开：按本轮顺序落库并广播，个别成员失败不影响其余已完成的答案保存与公开。
+    revealed_messages: list[dict] = []
+    final_failed = 0
+    for actor in order:
+        if actor in errors:
+            final_failed += 1
+            err = errors[actor]
+            if isinstance(err, residents.IdentityError):
+                await _skip_departed(actor, _q)
+            else:
+                await _save_chatroom_reply_failure(room_id, actor, _q, str(err) or type(err).__name__)
+            continue
+        buf = outcomes.get(actor) or {}
+        if buf.get("failed"):
+            final_failed += 1
+            await _save_chatroom_reply_failure(
+                room_id, actor, _q, buf.get("error") or "empty_response",
+                partial_text=buf.get("partial_text") or "", msg_id=buf.get("msg_id"),
+            )
+            continue
+        if not buf.get("ready"):
+            continue
+        try:
+            await _require_roster_version(room_id, buf["version"], actor)
+            saved_msg = await _save_msg(
+                room_id, actor, buf["clean_text"], buf["msg_id"],
+                attachments=buf.get("attachments") or [],
+                auto_tts=False,
+                reasoning_content=buf.get("reasoning_content") or "",
+                expect_version=buf["version"],
+            )
+        except residents.IdentityError:
+            await _skip_departed(actor, _q)
+            continue
+        if buf.get("scene_notes") and saved_msg:
+            await _write_scene_notes(
+                actor, room_id, buf["version"], buf["msg_id"], snapshot_msgs,
+                buf["scene_notes"], query_text,
+            )
+        if saved_msg:
+            revealed_messages.append(saved_msg)
+            await _q.put({"type": f"{buf['prefix']}_done", "message": saved_msg, "sender": actor})
+        if buf.get("debug_payload"):
+            await _emit_chatroom_debug(
+                _q, buf["debug_payload"],
+                recall_meta=buf.get("recall_meta"),
+            )
+
+    await _q.put({
+        "type": "independent_reveal",
+        "messages": revealed_messages,
+        "count": len(revealed_messages),
+        "failed": final_failed,
+        "anonymous": bool(anon_active),
+    })
+
+
+@intimacy_generation_guard("room", "group")
+async def _generate_scene_replies(room_id, room_roster, msgs, query_text, model_key, connor_model_key, _q,
+                                  context_limit, *, tts_enabled=False, tts_aion_voice="", tts_connor_voice="",
+                                  whisper_mode=False, voice_call=False, voice_runtime_text="",
+                                  mentioned=None, anon_active: bool = False):
+    """不是原两人同房的群聊（或匿名自由聊天）：点名优先；没点名时最多两位按房内顺序轮换。后一位能看到前一位的回复。"""
+    speakers = room_roster.speakers
+    labels = member_labels(speakers)
+    order = list(mentioned) if mentioned is not None else resolve_mentions(query_text, labels, speakers)
+    explicit_mention = bool(order)
+    if not order:
+        if _is_manual_group_reply_mode():
+            return
+        order = group_turns.unmentioned(room_id, speakers)
+    room_opt = group_room_options.get_room_options(room_id)
+    allow_pass = (not explicit_mention) and (room_opt.get("length_preset", "unlimited") != "unlimited" or anon_active)
+    await _generate_ordered_replies(
+        room_id, room_roster, msgs, order, query_text, model_key, connor_model_key, _q, context_limit,
+        tts_enabled=tts_enabled, tts_aion_voice=tts_aion_voice, tts_connor_voice=tts_connor_voice,
+        whisper_mode=whisper_mode, voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+        allow_pass=allow_pass, anon_active=anon_active,
+    )
+
+
 async def _scene_ai_chat(room_id, msgs, rounds, context_limit, _q, *, model_key, connor_model_key,
                          tts_enabled=False, tts_aion_voice="", tts_connor_voice=""):
-    """不是原两人同房的互聊：每轮在场成员各说一次、起点轮换；轮数单独限住，每轮重新核对成员。"""
+    """多居民/匿名/轮换互聊：每轮在场成员各说一次、起点轮换；轮数单独限住，每轮重新核对成员。"""
     digest = None
     total = group_turns.ai_chat_rounds(rounds)
+    room_opt = group_room_options.get_room_options(room_id)
+    allow_pass = room_opt.get("length_preset", "unlimited") != "unlimited"
     for round_num in range(total):
         speakers = (await _room_roster(room_id)).speakers
         if not speakers:
@@ -5490,6 +6207,7 @@ async def _scene_ai_chat(room_id, msgs, rounds, context_limit, _q, *, model_key,
                     actor, room_id, msgs, context_limit, query_text, _q, model_key=model_key,
                     connor_model_key=connor_model_key, tts_enabled=tts_enabled, tts_aion_voice=tts_aion_voice,
                     tts_connor_voice=tts_connor_voice, digest_result=digest,
+                    allow_pass=allow_pass,
                 )
             except residents.IdentityError:
                 await _skip_departed(actor, _q)
@@ -5708,7 +6426,9 @@ def _full_context_builder(scene: str, actor: str):
 @_chatroom_reply_guard
 async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *, scene, model_key="",
                           tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False,
-                          ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = ""):
+                          ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = "",
+                          max_seq: int | None = None, independent_mode: bool = False,
+                          allow_pass: bool = False, hold_save: bool = False, buffered_out: dict | None = None):
     """一位在场居民在房间里回复一次（群聊与单聊共用，单聊含 Lumi 与新居民）：上下文、线路、工具指令、落库与后续动作共用一套流程。
 
     scene 是调用方要回复的房型，进来前已与成员表核对（_chatroom_reply_guard）。场景之间的差异只在
@@ -5717,14 +6437,24 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
     rules = _SCENE_RULES[scene]
     room_roster = await _room_roster(room_id)
     room_roster.require(actor)
+    room_opt = group_room_options.get_room_options(room_id) if scene == scenes.GROUP else group_room_options.default_room_options()
+    anon = room_opt.get("anonymous") if scene == scenes.GROUP else None
+    anon_active = isinstance(anon, dict) and bool(anon.get("active"))
+    if anon_active and actor not in (anon.get("aliases") or {}):
+        group_anonymous.ensure_member_alias(room_id, actor)
+        room_opt = group_room_options.get_room_options(room_id)
+        anon = room_opt.get("anonymous")
+
     # 本人看不到的房内消息（加入前、缺席期间）不作查询词、触发消息或工具依据；查询词取自房里
     # 最后一条而它对本人不可见时，改用本人能看到的最后一条，没有就为空。
     visible = _visible_to(room_roster, actor, msgs)
+    if max_seq is not None:
+        visible = [m for m in visible if "seq" not in m or int(m.get("seq") or 0) <= int(max_seq)]
     if msgs and visible[-1:] != msgs[-1:] and query_text == msgs[-1].get("content"):
         query_text = visible[-1]["content"] if visible else ""
     msgs = visible
-    # 原两人在只有原成员的房里沿用原获准范围；扩员房或新居民只开放聊天发言（见 resident_runtime）。
-    full = resident_runtime.full_access(room_roster, actor)
+    # 原两人在只有原成员的房里沿用原获准范围；扩员房、新居民或匿名讨论期只开放隔离聊天发言。
+    full = resident_runtime.full_access(room_roster, actor) and not anon_active
     # 环境语音只对原获准范围开放；缩减范围只在开放给它的场景里发言。
     if not full and (ambient_context or not rules.reduced):
         raise residents.IdentityError()
@@ -5733,7 +6463,8 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
     store, _scope = memory_store.owner_binding(actor) if full else (None, None)
     # 旧第二槽在 Codex 工作区回复：可带浏览器结果、改写工作区路径，回复整段去掉首尾空白。
     codex_workspace = actor == residents.COMPANION
-    await _q.put({"type": "preparing", "sender": actor})
+    if not hold_save:
+        await _q.put({"type": "preparing", "sender": actor})
     toc_meta: dict = {}
     recall_trace = RecallTrace("chatroom") if store == "chatroom" and not ambient_context else None
     if full:
@@ -5748,18 +6479,23 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
             toc_meta=toc_meta,
             recall_trace=recall_trace,
             participants=room_roster.speakers,
+            max_seq=max_seq,
+            independent_mode=independent_mode,
+            allow_pass=allow_pass,
         )
     else:
         history, digest_out = await scene_group_context(
             actor, room_id, context_limit, scene=scene, participants=room_roster.speakers, model_key=route.key,
-            query_text=query_text,
+            query_text=query_text, max_seq=max_seq, independent_mode=independent_mode,
+            allow_pass=allow_pass, anonymous_session=anon if anon_active else None, room_options=room_opt,
         )
     if ambient_context:
         history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
     _process_voice_attachments(history)
     msg_id = residents.message_id(actor, time.time())
     turn_id = f"turn_{msg_id}"
-    await _q.put({"type": f"{prefix}_start", "id": msg_id, "sender": actor, "roster_version": room_roster.version})
+    if not hold_save:
+        await _q.put({"type": f"{prefix}_start", "id": msg_id, "sender": actor, "roster_version": room_roster.version})
     kitchen_state = {}
     turn_tools: list[dict] = []
 
@@ -5767,24 +6503,31 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
     has_error = False
     error_text = None
     tts_from_model = True
+    roster_sig = [room_roster.version, list(room_roster.ids), list(room_roster.speakers)]
+    if anon_active:
+        roster_sig.append(f"anon:{anon['session_id']}")
     usage_meta: dict = {
         "_room_log": {"room_id": room_id, "msg_id": msg_id, "actor": actor},
         "_turn_id": turn_id,
-        "_roster_signature": [room_roster.version, list(room_roster.ids), list(room_roster.speakers)],
+        "_roster_signature": roster_sig,
     }
     if not full:
         usage_meta["_isolated_companion"] = True
-    native_working_memory.begin_room(usage_meta, route.resolved,
-                                     toc_meta if not ambient_context else {}, whisper_mode)
-    if full:
+    if anon_active or independent_mode:
+        # 匿名讨论与独立作答强制一次性干净会话，绝不复用或污染 CLI 热会话。
+        usage_meta["_ephemeral_session"] = True
+    if not anon_active and not independent_mode:
+        native_working_memory.begin_room(usage_meta, route.resolved,
+                                         toc_meta if not ambient_context else {}, whisper_mode)
+    if full and not independent_mode:
         await cacl.room(history, usage_meta, msgs, query_text, toc_meta, whisper_mode or bool(ambient_context))
         if not ambient_context:
             await add_shared_post(history, query_text, room_messages=msgs, meta=usage_meta)
     if recall_trace is not None:
         usage_meta["_recall_trace"] = recall_trace
-    transport_mode = resolve_model_transport_mode(route.resolved)
+    transport_mode = "buffered" if hold_save else resolve_model_transport_mode(route.resolved)
     live_tts = None
-    if transport_mode == "safe_live" and tts_enabled and tts_voice:
+    if not hold_save and not anon_active and transport_mode == "safe_live" and tts_enabled and tts_voice:
         live_tts = TTSStreamer(
             msg_id,
             tts_voice,
@@ -5794,13 +6537,13 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
             paced_by_playback=voice_call,
         )
 
-    if full:
+    if full and not independent_mode:
         with collect_turn_tools(turn_tools):
             await _maybe_inject_room_mcp_context(
                 history, msgs, query_text, route.key, actor=actor, room_id=room_id,
                 ambient_context=ambient_context,
             )
-    if codex_workspace and full:
+    if codex_workspace and full and not independent_mode:
         await _maybe_handle_connor_browser_context(
             history, query_text, room_id,
             scope_type="private" if await _get_room_type(room_id) == scenes.DIRECT else "chatroom",
@@ -5812,7 +6555,7 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
 
         usage_meta.pop("provider_error", None)
         _mark_first_text = model_started()
-        if full:
+        if full and not independent_mode:
             study_audience = chatroom_audience(await _get_room_type(room_id)) if "/study#shelf=user&book=" in query_text and not ambient_context else ()
             source = kitchen_stream(history,
                     lambda prompts: stream_with_fresh_toc(
@@ -5823,13 +6566,14 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
                     ),
                     actor=actor, scope='chatroom', parent_id=room_id, query=query_text, queue=_q, state=kitchen_state)
         else:
-            # 扩员房与新居民不接厨房、目录复核与书房引用，直接交给本人的线路。
+            # 扩员房、新居民、匿名或独立作答不接厨房、目录复核与书房引用，直接交给本人的线路。
             source = route.stream(history, usage_meta)
         async for chunk in source:
             if usage_meta.get("provider_error"):
                 raise RuntimeError(usage_meta["provider_error"])
             if chunk.startswith(CLI_STATUS_PREFIX):
-                await _q.put({"type": f"{prefix}_status", "text": chunk[len(CLI_STATUS_PREFIX):], "sender": actor})
+                if not hold_save:
+                    await _q.put({"type": f"{prefix}_status", "text": chunk[len(CLI_STATUS_PREFIX):], "sender": actor})
                 yield StreamActivity()
                 continue
             _mark_first_text(chunk)
@@ -5843,16 +6587,23 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
             model_key=route.resolved,
             tts_streamer=live_tts,
             transport_mode=transport_mode,
-            read_private_whispers=rules.whispers,
+            read_private_whispers=rules.whispers and not anon_active,
             sender=actor,
             msg_id=msg_id,
         )
     if transport_outcome.manual_retry_required or transport_outcome.result.stop_reason:
+        err_msg = transport_outcome.result.diagnostic_error or transport_outcome.result.stop_reason
+        if hold_save and buffered_out is not None:
+            buffered_out.update({
+                "failed": True, "error": err_msg,
+                "partial_text": transport_outcome.result.committed_text, "msg_id": msg_id,
+            })
+            return digest_out
         await _save_chatroom_reply_failure(
             room_id,
             actor,
             _q,
-            transport_outcome.result.diagnostic_error or transport_outcome.result.stop_reason,
+            err_msg,
             partial_text=transport_outcome.result.committed_text,
             msg_id=msg_id,
         )
@@ -5866,7 +6617,13 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
 
     if codex_workspace:
         full_text = full_text.strip()
+    if allow_pass and group_room_options.is_pass_reply(full_text):
+        await _q.put({"type": f"{prefix}_skipped", "id": msg_id, "sender": actor, "reason": "pass"})
+        return digest_out
     if not full_text.strip():
+        if hold_save and buffered_out is not None:
+            buffered_out.update({"failed": True, "error": error_text or "empty_response", "msg_id": msg_id})
+            return digest_out
         await _save_chatroom_reply_failure(room_id, actor, _q, error_text or "empty_response", msg_id=msg_id)
         return digest_out
     raw_model_output = full_text
@@ -5877,7 +6634,7 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
     from autonomy_state import check_wake_delivery
     await check_wake_delivery()
     scene_notes: list[str] = []
-    if full:
+    if full and not independent_mode:
         clean_text, triggered = await _process_model_reply(
             full_text, room_id, actor, msg_id, _q, query_text, msgs, turn_tools,
         )
@@ -5888,6 +6645,8 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
         scene_notes = MEMORY_CMD_PATTERN.findall(full_text) if actor not in residents.LEGACY_IDS else []
         clean_text, triggered, kitchen_atts = _scene_reply_text(full_text), {}, []
     clean_text = _normalize_cli_bubble_breaks(clean_text, route.key)
+    if allow_pass:
+        clean_text = group_room_options.strip_pass_tags(clean_text)
 
     _tool_recs, _ = await _finalize_chatroom_turn_tools(
         raw_model_output=raw_model_output,
@@ -5901,47 +6660,22 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
     )
 
     if not clean_text and (triggered.get("memory_search") or (triggered == {"action_rejected": True} and not kitchen_atts)):
-        await _q.put({"type": f"{prefix}_done", "message": None, "sender": actor})
-        _fire_chatroom_followups(triggered, room_id, actor, route.key, msg_id)
+        if not hold_save:
+            await _q.put({"type": f"{prefix}_done", "message": None, "sender": actor})
+            _fire_chatroom_followups(triggered, room_id, actor, route.key, msg_id)
         return digest_out
-
-    # 合成与消息落库并行；正式排版不等待语音供应商。
-    # 悄悄话只在群聊生效：实时朗读念出原文，也就不再安排事后朗读；单聊里已从正文剥离，照常朗读正文。
-    whispered = rules.whispers and bool(PRIVATE_WHISPER_CMD_PATTERN.search(full_text))
-    tts_text = _visible_chatroom_text(PRIVATE_WHISPER_CMD_PATTERN.sub(r"\1", full_text)) if whispered else clean_text
-    tts_flush_task = None
-    if tts_enabled and tts_voice and tts_text and tts_from_model:
-        if live_tts is None:
-            live_tts = TTSStreamer(msg_id, tts_voice, manager, sse_queue=_q, paced_by_playback=voice_call)
-        if transport_outcome.used_fallback or transport_mode != "safe_live":
-            live_tts.feed(tts_text)
-        tts_flush_task = spawn_generation_task(live_tts.flush())
 
     if safety_notice:
         clean_text = f"{clean_text}\n\n[{safety_notice}]".strip()
     if codex_workspace:
         clean_text = _rewrite_connor_paths(clean_text)
-    saved_imgs = await _extract_and_save_images(clean_text) if full else []
-    try:
-        saved_msg = await _save_msg(
-            room_id, actor, clean_text, msg_id,
-            attachments=saved_imgs + _music_attachments_from_triggered(triggered) + _luckin_attachments_from_triggered(triggered) + _toy_attachments_from_triggered(triggered) + _private_whisper_attachments(triggered) + kitchen_atts,
-            auto_tts=not whispered and not safety_notice and tts_from_model and not (tts_enabled and tts_voice and clean_text),
-            reasoning_content=usage_meta.get("reasoning_content", "").strip(),
-            expect_version=room_roster.version,
-        )
-    except residents.IdentityError:
-        native_working_memory.clear("room", room_id)
-        raise
-    if not has_error and saved_msg:
-        native_working_memory.commit(usage_meta, saved_msg.get("content"))
-    if scene_notes and saved_msg:
-        await _write_scene_notes(actor, room_id, room_roster.version, msg_id, msgs, scene_notes, query_text)
-    await _q.put({"type": f"{prefix}_done", "message": saved_msg, "sender": actor})
-    # 保持 SSE 开放到音频发完，也保留群聊语音的先后顺序。
-    if tts_flush_task:
-        await tts_flush_task
-    await _emit_chatroom_debug(_q, _chatroom_debug_payload(
+    saved_imgs = await _extract_and_save_images(clean_text) if (full and not independent_mode) else []
+    attachments = (
+        saved_imgs + _music_attachments_from_triggered(triggered)
+        + _luckin_attachments_from_triggered(triggered) + _toy_attachments_from_triggered(triggered)
+        + _private_whisper_attachments(triggered) + kitchen_atts
+    )
+    debug_payload = _chatroom_debug_payload(
         room_id=room_id,
         model_key=route.key,
         msg_id=msg_id,
@@ -5951,7 +6685,55 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
         turn_id=turn_id,
         has_error=has_error,
         error_text=error_text,
-    ), recall_meta=usage_meta if store == "chatroom" else None)
+    )
+    if hold_save and buffered_out is not None:
+        buffered_out.update({
+            "ready": True,
+            "actor": actor,
+            "prefix": prefix,
+            "msg_id": msg_id,
+            "clean_text": clean_text,
+            "attachments": attachments,
+            "reasoning_content": usage_meta.get("reasoning_content", "").strip(),
+            "version": room_roster.version,
+            "scene_notes": scene_notes,
+            "debug_payload": debug_payload,
+            "recall_meta": usage_meta if store == "chatroom" else None,
+        })
+        return digest_out
+
+    # 合成与消息落库并行；正式排版不等待语音供应商。
+    # 悄悄话只在群聊生效：实时朗读念出原文，也就不再安排事后朗读；单聊里已从正文剥离，照常朗读正文。
+    whispered = rules.whispers and not anon_active and bool(PRIVATE_WHISPER_CMD_PATTERN.search(full_text))
+    tts_text = _visible_chatroom_text(PRIVATE_WHISPER_CMD_PATTERN.sub(r"\1", full_text)) if whispered else clean_text
+    tts_flush_task = None
+    if not anon_active and tts_enabled and tts_voice and tts_text and tts_from_model:
+        if live_tts is None:
+            live_tts = TTSStreamer(msg_id, tts_voice, manager, sse_queue=_q, paced_by_playback=voice_call)
+        if transport_outcome.used_fallback or transport_mode != "safe_live":
+            live_tts.feed(tts_text)
+        tts_flush_task = spawn_generation_task(live_tts.flush())
+
+    try:
+        saved_msg = await _save_msg(
+            room_id, actor, clean_text, msg_id,
+            attachments=attachments,
+            auto_tts=(not anon_active) and not whispered and not safety_notice and tts_from_model and not (tts_enabled and tts_voice and clean_text),
+            reasoning_content=usage_meta.get("reasoning_content", "").strip(),
+            expect_version=room_roster.version,
+        )
+    except residents.IdentityError:
+        native_working_memory.clear("room", room_id)
+        raise
+    if not has_error and saved_msg and not anon_active:
+        native_working_memory.commit(usage_meta, saved_msg.get("content"))
+    if scene_notes and saved_msg:
+        await _write_scene_notes(actor, room_id, room_roster.version, msg_id, msgs, scene_notes, query_text)
+    await _q.put({"type": f"{prefix}_done", "message": saved_msg, "sender": actor})
+    # 保持 SSE 开放到音频发完，也保留群聊语音的先后顺序。
+    if tts_flush_task:
+        await tts_flush_task
+    await _emit_chatroom_debug(_q, debug_payload, recall_meta=usage_meta if store == "chatroom" else None)
 
     # 触发后续动作（异步，不阻塞后续 AI 回复）
     _fire_chatroom_followups(triggered, room_id, actor, route.key, msg_id)
@@ -5961,24 +6743,32 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
 
 async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *,
                       tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False,
-                      ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = ""):
+                      ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = "",
+                      max_seq: int | None = None, independent_mode: bool = False,
+                      allow_pass: bool = False, hold_save: bool = False, buffered_out: dict | None = None):
     """原主槽的群聊回复入口（自主醒来与编排沿用此名）；流程见 _reply_resident。"""
     return await _reply_resident(
         residents.PRIMARY, room_id, msgs, context_limit, query_text, _q, scene=scenes.GROUP, model_key=model_key,
         tts_enabled=tts_enabled, tts_voice=tts_voice, digest_result=digest_result, whisper_mode=whisper_mode,
         ambient_context=ambient_context, voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+        max_seq=max_seq, independent_mode=independent_mode, allow_pass=allow_pass,
+        hold_save=hold_save, buffered_out=buffered_out,
     )
 
 
 async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_model_key="Codex",
                         tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False,
-                        ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = ""):
+                        ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = "",
+                        max_seq: int | None = None, independent_mode: bool = False,
+                        allow_pass: bool = False, hold_save: bool = False, buffered_out: dict | None = None):
     """原第二槽的群聊回复入口（自主醒来与编排沿用此名）；流程见 _reply_resident。"""
     return await _reply_resident(
         residents.COMPANION, room_id, msgs, context_limit, query_text, _q, scene=scenes.GROUP,
         model_key=connor_model_key,
         tts_enabled=tts_enabled, tts_voice=tts_voice, digest_result=digest_result, whisper_mode=whisper_mode,
         ambient_context=ambient_context, voice_call=voice_call, voice_runtime_text=voice_runtime_text,
+        max_seq=max_seq, independent_mode=independent_mode, allow_pass=allow_pass,
+        hold_save=hold_save, buffered_out=buffered_out,
     )
 
 
@@ -6010,7 +6800,13 @@ async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
 
     if room["type"] != scenes.GROUP:
         raise residents.IdentityError()
-    scene_chat = (await _room_roster(room_id)).speakers != residents.LEGACY_IDS
+    room_opt = group_room_options.get_room_options(room_id)
+    anon_active = isinstance(room_opt.get("anonymous"), dict) and bool(room_opt["anonymous"].get("active"))
+    scene_chat = (
+        anon_active
+        or (await _room_roster(room_id)).speakers != residents.LEGACY_IDS
+        or room_opt.get("speak_mode", "free") != "free"
+    )
     max_rounds = body.rounds or room.get("ai_chat_rounds", 1)
     model_key = _resolve_aion_model(body.model, room=room)
     connor_model_key = _resolve_connor_model(body.connor_model, room=room)
@@ -6091,7 +6887,7 @@ async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
             data = await _q.get()
             if data.get("type") == "done":
                 break
-            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps(_mask_sse_event(room_id, data), ensure_ascii=False)}\n\n"
 
     return StreamingResponse(generate(), media_type="text/event-stream")
 
@@ -6164,6 +6960,51 @@ async def trigger_digest(room_id: str, body: Optional[DigestTrigger] = None):
                 outcomes[key] = {"ok": False, "message": f"整理失败：{type(exc).__name__}"}
         result = {**result, "residents": outcomes}
     return result
+
+
+@router.get("/rooms/{room_id}/reflect-memories/preview")
+async def preview_reflect_memories(room_id: str):
+    import group_memory_reflect
+    async with get_db() as db:
+        row = await (await db.execute("SELECT id, type FROM chatroom_rooms WHERE id=?", (room_id,))).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="房间不存在")
+        if row[1] != scenes.GROUP:
+            raise HTTPException(status_code=400, detail="只有群聊支持各自整理记忆")
+    try:
+        return await group_memory_reflect.preview_reflection(room_id)
+    except (ValueError, residents.IdentityError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/rooms/{room_id}/reflect-memories")
+async def run_reflect_memories(room_id: str, body: Optional[ReflectMemoriesRequest] = None):
+    import group_memory_reflect
+    req = body or ReflectMemoriesRequest()
+    async with get_db() as db:
+        db.row_factory = aiosqlite.Row
+        row = await (await db.execute("SELECT * FROM chatroom_rooms WHERE id=?", (room_id,))).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="房间不存在")
+        if row["type"] != scenes.GROUP:
+            raise HTTPException(status_code=400, detail="只有群聊支持各自整理记忆")
+        room_dict = dict(row)
+    aion_model = _resolve_aion_model(req.model, room=room_dict) if req.model else ""
+    connor_model = _resolve_connor_model(req.connor_model, room=room_dict) if req.connor_model else ""
+    try:
+        return await group_memory_reflect.reflect_room_memories(
+            room_id,
+            scope_mode=req.scope_mode,
+            recent_count=req.recent_count,
+            start_msg_id=req.start_msg_id,
+            end_msg_id=req.end_msg_id,
+            chapter_ids=req.chapter_ids,
+            actors=req.actors,
+            aion_model=aion_model,
+            connor_model=connor_model,
+        )
+    except (ValueError, residents.IdentityError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.post("/rooms/{room_id}/memories")
