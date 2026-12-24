@@ -24,6 +24,12 @@
     }).then(r => r.json());
   }
 
+  // chatroom.js 的 currentRoom 是脚本级 let 变量，不挂在 window 上：经它导出的取值函数读当前房间。
+  function currentRoom() {
+    if (typeof global.crGetCurrentRoom === 'function') return global.crGetCurrentRoom();
+    return global.currentRoom || null;
+  }
+
   function anonymousAvatarDataUrl(alias) {
     const clean = String(alias || '匿').trim();
     const letter = clean.replace(/^匿名/, '') || '匿';
@@ -72,7 +78,8 @@
     const members = Array.isArray(payload?.members) ? payload.members : [];
     const available = Array.isArray(payload?.available) ? payload.available : [];
     const canRemove = members.length > 1;
-    const modelKeys = Array.isArray(global.chatroomModels) ? global.chatroomModels.map(m => m.key).filter(Boolean) : [];
+    const models = typeof global.crGetChatroomModels === 'function' ? global.crGetChatroomModels() : global.chatroomModels;
+    const modelKeys = Array.isArray(models) ? models.map(m => m.key).filter(Boolean) : [];
 
     listEl.innerHTML = members.map(member => {
       const currentRoute = member.model || '';
@@ -86,10 +93,11 @@
             <span class="gc-member-name">${escHtml(member.name)}</span>
           </div>
           <select class="gc-member-route-select" aria-label="${escHtml(member.name)} 房内线路"
-            onchange="window.GroupChatUpgrade?.updateMemberRoute('${escHtml(member.id)}', this.value)">${opts}</select>
+            onchange="window.GroupChatUpgrade?.updateMemberRoute(this.closest('.gc-member-row').dataset.memberId, this.value)">${opts}</select>
           <button type="button" class="gc-member-remove" title="请出群聊" aria-label="移出 ${escHtml(member.name)}"
+            data-member-name="${escHtml(member.name)}"
             ${canRemove ? '' : 'disabled'}
-            onclick="window.GroupChatUpgrade?.removeMember('${escHtml(member.id)}', '${escHtml(member.name)}')">✕</button>
+            onclick="window.GroupChatUpgrade?.removeMember(this.closest('.gc-member-row').dataset.memberId, this.dataset.memberName)">✕</button>
         </div>`;
     }).join('');
 
@@ -160,7 +168,7 @@
   }
 
   async function addSelectedMember() {
-    const room = global.currentRoom;
+    const room = currentRoom();
     const select = document.getElementById('gcAddMemberSelect');
     const memberId = select?.value || '';
     if (!room?.id || !memberId) return;
@@ -189,7 +197,7 @@
   }
 
   async function removeMember(memberId, name) {
-    const room = global.currentRoom;
+    const room = currentRoom();
     if (!room?.id || !memberId) return;
     const ok = typeof global.aionConfirm === 'function'
       ? await global.aionConfirm(`确定让「${name}」离开当前群聊吗？离开前的历史记录会保留，之后的新消息对方不可见。`, {
@@ -212,7 +220,7 @@
   }
 
   async function updateMemberRoute(memberId, model) {
-    const room = global.currentRoom;
+    const room = currentRoom();
     if (!room?.id || !memberId) return;
     try {
       const resp = await fetch(`/api/chatroom/rooms/${room.id}/members/${encodeURIComponent(memberId)}`, {
@@ -230,7 +238,7 @@
   }
 
   async function toggleAnonymous() {
-    const room = global.currentRoom;
+    const room = currentRoom();
     if (!room?.id || room.type !== 'group') return;
     const active = !!room?.group_options?.anonymous?.active;
     if (active) {
@@ -241,7 +249,7 @@
   }
 
   async function startAnonymous() {
-    const room = global.currentRoom;
+    const room = currentRoom();
     if (!room?.id || room.type !== 'group') return;
     try {
       const resp = await fetch(`/api/chatroom/rooms/${room.id}/anonymous/start`, { method: 'POST' });
@@ -257,7 +265,7 @@
   }
 
   async function revealAnonymous() {
-    const room = global.currentRoom;
+    const room = currentRoom();
     if (!room?.id || room.type !== 'group') return;
     const ok = typeof global.aionConfirm === 'function'
       ? await global.aionConfirm('结束匿名讨论并揭晓所有参与者的真实身份？', {
@@ -354,7 +362,7 @@
   let _lastReflectState = null;
 
   async function openReflectModal() {
-    const room = global.currentRoom;
+    const room = currentRoom();
     if (!room?.id || room.type !== 'group') {
       showToast('请在群聊中使用「各自整理记忆」');
       return;
@@ -376,7 +384,7 @@
         `${escHtml(s.name)}（待整理 ${s.uncovered_since_last} 条）`
       ).join(' · ');
       const warnHtml = preview.anonymous_active
-        ? '<div class="gc-reflect-warn">🎭 当前仍处于未揭晓的匿名讨论中：此时整理会保留匿名代号，不会提前泄密；如需按真实身份沉淀，可先点击「揭晓身份」。</div>'
+        ? `<div class="gc-reflect-warn">🎭 匿名讨论还没揭晓：匿名期间的${preview.anonymous_pending ? ` ${preview.anonymous_pending} 条` : ''}发言先不整理，揭晓身份后再整理，大家会按真实身份记住。</div>`
         : '';
       const chapters = Array.isArray(preview.chapters) ? preview.chapters : [];
       const chapterHtml = chapters.length
@@ -460,7 +468,7 @@
   }
 
   async function runReflect(retryActors = null) {
-    const room = global.currentRoom;
+    const room = currentRoom();
     if (!room?.id) return;
     const btn = document.getElementById('gcReflectRunBtn');
     const oldText = btn?.textContent || '开始各自整理';

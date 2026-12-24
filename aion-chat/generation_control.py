@@ -165,6 +165,11 @@ def generation_status(surface, target, generation_id):
             'message_ids': list(scope.message_ids) if scope else []}
 
 
+def has_active_generation(surface, target) -> bool:
+    """这个窗口当前是否还有未结束的回复。"""
+    return any(s.surface == surface and s.target == target for s in list(_active.values()))
+
+
 def generation_event(data):
     scope = current_generation()
     if not scope:

@@ -448,6 +448,15 @@ class ConnectionManager:
                 # Live delivery remains available while startup migrations or a
                 # transient SQLite lock are being resolved.
                 log.warning("sync event persistence failed: %s", type(e).__name__)
+        # 群聊匿名讨论未揭晓时，发给客户端（网页、悬浮窗、安卓提醒、镜像）的消息帧一律用匿名投影；补读日志仍存真实署名。
+        try:
+            from group_anonymous import mask_outbound_event
+            payload = mask_outbound_event(payload)
+        except Exception as exc:
+            log.warning("anonymous room masking failed: %s", type(exc).__name__)
+            if str(payload.get("type") or "").startswith("chatroom_msg_"):
+                # 掩码失败时宁可不发这一帧（前台刷新会经已掩码的列表接口补齐），也不把真实身份发出去。
+                return
         try:
             _offer_wechat_mode_event(payload)
         except Exception as exc:

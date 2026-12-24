@@ -162,6 +162,10 @@ let crConnorName = '第二AI';
 // 新居民的显示名：来自房间成员投影与可单聊居民列表（服务端按居民登记给出），不按 ID 显示。
 const crResidentNames = {};
 
+// 给分文件的群聊模块（group-chat-upgrade.js）读当前房间与模型列表；这两个是脚本级 let 变量，不在 window 上。
+function crGetCurrentRoom() { return currentRoom; }
+function crGetChatroomModels() { return chatroomModels; }
+
 function crIsAnonymousSender(sender) {
   return typeof sender === 'string' && sender.startsWith('anon:');
 }
@@ -5583,7 +5587,10 @@ function crHandleReplyFailure(data) {
 function handleSSE(data) {
   const prefix = /^(aion|connor|resident)_/.exec(data.type)?.[1];
   // 新居民的流事件统一用 resident_ 前缀，是谁在说看事件里的 sender；认不出的居民事件不处理。
-  const sender = prefix === 'resident' ? (crIsResident(data.sender) ? data.sender : '') : prefix;
+  // 匿名讨论未揭晓时，服务端把所有居民的流事件统一成 resident_ 前缀、sender 为 anon:代号。
+  const sender = prefix === 'resident'
+    ? ((crIsResident(data.sender) || crIsAnonymousSender(data.sender)) ? data.sender : '')
+    : prefix;
   if (prefix === 'resident' && !sender) return;
   if (sender) {
     if (data.type.endsWith('_start')) crSseMessageIds[sender] = data.id;

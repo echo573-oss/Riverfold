@@ -137,10 +137,28 @@ def reveal_anonymous(room_id: str, current_max_seq: int) -> dict[str, Any]:
     return revealed[0]
 
 
+def _in_active_window(anon: dict[str, Any], seq: Any, created_at: Any) -> bool:
+    """消息是否落在当前未揭晓的匿名区间：有 seq 按 seq 判；刚写入、还没回读 seq 的实时消息按写入时间判。"""
+    if seq is not None:
+        try:
+            return int(seq) >= int(anon.get("started_seq") or 0)
+        except (TypeError, ValueError):
+            pass
+    started_at = float(anon.get("started_at") or 0.0)
+    if created_at is not None and started_at > 0:
+        try:
+            return float(created_at) >= started_at
+        except (TypeError, ValueError):
+            pass
+    # 无从判断时按匿名处理，宁可多遮一条也不在盲测期间露出真实身份。
+    return True
+
+
 def alias_for_seq(
     room_options: dict[str, Any] | None,
     sender: str,
     seq: int | None,
+    created_at: float | None = None,
 ) -> str | None:
     """若该条消息处于当前未揭晓的匿名区间，返回其匿名代号；否则返回 None。"""
     if not isinstance(room_options, dict) or sender == "system":
@@ -148,7 +166,9 @@ def alias_for_seq(
     anon = room_options.get("anonymous")
     if not isinstance(anon, dict) or not anon.get("active"):
         return None
-    if seq is None or int(seq) < int(anon.get("started_seq") or 0):
+    if seq is None and created_at is None:
+        return None
+    if not _in_active_window(anon, seq, created_at):
         return None
     aliases = anon.get("aliases") or {}
     return str(aliases.get(sender) or "匿名成员")
@@ -179,22 +199,52 @@ def mask_message_for_client(
     out = dict(msg)
     sender = str(out.get("sender") or "")
     seq = out.get("seq")
-    active_alias = alias_for_seq(room_options, sender, seq)
+    active_alias = alias_for_seq(room_options, sender, seq, out.get("created_at"))
     if active_alias:
         out["anonymous"] = True
         out["anonymous_alias"] = active_alias
         if sender != "user":
-            # 非用户消息在前端掩码为匿名占位，防止在盲测期间通过 sender/头像/模型泄漏身份。
-            out["sender"] = f"anon:{active_alias}"
+            # 非用户消息在前端掩码为匿名占位，防止在盲测期间通过 sender/头像/模型/提醒署名泄漏身份。
+            masked_sender = f"anon:{active_alias}"
+            out["sender"] = masked_sender
             out["anonymous_masked"] = True
-            if "reasoning_content" in out:
-                # 思考过程仍可展开看内容，不附带模型/身份元数据。
-                pass
+            if "sender_name" in out:
+                out["sender_name"] = active_alias
+            atts = out.get("attachments")
+            if isinstance(atts, list):
+                out["attachments"] = [
+                    {**a, "sender": masked_sender} if isinstance(a, dict) and "sender" in a else a
+                    for a in atts
+                ]
         return out
     past_alias = revealed_alias_for_seq(room_options, sender, seq)
     if past_alias:
         out["revealed_anonymous_alias"] = past_alias
     return out
+
+
+_ROOM_MESSAGE_EVENTS = ("chatroom_msg_created", "chatroom_msg_updated")
+
+
+def mask_outbound_event(event: Any) -> Any:
+    """WebSocket 实时帧与 /api/sync/changes 补读的统一出口：匿名未揭晓房间的消息事件换成匿名投影。
+
+    只处理聊天室消息的新建/更新事件，其余事件原样返回；不修改传入对象（库里与补读日志仍存真实署名）。
+    """
+    if not isinstance(event, dict) or event.get("type") not in _ROOM_MESSAGE_EVENTS:
+        return event
+    data = event.get("data")
+    if not isinstance(data, dict):
+        return event
+    room_id = str(data.get("room_id") or "").strip()
+    if not room_id:
+        return event
+    room_options = opts.get_room_options(room_id)
+    anon = room_options.get("anonymous")
+    if not isinstance(anon, dict) or not anon.get("active"):
+        return event
+    masked = mask_message_for_client(data, room_options)
+    return {**event, "data": masked}
 
 
 def public_anonymous_state(

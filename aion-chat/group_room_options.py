@@ -39,6 +39,8 @@ def default_room_options() -> dict[str, Any]:
         "anonymous": None,
         "anonymous_history": [],
         "last_reflect_seq": 0,
+        # 每位居民各自的「上次整理以来」进度：只在本人按这一口径整理成功后推进，互不牵连。
+        "reflect_anchors": {},
     }
 
 
@@ -130,6 +132,16 @@ def _normalize_entry(raw: Any) -> dict[str, Any]:
         base["last_reflect_seq"] = max(0, int(raw.get("last_reflect_seq") or 0))
     except (TypeError, ValueError):
         base["last_reflect_seq"] = 0
+    anchors = raw.get("reflect_anchors")
+    if isinstance(anchors, dict):
+        clean: dict[str, int] = {}
+        for key, value in anchors.items():
+            try:
+                if str(key).strip():
+                    clean[str(key).strip()] = max(0, int(value or 0))
+            except (TypeError, ValueError):
+                continue
+        base["reflect_anchors"] = clean
     return base
 
 
@@ -144,7 +156,21 @@ def _read_store() -> dict[str, dict[str, Any]]:
             return {str(k): _normalize_entry(v) for k, v in rooms.items() if str(k).strip()}
     except Exception:
         pass
+    _preserve_unreadable(path)
     return {}
+
+
+def _preserve_unreadable(path: Path) -> None:
+    """读不懂的配置文件先原样留一份副本，再按默认继续：下一次写入不会把其他房间的设置连同证据一起覆盖掉。"""
+    try:
+        stat = path.stat()
+        keep = path.with_name(f"{path.name}.unreadable-{stat.st_mtime_ns}")
+        if not keep.exists():
+            import shutil
+            shutil.copy2(path, keep)
+            print(f"[GROUP_OPTIONS] 群聊设置文件无法读取，已保留副本：{keep.name}")
+    except OSError:
+        pass
 
 
 def _write_store(rooms: dict[str, dict[str, Any]]) -> None:
@@ -212,6 +238,34 @@ def mutate_room_options(room_id: str, updater) -> dict[str, Any]:
         return copy.deepcopy(store[rid])
 
 
+def actor_reflect_anchor(options: dict[str, Any] | None, actor: str) -> int:
+    """这位居民「上次整理以来」的起点；没有本人进度的旧房间沿用房间级旧锚点。"""
+    opt = options if isinstance(options, dict) else {}
+    anchors = opt.get("reflect_anchors") or {}
+    if actor in anchors:
+        return max(0, int(anchors[actor] or 0))
+    return max(0, int(opt.get("last_reflect_seq") or 0))
+
+
+def advance_reflect_anchors(room_id: str, actors, end_seq: int, current_speakers) -> dict[str, Any]:
+    """在文件锁内只前移这些居民的整理进度（不回退），房间级旧锚点同步为当前在场居民中最靠后的起点。"""
+    targets = [str(a) for a in actors or () if str(a).strip()]
+    speakers = [str(a) for a in current_speakers or () if str(a).strip()]
+    seq = max(0, int(end_seq or 0))
+
+    def _mutate(entry: dict[str, Any]) -> dict[str, Any]:
+        anchors = dict(entry.get("reflect_anchors") or {})
+        legacy = max(0, int(entry.get("last_reflect_seq") or 0))
+        for actor in targets:
+            anchors[actor] = max(anchors.get(actor, legacy), seq)
+        entry["reflect_anchors"] = anchors
+        if speakers:
+            entry["last_reflect_seq"] = min(anchors.get(a, legacy) for a in speakers)
+        return entry
+
+    return mutate_room_options(room_id, _mutate)
+
+
 def delete_room_options(room_id: str) -> None:
     rid = str(room_id or "").strip()
     if not rid:
@@ -233,6 +287,7 @@ def public_room_options(options: dict[str, Any] | None) -> dict[str, Any]:
         "anonymous": copy.deepcopy(opt["anonymous"]),
         "anonymous_history": copy.deepcopy(opt["anonymous_history"]),
         "last_reflect_seq": opt["last_reflect_seq"],
+        "reflect_anchors": copy.deepcopy(opt["reflect_anchors"]),
     }
 
 

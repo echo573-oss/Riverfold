@@ -403,3 +403,58 @@
     font-size: 16px;
   }
 }
+
+/* 新建群聊 / 各自整理记忆弹窗：表单控件沿用房间设置面板的同一套样式与主题变量，避免深色主题下露出浏览器默认白底控件。 */
+.gc-modal-card .field > label {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text2);
+  margin-bottom: 4px;
+}
+.gc-modal-card .field input:not([type="checkbox"]),
+.gc-modal-card .field textarea,
+.gc-modal-card .field select {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 16px;
+  font-family: inherit;
+  background: var(--bg);
+  color: var(--text);
+  outline: none;
+}
+.gc-modal-card .field textarea {
+  resize: vertical;
+  min-height: 72px;
+  line-height: 1.45;
+}
+.gc-modal-card .field input:focus-visible,
+.gc-modal-card .field textarea:focus-visible,
+.gc-modal-card .field select:focus-visible {
+  border-color: var(--accent);
+}
+.gc-modal-card .settings-inline-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+.gc-modal-head .close-btn {
+  min-width: 32px;
+  min-height: 32px;
+  background: none;
+  border: none;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  color: var(--text2);
+  touch-action: manipulation;
+}
+.gc-action-row > span:first-child {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text2);
+}

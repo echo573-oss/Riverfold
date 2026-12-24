@@ -118,6 +118,91 @@ test('renderGroupSettings populates speak_mode, length_preset, scene_context and
   assert.equal(els.gcGroupSettingsBlock.hidden, true);
 });
 
+test('settings actions read the live room through chatroom.js getters (currentRoom is not on window)', async () => {
+  // 复审回归：chatroom.js 的 currentRoom / chatroomModels 是脚本级 let，旧代码读 window.currentRoom 恒为空，
+  // 开启匿名、揭晓、邀请/移出成员、改线路、整理记忆在真实页面上点了都没反应。
+  assert.match(CHATROOM_JS, /function crGetCurrentRoom\(\) \{ return currentRoom; \}/);
+  assert.match(CHATROOM_JS, /function crGetChatroomModels\(\) \{ return chatroomModels; \}/);
+  assert.match(CHATROOM_JS, /^let currentRoom = null;/m);
+  const room = { id: 'g7', type: 'group', group_options: { anonymous: null } };
+  const els = {
+    gcAnonymousBanner: makeElement('gcAnonymousBanner'),
+    gcAnonymousBannerInfo: makeElement('gcAnonymousBannerInfo'),
+    gcMembersList: makeElement('gcMembersList'),
+  };
+  const ctx = loadUpgrade(els);
+  const requests = [];
+  ctx.fetch = async (url, opts) => {
+    requests.push([opts?.method || 'GET', url]);
+    return { ok: true, json: async () => ({ group_options: { anonymous: { active: true, self_alias: '匿名B', participant_aliases: [] } }, anonymous: { self_alias: '匿名B' }, members: [], available: [] }) };
+  };
+  ctx.crGetCurrentRoom = () => room;
+  ctx.crGetChatroomModels = () => [{ key: 'route-x' }];
+  await ctx.GroupChatUpgrade.toggleAnonymous();
+  assert.deepEqual(requests[0], ['POST', '/api/chatroom/rooms/g7/anonymous/start']);
+  assert.equal(room.group_options.anonymous.active, true);
+  assert.equal(els.gcAnonymousBanner.hidden, false);
+  ctx.GroupChatUpgrade.refreshRoomMembers('g7');
+  await new Promise(resolve => setImmediate(resolve));
+  ctx.api = async () => ({ members: [{ id: 'm1', name: '小满', model: '' }], available: [] });
+  await ctx.GroupChatUpgrade.refreshRoomMembers('g7');
+  assert.ok(els.gcMembersList.innerHTML.includes('route-x'), '房内线路下拉应列出模型');
+});
+
+function extractFunction(source, name) {
+  const start = source.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, `chatroom.js missing function ${name}`);
+  let depth = 0;
+  for (let i = source.indexOf('{', start); i < source.length; i++) {
+    if (source[i] === '{') depth++;
+    else if (source[i] === '}' && --depth === 0) return source.slice(start, i + 1);
+  }
+  throw new Error(`unterminated function ${name}`);
+}
+
+test('anonymous resident_* stream events are rendered instead of being dropped', () => {
+  // 复审回归：匿名期间服务端把流事件统一为 resident_*、sender 为 anon:代号；旧判断只认 UUID，整段流被丢掉，
+  // 页面只能靠带真实署名的实时帧补出消息。
+  const calls = [];
+  const sandbox = {
+    crSseMessageIds: {},
+    crFinalMessageIds: new Set(),
+    pendingStreamSender: null,
+    pendingStreamId: null,
+    streamingBubble: null,
+    crName: s => (String(s).startsWith('anon:') ? String(s).slice(5) : s),
+    crRememberTTSMsgSender: () => {},
+    crStripScheduleCommands: s => s,
+    appendTyping: name => calls.push(['typing', name]),
+    updateTypingStatus: () => {},
+    startStreamingBubble: (sender, id) => { calls.push(['stream', sender, id]); sandbox.streamingBubble = {}; },
+    feedStreamingChunk: text => calls.push(['chunk', text]),
+    endStreamingBubble: msg => calls.push(['end', msg?.sender]),
+    discardStreamingBubble: () => calls.push(['discard']),
+    appendMessage: () => {},
+    document: { getElementById: () => null, querySelector: () => null },
+  };
+  const code = [
+    extractFunction(CHATROOM_JS, 'crIsAnonymousSender'),
+    extractFunction(CHATROOM_JS, 'crIsResident'),
+    extractFunction(CHATROOM_JS, 'handleSSE'),
+  ].join('\n');
+  vm.runInNewContext(`${code}\nthis.handleSSE = handleSSE;`, sandbox);
+  sandbox.handleSSE({ type: 'resident_start', id: 'm1', sender: 'anon:匿名B' });
+  sandbox.handleSSE({ type: 'resident_chunk', content: '你好', sender: 'anon:匿名B' });
+  sandbox.handleSSE({ type: 'resident_done', sender: 'anon:匿名B', message: { id: 'm1', sender: 'anon:匿名B', content: '你好' } });
+  assert.deepEqual(calls, [
+    ['typing', '匿名B'],
+    ['stream', 'anon:匿名B', 'm1'],
+    ['chunk', '你好'],
+    ['end', 'anon:匿名B'],
+  ]);
+  // 认不出的 resident_ 事件仍然忽略
+  calls.length = 0;
+  sandbox.handleSSE({ type: 'resident_start', id: 'm2', sender: 'aion' });
+  assert.deepEqual(calls, []);
+});
+
 test('chatroom.html and chatroom.js wire free grouping, anonymous, independent SSE and reflect UI without native dialogs', () => {
   for (const needle of [
     'id="gcAnonymousBanner"',

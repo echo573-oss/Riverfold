@@ -57,6 +57,23 @@ def _memory_id(actor: str, sources: list[str], content: str, index: int) -> str:
     return "rm_gr_" + digest
 
 
+def _is_reply_failure(raw_attachments: Any) -> bool:
+    try:
+        atts = json.loads(raw_attachments) if isinstance(raw_attachments, str) else raw_attachments
+    except (TypeError, ValueError):
+        return False
+    return isinstance(atts, list) and any(
+        isinstance(a, dict) and a.get("type") == "chatroom_reply_failure" for a in atts
+    )
+
+
+def _anonymous_cap(room_options: dict[str, Any]) -> int | None:
+    anon = room_options.get("anonymous")
+    if isinstance(anon, dict) and anon.get("active"):
+        return max(0, int(anon.get("started_seq") or 0))
+    return None
+
+
 def _resolve_actor_route(
     actor: str,
     room_roster: scenes.Roster,
@@ -101,8 +118,12 @@ async def _load_room_messages_in_range(
     end_msg_id: str | None = None,
     chapter_ids: list[str] | None = None,
     last_reflect_seq: int = 0,
+    anon_cap: int | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """anon_cap 是进行中匿名讨论的起点 seq：匿名未揭晓的发言一律不在本次整理范围内，揭晓后再整理。"""
     db.row_factory = aiosqlite.Row
+    cap_sql = " AND COALESCE(seq, 0) < ?" if anon_cap is not None else ""
+    cap_params: tuple = (int(anon_cap),) if anon_cap is not None else ()
     mode = str(scope_mode or "since_last").strip().lower()
     if mode not in ("since_last", "recent", "range"):
         mode = "since_last"
@@ -141,10 +162,10 @@ async def _load_room_messages_in_range(
         if end_seq is not None and end_seq < start_seq:
             start_seq, end_seq = end_seq, start_seq
         sql = (
-            "SELECT id, room_id, sender, content, created_at, seq FROM chatroom_messages "
-            "WHERE room_id=? AND sender != 'system' AND COALESCE(seq, 0) >= ?"
+            "SELECT id, room_id, sender, content, created_at, seq, attachments FROM chatroom_messages "
+            "WHERE room_id=? AND sender != 'system' AND COALESCE(seq, 0) >= ?" + cap_sql
         )
-        params: list[Any] = [room_id, start_seq]
+        params: list[Any] = [room_id, start_seq, *cap_params]
         if end_seq is not None:
             sql += " AND COALESCE(seq, 0) <= ?"
             params.append(end_seq)
@@ -154,22 +175,26 @@ async def _load_room_messages_in_range(
     elif mode == "recent":
         limit = max(1, min(int(recent_count or DEFAULT_RECENT_COUNT), MAX_RANGE_MESSAGES))
         rows = await (await db.execute(
-            "SELECT id, room_id, sender, content, created_at, seq FROM chatroom_messages "
-            "WHERE room_id=? AND sender != 'system' ORDER BY seq DESC, created_at DESC LIMIT ?",
-            (room_id, limit),
+            "SELECT id, room_id, sender, content, created_at, seq, attachments FROM chatroom_messages "
+            "WHERE room_id=? AND sender != 'system'" + cap_sql + " ORDER BY seq DESC, created_at DESC LIMIT ?",
+            (room_id, *cap_params, limit),
         )).fetchall()
         rows = list(reversed(rows))
     else:
         rows = await (await db.execute(
-            "SELECT id, room_id, sender, content, created_at, seq FROM chatroom_messages "
-            "WHERE room_id=? AND sender != 'system' AND COALESCE(seq, 0) > ? "
-            "ORDER BY seq ASC, created_at ASC LIMIT ?",
-            (room_id, max(0, int(last_reflect_seq or 0)), MAX_RANGE_MESSAGES),
+            "SELECT id, room_id, sender, content, created_at, seq, attachments FROM chatroom_messages "
+            "WHERE room_id=? AND sender != 'system' AND COALESCE(seq, 0) > ?" + cap_sql +
+            " ORDER BY seq ASC, created_at ASC LIMIT ?",
+            (room_id, max(0, int(last_reflect_seq or 0)), *cap_params, MAX_RANGE_MESSAGES),
         )).fetchall()
 
     messages = []
     for row in rows:
         item = dict(row)
+        attachments_raw = item.pop("attachments", None)
+        if _is_reply_failure(attachments_raw):
+            # 回复失败提示不是对话内容，不送去整理，也不登记覆盖。
+            continue
         scenes.require_known_author(item["sender"])
         item["_source_id"] = f"chatroom:{item['id']}"
         messages.append(item)
@@ -251,8 +276,6 @@ def _build_reflection_prompt(
     user_name, ai_name, connor_name = get_chatroom_names()
     actor_name = display_names.get(actor) or residents.display_name(actor)
     persona = _actor_persona_text(actor)
-    anon = room_options.get("anonymous")
-    anon_active = isinstance(anon, dict) and bool(anon.get("active"))
     scene_context = str(room_options.get("scene_context") or "").strip()
 
     msg_lines = []
@@ -279,12 +302,6 @@ def _build_reflection_prompt(
             "特别提醒：如果这段群聊包含角色扮演、故事演绎或设定游戏，这些共同经历可以记下来，但写进记忆正文时"
             "必须明确标明这是「角色扮演 / 故事游戏」语境，绝不能把虚构剧情写成现实中发生过的事实。\n"
         )
-    if anon_active:
-        my_alias = (anon.get("aliases") or {}).get(actor) or "匿名成员"
-        parts.append(
-            f"[匿名状态提醒]\n本次对话尚处于未揭晓的匿名讨论中（你的代号是「{my_alias}」）。"
-            "请沿用匿名代号描述其他尚未揭晓身份的参与者，不要擅自编造或套用真实姓名。\n"
-        )
     if toc_lines:
         parts.append("[相关讨论脉络摘要（仅作辅助参考，来源 ID 仍必须引用下方原始消息）]\n" + "\n".join(toc_lines) + "\n")
 
@@ -292,7 +309,7 @@ def _build_reflection_prompt(
     parts.append(
         "输出规则：\n"
         "1. 每条记忆的 content 必须以绝对日期开头，格式固定为「YYYY-MM-DD，……」（取自对应消息时间），尽量避免使用“今天/昨天/最近”等相对时间。\n"
-        "2. 用清晰具体的第三人称姓名叙述（记忆所属角色写自己名字，未揭晓匿名者写其匿名代号），每条只记录一个独立可召回的主题，写出具体观点、结论、感受或共同经历。\n"
+        "2. 用清晰具体的第三人称姓名叙述（记忆所属角色写自己名字），每条只记录一个独立可召回的主题，写出具体观点、结论、感受或共同经历。\n"
         "3. source_message_ids 必须填入 1–6 个来自下方对话记录的真实 id（如 \"chatroom:...\"），严禁编造。\n"
         "4. type 取 \"daily\"（普通事件、观点交流、互动心得、角色扮演经历等）或 \"important\"（极少数真正长期重大的事实/约定）。\n"
         f"5. keywords 填 1–5 个稀缺关键词（包含 YYYY-MM-DD 日期，过滤高频称呼如 {'、'.join(ignored)}）；importance 取 0.25–0.65（important >= 0.75）；unresolved 固定 false。\n"
@@ -379,10 +396,14 @@ async def _reflect_single_actor(
     aion_model: str = "",
     connor_model: str = "",
     call_model=None,
+    after_seq: int | None = None,
 ) -> dict[str, Any]:
     actor_name = display_names.get(actor) or residents.display_name(actor)
     owner = memory_store.coverage_key(actor)
-    visible_batch = [m for m in range_messages if room_roster.visible(actor, m)]
+    visible_batch = [
+        m for m in range_messages
+        if room_roster.visible(actor, m) and (after_seq is None or int(m.get("seq") or 0) > after_seq)
+    ]
     if not visible_batch:
         return {
             "ok": True, "actor": actor, "name": actor_name,
@@ -424,7 +445,17 @@ async def _reflect_single_actor(
         try:
             residents.DIRECTORY.require(actor)
             await ensure_coverage_schema(db)
-            if await covered_message_ids(db, owner, sources):
+            late = await covered_message_ids(db, owner, sources)
+            if late:
+                # 等模型期间别的通道（对话里主动记下、自动摘要、另一次整理）已经覆盖了其中几条：
+                # 引用到这几条的卡片按来源重叠视为重复不再写，其余来源照常写入并登记，不能整批跳过后被进度越过。
+                kept = [(item, vec) for item, vec in zip(items, vectors)
+                        if not set(item["source_message_ids"]) & late]
+                items = [item for item, _ in kept]
+                vectors = [vec for _, vec in kept]
+                sources = [sid for sid in sources if sid not in late]
+                msg_ids = [m["id"] for m in pending if m["_source_id"] not in late]
+            if not sources:
                 await db.rollback()
                 return {
                     "ok": True, "actor": actor, "name": actor_name,
@@ -467,7 +498,7 @@ async def _reflect_single_actor(
         "actor": actor,
         "name": actor_name,
         "status": "saved" if created > 0 else "none_worth_keeping",
-        "processed": len(pending),
+        "processed": len(sources),
         "created": created,
         "memories": saved_preview,
     }
@@ -478,7 +509,6 @@ async def preview_reflection(room_id: str) -> dict[str, Any]:
     from chatroom import member_labels
 
     room_opt = group_room_options.get_room_options(room_id)
-    last_seq = int(room_opt.get("last_reflect_seq") or 0)
     anon_active = isinstance(room_opt.get("anonymous"), dict) and bool(room_opt["anonymous"].get("active"))
 
     async with get_db() as db:
@@ -488,11 +518,23 @@ async def preview_reflection(room_id: str) -> dict[str, Any]:
             raise ValueError("只有群聊支持各自整理记忆")
         await ensure_coverage_schema(db)
         rows = await (await db.execute(
-            "SELECT id, room_id, sender, content, created_at, seq FROM chatroom_messages "
+            "SELECT id, room_id, sender, content, created_at, seq, attachments FROM chatroom_messages "
             "WHERE room_id=? AND sender != 'system' ORDER BY seq ASC, created_at ASC",
             (room_id,),
         )).fetchall()
-        all_msgs = [dict(r) for r in rows]
+        anon_cap = _anonymous_cap(room_opt)
+        all_msgs = []
+        anonymous_pending = 0
+        for r in rows:
+            item = dict(r)
+            if _is_reply_failure(item.pop("attachments", None)):
+                continue
+            if anon_cap is not None and int(item.get("seq") or 0) >= anon_cap:
+                anonymous_pending += 1
+                continue
+            all_msgs.append(item)
+        anchors = {a: group_room_options.actor_reflect_anchor(room_opt, a) for a in room_roster.speakers}
+        last_seq = min(anchors.values()) if anchors else int(room_opt.get("last_reflect_seq") or 0)
         since_msgs = [m for m in all_msgs if int(m.get("seq") or 0) > last_seq]
         labels = member_labels(room_roster.speakers)
 
@@ -500,7 +542,7 @@ async def preview_reflection(room_id: str) -> dict[str, Any]:
         for actor in room_roster.speakers:
             owner = memory_store.coverage_key(actor)
             vis_all = [m for m in all_msgs if room_roster.visible(actor, m)]
-            vis_since = [m for m in since_msgs if room_roster.visible(actor, m)]
+            vis_since = [m for m in vis_all if int(m.get("seq") or 0) > anchors[actor]]
             cov_all = await covered_message_ids(db, owner, [f"chatroom:{m['id']}" for m in vis_all]) if vis_all else set()
             uncov_all = sum(1 for m in vis_all if f"chatroom:{m['id']}" not in cov_all)
             uncov_since = sum(1 for m in vis_since if f"chatroom:{m['id']}" not in cov_all)
@@ -536,6 +578,7 @@ async def preview_reflection(room_id: str) -> dict[str, Any]:
         "total_messages": len(all_msgs),
         "since_last_messages": len(since_msgs),
         "anonymous_active": anon_active,
+        "anonymous_pending": anonymous_pending,
         "scene_context": room_opt.get("scene_context") or "",
         "speakers": speaker_stats,
         "chapters": chapters,
@@ -563,6 +606,9 @@ async def reflect_room_memories(
         room_roster = await scenes.roster(db, room_id)
         if room_roster.kind != scenes.GROUP:
             raise ValueError("只有群聊支持各自整理记忆")
+        wanted_targets = room_roster.speakers if actors is None else tuple(
+            a for a in room_roster.speakers if a in {str(x).strip() for x in actors})
+        anchors = {a: group_room_options.actor_reflect_anchor(room_opt, a) for a in wanted_targets}
         range_messages, range_meta = await _load_room_messages_in_range(
             db,
             room_id,
@@ -571,15 +617,15 @@ async def reflect_room_memories(
             start_msg_id=start_msg_id,
             end_msg_id=end_msg_id,
             chapter_ids=chapter_ids,
-            last_reflect_seq=int(room_opt.get("last_reflect_seq") or 0),
+            last_reflect_seq=min(anchors.values()) if anchors else int(room_opt.get("last_reflect_seq") or 0),
+            anon_cap=_anonymous_cap(room_opt),
         )
 
     speakers = room_roster.speakers
-    if actors is not None:
-        wanted = [str(a).strip() for a in actors if str(a).strip()]
-        targets = tuple(a for a in speakers if a in wanted)
-    else:
-        targets = speakers
+    targets = wanted_targets
+    # 「上次整理以来」按居民各自推进：只有本人按这一口径整理成功才前移本人进度；失败、只重试别人、
+    # 按最近条数或章节挑选范围都不动他的进度，未整理的消息不会被越过（重复部分由来源覆盖登记跳过）。
+    since_last = range_meta.get("scope_mode") == "since_last"
 
     all_ids = list(dict.fromkeys([*room_roster.ids, *(m["sender"] for m in range_messages if m.get("sender"))]))
     display_names = member_labels(all_ids)
@@ -610,6 +656,7 @@ async def reflect_room_memories(
                 aion_model=aion_model,
                 connor_model=connor_model,
                 call_model=call_model,
+                after_seq=anchors.get(actor) if since_last else None,
             )
             results[actor] = outcome
             total_created += int(outcome.get("created") or 0)
@@ -626,10 +673,10 @@ async def reflect_room_memories(
                 "memories": [],
             }
 
-    # 仅在全员（无失败）完成时推进房间上次整理锚点；若有部分失败保留锚点，方便只重试失败成员。
     end_seq = int(range_meta.get("end_seq") or 0)
-    if not failed_actors and end_seq > int(room_opt.get("last_reflect_seq") or 0):
-        group_room_options.update_room_options(room_id, last_reflect_seq=end_seq)
+    succeeded = [a for a in targets if a not in failed_actors]
+    if since_last and succeeded and end_seq:
+        group_room_options.advance_reflect_anchors(room_id, succeeded, end_seq, speakers)
 
     succeeded_count = len(targets) - len(failed_actors)
     if failed_actors and succeeded_count:

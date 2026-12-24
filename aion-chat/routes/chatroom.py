@@ -49,7 +49,7 @@ from text_command_logging import (
     finalize_text_command_records,
 )
 from reply_timing import model_started
-from generation_control import (cancellable, cancel_generation, generation_status, GenerationQueue, spawn_generation_task, current_generation)
+from generation_control import (cancellable, cancel_generation, generation_status, GenerationQueue, spawn_generation_task, current_generation, has_active_generation)
 from cancelled_reply import save_cancelled_replies
 from active_window_state import record_chatroom_active
 from ai_providers import stream_ai, CLI_STATUS_PREFIX, model_chat_idle_timeout
@@ -400,6 +400,19 @@ def _chatroom_reply_failure_text(sender: str, reason: str | None = None) -> str:
     return f"{label} 本次回复失败：{detail}"
 
 
+def _active_anonymous_alias(room_id: str, sender: str) -> str | None:
+    """匿名讨论未揭晓时这位居民的代号；不在匿名中或是主人/系统时返回 None。"""
+    if not room_id or sender in ("user", "system"):
+        return None
+    try:
+        session = group_anonymous.get_active_session(room_id)
+    except Exception:
+        return None
+    if not session:
+        return None
+    return str((session.get("aliases") or {}).get(sender) or "匿名成员")
+
+
 async def _save_chatroom_reply_failure(
     room_id: str,
     sender: str,
@@ -414,7 +427,13 @@ async def _save_chatroom_reply_failure(
     失败提示本身也写不进去时（库不可用、补读登记失败），照样把失败告诉客户端：message 为空，
     客户端在本地留一条失败提示，回复不会静默停住；撤权与成员变化仍按原规则向上抛出。
     """
-    content = _chatroom_reply_failure_text(sender, reason)
+    anon_alias = _active_anonymous_alias(room_id, sender)
+    if anon_alias:
+        # 匿名讨论未揭晓：失败提示也进模型上下文与界面，只写代号，不带真实名字与线路报错细节。
+        print(f"[CHATROOM] 匿名讨论中 {sender} 回复失败：{reason}")
+        content = f"{anon_alias} 本次没有成功返回回复，请重试。"
+    else:
+        content = _chatroom_reply_failure_text(sender, reason)
     partial_text = _visible_chatroom_text(KnownCommandStreamFilter().feed(partial_text)).strip()
     if partial_text:
         content = f"{partial_text}\n\n[{content}]"
@@ -4348,6 +4367,11 @@ async def start_room_anonymous(room_id: str):
             raise HTTPException(status_code=400, detail="只有群聊支持匿名模式")
         cur_roster = await scenes.roster(db, room_id)
         max_seq = await _room_current_max_seq(db)
+    if group_anonymous.get_active_session(room_id):
+        raise HTTPException(status_code=409, detail="这个群聊已经在匿名讨论中")
+    if has_active_generation("chatroom", room_id):
+        # 正在回复的那一位已经以真实身份出现在输入提示里，此时开启会让它的代号与真实身份对上。
+        raise HTTPException(status_code=409, detail="有人正在回复，等这一轮说完再开启匿名")
     try:
         session = group_anonymous.start_anonymous(room_id, cur_roster.ids, max_seq)
     except ValueError as exc:
@@ -4355,10 +4379,10 @@ async def start_room_anonymous(room_id: str):
     native_working_memory.clear("room", room_id)
     opt = group_room_options.get_room_options(room_id)
     public_view = group_anonymous.public_anonymous_state(opt, cur_roster.ids)
+    # 这条系统提示会进所有居民的上下文：只说规则，不写主人的代号（主人的代号只在本人界面横幅与提示里显示）。
     notice = await _chatroom_sys_msg(
         room_id,
-        f"🎭 已开启匿名讨论模式（你的代号：{public_view.get('self_alias') or '匿名'}），"
-        "所有参与者均以匿名代号发言，结束匿名后可揭晓真实身份。",
+        "🎭 已开启匿名讨论模式：所有参与者均以匿名代号发言，结束匿名后可揭晓真实身份。",
     )
     group_options = _group_options_projection(room_id, scenes.GROUP, cur_roster.ids)
     await manager.broadcast({"type": "chatroom_room_updated", "data": {
@@ -4409,6 +4433,19 @@ def _mask_messages_for_room(room_id: str, messages: list[dict]) -> list[dict]:
     if not opt.get("anonymous") and not opt.get("anonymous_history"):
         return messages
     return [group_anonymous.mask_message_for_client(m, opt) for m in messages]
+
+
+def _validate_group_option_inputs(speak_mode: str | None, length_preset: str | None) -> None:
+    if speak_mode is not None and str(speak_mode).strip().lower() not in group_room_options.SPEAK_MODES:
+        raise HTTPException(status_code=400, detail=f"不支持的发言模式：{speak_mode}")
+    if length_preset is not None and str(length_preset).strip().lower() not in group_room_options.LENGTH_PRESETS:
+        raise HTTPException(status_code=400, detail=f"不支持的篇幅档位：{length_preset}")
+
+
+def _mask_message_for_room(msg: dict) -> dict:
+    """单条消息接口回包（编辑、星标、评价）与列表同一投影。"""
+    room_id = str((msg or {}).get("room_id") or "")
+    return _mask_messages_for_room(room_id, [msg])[0] if room_id else msg
 
 
 _ANON_EVENT_SUFFIXES = ("start", "chunk", "done", "status", "failed", "skipped", "reset")
@@ -4598,6 +4635,8 @@ async def create_room(body: RoomCreate):
         raise residents.IdentityError()
     if body.members is not None and body.type != scenes.GROUP:
         raise HTTPException(status_code=400, detail="只有群聊支持指定初始成员")
+    # 先核对再建房：建好房间后才发现档位无效，会留下一个没有设置、客户端又报失败的房间。
+    _validate_group_option_inputs(body.speak_mode, body.length_preset)
     now = time.time()
     room_id = f"cr_{int(now * 1000)}"
     cfg = load_chatroom_config()
@@ -4661,6 +4700,7 @@ async def create_room(body: RoomCreate):
 
 @router.put("/rooms/{room_id}")
 async def update_room(room_id: str, body: RoomUpdate):
+    _validate_group_option_inputs(body.speak_mode, body.length_preset)
     room_type = scenes.GROUP
     async with get_db() as db:
         row = await (await db.execute("SELECT type FROM chatroom_rooms WHERE id=?", (room_id,))).fetchone()
@@ -4923,7 +4963,7 @@ async def update_message(msg_id: str, body: MsgUpdate):
     await broadcast_synced(manager, event)
     if toc_changed:
         await window_toc.notify_toc_updated("chatroom", data["room_id"])
-    return {"ok": True, "message": data}
+    return {"ok": True, "message": _mask_message_for_room(data)}
 
 
 # ── 星标消息 ─────────────────────────────────────
@@ -4942,7 +4982,7 @@ async def toggle_star_message(msg_id: str):
         event = await update_room_message(db, data, starred=new_val)
         await db.commit()
     await broadcast_synced(manager, event)
-    return {"ok": True, "starred": new_val, "message": data}
+    return {"ok": True, "starred": new_val, "message": _mask_message_for_room(data)}
 
 
 @router.get("/rooms/{room_id}/starred-messages")
@@ -4957,7 +4997,7 @@ async def list_starred_messages(room_id: str):
             (room_id,),
         )
         rows = await cur.fetchall()
-    return [_chatroom_message_dict(r) for r in rows]
+    return _mask_messages_for_room(room_id, [_chatroom_message_dict(r) for r in rows])
 
 
 @router.patch("/messages/{msg_id}/feedback")
@@ -4997,7 +5037,7 @@ async def update_message_feedback(msg_id: str, body: MessageFeedbackUpdate):
         event = await update_room_message(db, data, **feedback)
         await db.commit()
     await broadcast_synced(manager, event)
-    return {"ok": True, "message": data}
+    return {"ok": True, "message": _mask_message_for_room(data)}
 
 
 # ══════════════════════════════════════════════════

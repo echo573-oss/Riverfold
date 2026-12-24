@@ -469,12 +469,15 @@ class RollingCompressionAndReflectionTests(GroupUpgradeTestBase):
             anon_prompts[route] = prompt
             return json.dumps({"memories": []}, ensure_ascii=False)
 
+        # 未揭晓的匿名发言先不整理（不调用模型、不登记覆盖），揭晓后按真实身份整理
         anon_res = await group_memory_reflect.reflect_room_memories(rid, actors=[GUEST], call_model=mock_anon_reflect)
         self.assertTrue(anon_res["ok"])
-        guest_anon_prompt = next(iter(anon_prompts.values()))
-        self.assertIn("[匿名状态提醒]", guest_anon_prompt)
-        self.assertIn(f"{anon_aliases['user']}: 匿名下说一句", guest_anon_prompt)
-        self.assertNotIn("知: 匿名下说一句", guest_anon_prompt)
+        self.assertEqual(anon_prompts, {})
+        await self.cr.reveal_room_anonymous(rid)
+        await group_memory_reflect.reflect_room_memories(rid, actors=[GUEST], call_model=mock_anon_reflect)
+        guest_prompt = next(iter(anon_prompts.values()))
+        self.assertIn("知: 匿名下说一句", guest_prompt)
+        self.assertNotIn(f"{anon_aliases['user']}: 匿名下说一句", guest_prompt)
 
 
 if __name__ == "__main__":
