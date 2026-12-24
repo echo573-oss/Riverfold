@@ -377,6 +377,7 @@ async def _stream_turn_events(
     pending: list[dict],
     image_results: bool = False,
     forbid_native_tools: bool = True,
+    allow_image_view: bool = False,
     turn_out: dict | None = None,
 ) -> AsyncIterator[CodexAppServerEvent]:
     assembled_text = ""
@@ -384,8 +385,11 @@ async def _stream_turn_events(
     last_text_flush = time.monotonic()
     final_text = ""
     reasoning_started = False
+    # 启动参数里开着 view_image 的完整权限聊天（原两人）保留看图工具；隔离陪伴关掉 view_image 且不放行。
     allowed_items = (
-        _ALLOWED_COMPANION_ITEM_TYPES | ({"imageGeneration"} if image_results else frozenset())
+        _ALLOWED_COMPANION_ITEM_TYPES
+        | ({"imageGeneration"} if image_results else frozenset())
+        | ({"imageView"} if allow_image_view else frozenset())
     )
 
     while True:
@@ -773,6 +777,7 @@ class _CodexSessionWorker:
         developer_instructions: str | None = None,
         image_results: bool = False,
         forbid_native_tools: bool = True,
+        allow_image_view: bool = False,
         spawn: Callable[..., Awaitable[object]] | None = None,
         resolve_turn: Callable[[dict | None], tuple[str, list[str], bool, dict]] | None = None,
         on_turn_resolved: Callable[[str, list[str], bool, dict], Awaitable[None] | None] | None = None,
@@ -938,6 +943,7 @@ class _CodexSessionWorker:
                         pending=pending,
                         image_results=image_results,
                         forbid_native_tools=forbid_native_tools,
+                        allow_image_view=allow_image_view,
                         turn_out=turn_out,
                     ):
                         if event.kind in ("text_delta", "reasoning_delta", "image"):
@@ -1000,6 +1006,7 @@ class _CodexSessionPool:
         developer_instructions: str | None = None,
         image_results: bool = False,
         forbid_native_tools: bool = True,
+        allow_image_view: bool = False,
         spawn: Callable[..., Awaitable[object]] | None = None,
         resolve_turn: Callable[[dict | None], tuple[str, list[str], bool, dict]] | None = None,
         on_turn_resolved: Callable[[str, list[str], bool, dict], Awaitable[None] | None] | None = None,
@@ -1044,6 +1051,7 @@ class _CodexSessionPool:
                 developer_instructions=developer_instructions,
                 image_results=image_results,
                 forbid_native_tools=forbid_native_tools,
+                allow_image_view=allow_image_view,
                 spawn=spawn,
                 resolve_turn=resolve_turn,
                 on_turn_resolved=on_turn_resolved,
@@ -1087,6 +1095,7 @@ async def stream_codex_app_server(
     developer_instructions: str | None = None,
     image_results: bool = False,
     forbid_native_tools: bool = True,
+    allow_image_view: bool = False,
     audio_paths: list[str] | tuple[str, ...] = (),
     spawn: Callable[..., Awaitable[object]] | None = None,
     session_key: str | None = None,
@@ -1112,6 +1121,7 @@ async def stream_codex_app_server(
             developer_instructions=developer_instructions,
             image_results=image_results,
             forbid_native_tools=forbid_native_tools,
+            allow_image_view=allow_image_view,
             spawn=spawn,
             resolve_turn=resolve_turn,
             on_turn_resolved=on_turn_resolved,
@@ -1183,6 +1193,7 @@ async def stream_codex_app_server(
             pending=pending,
             image_results=image_results,
             forbid_native_tools=forbid_native_tools,
+            allow_image_view=allow_image_view,
             turn_out=turn_out,
         ):
             yield event

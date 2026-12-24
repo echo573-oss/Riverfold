@@ -3673,6 +3673,8 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                 "reasoning_summary": reasoning_summary_val,
                 "developer_instructions": developer_instructions,
                 "forbid_native_tools": True,
+                # 与启动参数 features.view_image 保持一致：完整权限聊天保留看图，隔离陪伴不放行。
+                "allow_image_view": not isolated_companion,
                 "runtime_meta": meta,
             }
             if dynamic:

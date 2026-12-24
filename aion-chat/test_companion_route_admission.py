@@ -244,6 +244,72 @@ class CodexPreExecutionGuardTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual("".join(chunks), "正常回复")
 
+    async def test_full_chat_keeps_view_image_while_other_native_tools_stay_blocked(self):
+        """复审回归：原两人完整权限聊天启动时开着 view_image（如 Lumi 查看浏览器截图），看图不能被当越界中止；
+        放行看图后命令、改文件等其余原生工具照样执行前拦截。"""
+        def view_then(extra):
+            return lambda _i, _p: [
+                {"method": "item/started", "params": {"item": {"id": "v1", "type": "imageView", "path": "shot.png"}}},
+                {"method": "item/completed", "params": {"item": {"id": "v1", "type": "imageView", "path": "shot.png"}}},
+                *extra,
+                {"method": "item/agentMessage/delta", "params": {"delta": "看到截图了"}},
+                {"method": "turn/completed", "params": {"turn": {"status": "completed"}}},
+            ]
+
+        async def spawn_view(*_args, **_kwargs):
+            return _ScriptedCodexProcess(view_then([]))
+
+        chunks = [
+            ev.text async for ev in codex_app_server.stream_codex_app_server(
+                ["node", "codex.js", "app-server", "--stdio"],
+                env={}, cwd="ws", model="gpt-5.6-sol", prompt="hi",
+                image_paths=[], reasoning_summary="none", allow_image_view=True, spawn=spawn_view,
+            )
+            if ev.kind == "text_delta"
+        ]
+        self.assertEqual("".join(chunks), "看到截图了")
+
+        async def spawn_cmd(*_args, **_kwargs):
+            return _ScriptedCodexProcess(view_then([
+                {"method": "item/started", "params": {"item": {"id": "c1", "type": "commandExecution", "command": "dir"}}},
+            ]))
+
+        with self.assertRaises(codex_app_server.CodexAppServerError) as caught:
+            async for _ in codex_app_server.stream_codex_app_server(
+                ["node", "codex.js", "app-server", "--stdio"],
+                env={}, cwd="ws", model="gpt-5.6-sol", prompt="hi",
+                image_paths=[], reasoning_summary="none", allow_image_view=True, spawn=spawn_cmd,
+            ):
+                pass
+        self.assertEqual(caught.exception.error_code, "permission_denied")
+
+    async def test_call_codex_cli_matches_image_view_allowance_to_launch_flag(self):
+        """完整权限聊天：启动开 view_image 且放行看图；隔离陪伴：启动关 view_image 且不放行。两处必须一致。"""
+        captured = []
+
+        async def fake_stream(command, **kwargs):
+            overrides = [command[i + 1] for i in range(len(command) - 1) if command[i] == "-c"]
+            captured.append((tomllib.loads("\n".join(overrides))["features"]["view_image"], kwargs))
+            yield codex_app_server.CodexAppServerEvent("text_delta", text="好")
+            yield codex_app_server.CodexAppServerEvent("completed")
+
+        with patch.object(ai_providers, "get_codex_script", return_value="codex.js"), \
+                patch.object(ai_providers, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)), \
+                patch.object(ai_providers, "stream_codex_app_server", fake_stream), \
+                patch.object(ai_providers, "_build_codex_chat_environment", return_value={}), \
+                patch.object(ai_providers, "get_cli_version", AsyncMock(return_value="test")), \
+                patch.object(ai_providers, "record_cli_prompt", AsyncMock()):
+            for meta in ({}, {"_isolated_companion": True}):
+                async for _ in ai_providers.call_codex_cli([{"role": "user", "content": "hi"}], "gpt-5.6-sol", meta=meta):
+                    pass
+        (full_flag, full_kwargs), (iso_flag, iso_kwargs) = captured
+        self.assertIs(full_flag, True)
+        self.assertIs(full_kwargs["forbid_native_tools"], True)
+        self.assertIs(full_kwargs["allow_image_view"], True)
+        self.assertIs(iso_flag, False)
+        self.assertIs(iso_kwargs["forbid_native_tools"], True)
+        self.assertIs(iso_kwargs["allow_image_view"], False)
+
 
 class AgyAcpIsolationTests(unittest.IsolatedAsyncioTestCase):
     def test_chat_workspace_is_always_outside_repo_and_live_data_dir(self):
