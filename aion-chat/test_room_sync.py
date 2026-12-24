@@ -22,6 +22,7 @@ from cancelled_reply import save_cancelled_replies
 from generation_control import Generation
 from routes import chatroom as room_routes
 from routes import sync as sync_routes
+from sync_test_db import SyncDbSeed
 from test_private_sync import FrameSink
 
 ROOT = Path(__file__).resolve().parent
@@ -31,6 +32,8 @@ _LIVE_ONLY = ("sender_name", "room_type")
 
 
 class _RoomSyncCase(unittest.IsolatedAsyncioTestCase):
+    _db_seed: SyncDbSeed | None = None
+
     async def asyncSetUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -55,7 +58,10 @@ class _RoomSyncCase(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(item.stop)
         for path in (config.DATA_DIR, config.DB_PATH, database.DB_PATH):
             self.assertTrue(Path(path).resolve().is_relative_to(self.tmp_root), path)
-        await database.init_db()
+        if self._db_seed is None:
+            await database.init_db()
+        else:
+            await self._db_seed.prepare(self.db_path)
         # 与启动流程一致：删除消息时会一并清理盯梢任务表。
         import post_sentinel
         await post_sentinel.ensure_schema()
@@ -99,6 +105,8 @@ class _RoomSyncCase(unittest.IsolatedAsyncioTestCase):
 
 
 class RoomWriteTransactionTests(_RoomSyncCase):
+    _db_seed = SyncDbSeed()
+
     async def test_user_message_rollback_includes_dedupe_and_room_time(self):
         await self.fail_sync("NEW.event_type='chatroom_msg_created'")
         with self.assertRaisesRegex(sqlite3.IntegrityError, "sync failed"):
