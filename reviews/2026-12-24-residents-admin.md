@@ -101,7 +101,8 @@ node reviews\2026-12-24-residents-admin-evidence\live-walkthrough.js
 | 读取被改静态文件的 51 个 JS 文件（含 Playwright）[regression-js.tsv](2026-12-24-residents-admin-evidence/regression-js.tsv) | 8 个文件有失败，与干净基线逐例一致（[baseline-js.tsv](2026-12-24-residents-admin-evidence/baseline-js.tsv)）；居民卡片最后一次改版后又单独复跑了加载设置页的 8 个文件（含新浏览器用例） [regression-js-settings-final.tsv](2026-12-24-residents-admin-evidence/regression-js-settings-final.tsv)，只有基线就失败的 `test_model_transport_settings_ui.js` |
 | 变异检查 [mutation-admin.py](2026-12-24-residents-admin-evidence/mutation-admin.py) | 9 处全部符合预期：8 处改坏（入住闸、停用私聊拦截、遮密钥、版本核对、头像槽、线路过滤、同名、写后刷新）都被目标用例拦住，1 处只加注释的对照没有误报（[输出](2026-12-24-residents-admin-evidence/mutation-admin-output.txt)） |
 | 隔离核验台真实页面走查 [live-walkthrough.js](2026-12-24-residents-admin-evidence/live-walkthrough.js) | 通过（[输出](2026-12-24-residents-admin-evidence/live-walkthrough-output.txt)）：本机假模型回复、断开线路报错、换头像、“+ 私聊”列出两位、私聊回复、群聊点名、改名停用后私聊被拒、重新入住后接着聊；`/api/` 响应无测试 Key 泄漏；设置页与聊天室在 390 宽度下不横向溢出 |
-| `guard-check.py --paths`（本次全部改动文件） | 0 处新增违规 |
+| `guard-check.py --paths`（本次全部改动文件）与每个提交前的 `--staged` | 0 处新增违规 |
+| `release-check.py`：在候选提交 `0f6d761` 上运行（工作区无改动），用时 603 秒 [输出](2026-12-24-residents-admin-evidence/release-check-0f6d761.txt) | 真实退出码 0。守卫、静态资源版本、私有路径与凭据三项通过；`-Profile fast`：主站 unittest 327 例通过、5 例期望失败，主站 pytest 33、node:test 72、会客室 pytest 49、Android JVM JUnit 504，全部通过，0 失败；清单已含本批新增的 `test_resident_admin.py` |
 
 **截图**（本机，不入库，复审可用走查脚本重新生成到临时目录 `ra-shots/`）：`01` 空状态，`02` 登记时测线路成功，`03` 断开线路的错误提示，`04` 两位居民（含换过的头像），`05` 聊天室“+ 私聊”选单，`06` 新居民私聊回复，`07` 群聊点名，`08` 改名并停用，`09` 停用后发送被拒，`10` 重新入住后接着聊（署名已是新名字），`11` 手机白天的居民卡片，`12` 手机“+ 私聊”选单。桌面为夜间主题，手机为白天主题。
 
@@ -111,13 +112,13 @@ node reviews\2026-12-24-residents-admin-evidence\live-walkthrough.js
 - 安卓真机与 WebView（设置页与聊天室都走服务端资源；本地副本 `common.js`/`common.css`/`video-call.js` 没改）；
 - 真实模型线路（测试与走查全用替身和本机假模型，没有产生模型费用）；
 - 真实数据与现役进程（没碰、没重启）；
-- `release-check.py` 与全量测试（按规则没跑全量；见第八节）。
+- 全量测试（按规则没有跑）。
 
 ## 六、提交
 
 - `feat`：居民登记的管理写口、接口、皮肤头像槽、停用居民私聊的写入前拦截与定向用例。
 - `feat`：设置页“居民”卡片、聊天室跟随名单刷新、发送失败提示服务端原因、浏览器用例与 `?v=`。
-- `docs`：本说明、证据与待办清单第 10 节。
+- `docs`：本说明、证据与待办清单第 10 节（候选提交 `0f6d761`，`release-check` 在这个提交上运行）；最后一个提交只补记 `release-check` 结果。
 
 每个都可以单独 `git revert`；表结构与备份格式没有变化。回退后 `residents.json` 照旧能被读取（字段没变），皮肤里按居民 ID 存的头像会被旧代码忽略，不影响其他头像。
 
@@ -129,6 +130,6 @@ node reviews\2026-12-24-residents-admin-evidence\live-walkthrough.js
 
 ## 八、上线前事项
 
-- 大改动收尾应跑一次 `scripts\release-check.py`（会跑 `-Profile fast`，本批已把 `test_resident_admin.py` 加进清单）。本轮没跑：工作树里同时跑了基线与核验台，留给复审或合流前在干净候选树上跑。
+- `release-check.py` 已在候选提交 `0f6d761` 上通过（第五节）；合流前若 main 有新提交，在合流后的候选上再跑一次。
 - 合并后运行 `重启小家与QQ.bat` 换进程；入住闸默认关，生产只能登记。
 - 归巢、按月归档、新居民记忆管理、安卓离线与悬浮窗适配仍是 B6 列出的开放前阻断项，本批没有改变。
