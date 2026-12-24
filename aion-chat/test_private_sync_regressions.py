@@ -34,9 +34,12 @@ from routes import chat as chat_routes
 from routes import sync as sync_routes
 from routes import web_cards as web_card_routes
 from stream_safety import StreamSafetyResult
+from sync_test_db import SyncDbSeed
 
 
 class _IsolatedPrivateSyncCase(unittest.IsolatedAsyncioTestCase):
+    _db_seed = SyncDbSeed()
+
     async def asyncSetUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -62,7 +65,7 @@ class _IsolatedPrivateSyncCase(unittest.IsolatedAsyncioTestCase):
         assert Path(config.DATA_DIR).resolve() == self.tmp_root
         assert Path(config.DB_PATH).resolve().is_relative_to(self.tmp_root)
         assert Path(database.DB_PATH).resolve().is_relative_to(self.tmp_root)
-        await database.init_db()
+        await self._db_seed.prepare(self.db_path)
 
     def connect(self):
         return database.connect_db(self.db_path)
