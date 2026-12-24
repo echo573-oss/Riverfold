@@ -143,6 +143,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
             yield CodexAppServerEvent('text_delta', text='Image generation refused: safety policy')
             yield CodexAppServerEvent('completed')
         with patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': '.'}), \
+                patch.object(provider, '_CODEX_SCRIPT', 'codex'), \
                 patch.object(provider, 'image_command', return_value=['codex']), \
                 patch.object(provider, 'stream_codex_app_server', stream), \
                 patch.dict(image_gen.SETTINGS, {'image_gen_provider': 'codex'}):
@@ -186,6 +187,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 closed.append(True)
         with patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': '.'}), \
+                patch.object(provider, '_CODEX_SCRIPT', 'codex'), \
                 patch.object(provider, 'image_command', return_value=['codex']), \
                 patch.object(provider, 'stream_codex_app_server', stream), \
                 patch.object(provider, 'CODEX_IMAGE_FIRST_ATTEMPT_TIMEOUT', 0.02), \
@@ -208,6 +210,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
             anchor.write_bytes(sample_image())
             with patch.object(image_gen, 'SECONDARY_REFERENCE_IMAGE_PATH', anchor), \
                     patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': tmp}), \
+                    patch.object(provider, '_CODEX_SCRIPT', 'codex'), \
                     patch.object(provider, 'image_command', return_value=['codex']), \
                     patch.object(provider, 'stream_codex_app_server', stream), \
                     patch.object(provider, 'save_generated_image', new=AsyncMock(return_value='album/selfie.png')) as save:
