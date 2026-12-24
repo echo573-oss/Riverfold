@@ -11,6 +11,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#261F1B">
 <link rel="stylesheet" href="/static/chatroom.css?v=20261223-9560d9">
+<link rel="stylesheet" href="/static/group-chat-upgrade.css?v=20261224-58a864">
 <link rel="stylesheet" href="/static/xhs-share-card.css?v=20261203-a9d8d4">
 <link rel="stylesheet" href="/static/chat-quota.css?v=20261203-49e330">
 <script src="/static/chat-quota.js?v=20261203-30ebcb" defer></script>
@@ -122,6 +123,10 @@
           <button type="button" class="room-settings-btn" onclick="openSettings()" aria-label="聊天室设置">&#9881;</button>
         </div>
       </div>
+      <div class="gc-anonymous-banner" id="gcAnonymousBanner" hidden>
+        <div class="gc-anonymous-banner-info" id="gcAnonymousBannerInfo"></div>
+        <button type="button" class="gc-inline-btn primary" onclick="window.GroupChatUpgrade?.revealAnonymous()">揭晓身份</button>
+      </div>
 
       <section class="peer-dm-pane" id="peerDmRoom" data-peer-only aria-labelledby="peerDmTitle">
         <div class="messages" id="peerDmMessages">
@@ -191,6 +196,7 @@
             <div class="plus-menu-item" data-full-access-only onclick="crClosePlusMenu();window.AionRps?.start()"><span class="pm-icon">✊</span>猜拳</div>
             <div class="plus-menu-item" data-full-access-only onclick="crClosePlusMenu();if(window.VoiceCall)VoiceCall.openChatroom()"><span class="pm-icon">◉</span>语音通话</div>
             <div class="plus-menu-item" onclick="crClosePlusMenu();crToggleVoiceMode()"><span class="pm-icon">🎤</span>语音消息</div>
+            <div class="plus-menu-item" id="gcReflectPlusMenuItem" onclick="crClosePlusMenu();window.GroupChatUpgrade?.openReflectModal()"><span class="pm-icon">🧠</span>各自整理记忆</div>
             <div class="plus-menu-item" data-full-access-only onclick="crClosePlusMenu();crOpenWhisper()"><span class="pm-icon">💗</span>密语时刻</div>
             <div class="plus-menu-item" data-full-access-only onclick="crClosePlusMenu();crOpenTransferDialog()"><span class="pm-icon">💰</span>转账</div>
             <div class="plus-menu-item" data-full-access-only onclick="crClosePlusMenu();crInsertFutureLetterPrompt()"><span class="pm-icon">✉️</span>写信</div>
@@ -238,6 +244,45 @@
             <option value="connor" id="optConnor">第二位 AI 优先</option>
             <option value="manual">指定回复</option>
           </select>
+        </div>
+        <div class="settings-section-compact gc-settings-block" id="gcGroupSettingsBlock" hidden>
+          <div class="gc-section-title">群聊互动与氛围</div>
+          <div class="settings-inline-row">
+            <div class="field">
+              <label for="setGroupSpeakMode">发言模式</label>
+              <select id="setGroupSpeakMode">
+                <option value="free">自由聊天</option>
+                <option value="all_turn">全员发言</option>
+                <option value="independent">独立作答</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="setGroupLengthPreset">发言篇幅</label>
+              <select id="setGroupLengthPreset">
+                <option value="unlimited">畅谈（不额外限制）</option>
+                <option value="discuss">讨论（100–300字）</option>
+                <option value="chat">闲聊（30–100字）</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="setGroupSceneContext">群聊背景说明（可选）</label>
+            <textarea id="setGroupSceneContext" class="gc-scene-textarea" rows="2" maxlength="2000" placeholder="例如：今天聊聊 AI 居民未来的生活方式，或：今晚是一场发生在十九世纪威尼斯的悬疑故事"></textarea>
+          </div>
+          <div class="gc-action-row">
+            <span>匿名讨论 <span class="ambient-voice-status" id="gcAnonStatusText">关闭</span></span>
+            <button type="button" class="gc-inline-btn" id="gcAnonToggleBtn" onclick="window.GroupChatUpgrade?.toggleAnonymous()">开启匿名</button>
+          </div>
+          <div class="gc-action-row">
+            <span class="gc-hint">话题或角色扮演结束后，让在场居民以各自视角沉淀记忆</span>
+            <button type="button" class="gc-inline-btn" onclick="window.GroupChatUpgrade?.openReflectModal()">🧠 各自整理记忆</button>
+          </div>
+          <div class="gc-section-title">群聊成员</div>
+          <div class="gc-member-list" id="gcMembersList"></div>
+          <div class="gc-member-add-row">
+            <select id="gcAddMemberSelect" aria-label="选择要邀请的居民"></select>
+            <button type="button" class="gc-inline-btn" id="gcAddMemberBtn" onclick="window.GroupChatUpgrade?.addSelectedMember()">+ 邀请</button>
+          </div>
         </div>
         <div class="settings-inline-row settings-model-row" data-full-access-only>
         <div class="field" id="fieldAionModel">
@@ -654,7 +699,72 @@
 <script src="/static/music-mutex.js?v=20261218-f3f11f"></script>
 <link rel="stylesheet" href="/static/chat-web-cards.css?v=20261218-4630b0">
 <script src="/static/chat-web-cards.js?v=20261218-112b9d"></script>
-<script src="/static/chatroom.js?v=20261224-6af1cb"></script>
+  <!-- 自由组局弹窗 -->
+  <div class="gc-modal-overlay" id="gcCreateGroupOverlay" onclick="if(event.target===this)window.GroupChatUpgrade?.closeCreateGroupDialog()">
+    <div class="gc-modal-card" role="dialog" aria-modal="true" aria-label="新建群聊">
+      <div class="gc-modal-head">
+        <span>新建群聊</span>
+        <button type="button" class="close-btn" onclick="window.GroupChatUpgrade?.closeCreateGroupDialog()" aria-label="关闭">✕</button>
+      </div>
+      <div class="gc-modal-body">
+        <div class="field">
+          <label for="gcNewGroupTitle">群聊名称</label>
+          <input id="gcNewGroupTitle" type="text" maxlength="80" placeholder="给这次群聊起个名字">
+        </div>
+        <div class="field">
+          <label>选择参与居民</label>
+          <div class="gc-picker-grid" id="gcNewGroupMembers"></div>
+        </div>
+        <div class="settings-inline-row">
+          <div class="field">
+            <label for="gcNewGroupSpeakMode">发言模式</label>
+            <select id="gcNewGroupSpeakMode">
+              <option value="free">自由聊天</option>
+              <option value="all_turn">全员发言</option>
+              <option value="independent">独立作答</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="gcNewGroupLength">发言篇幅</label>
+            <select id="gcNewGroupLength">
+              <option value="unlimited">畅谈</option>
+              <option value="discuss">讨论（100–300字）</option>
+              <option value="chat">闲聊（30–100字）</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="gcNewGroupContext">群聊背景说明（可选）</label>
+          <textarea id="gcNewGroupContext" class="gc-scene-textarea" rows="2" maxlength="2000" placeholder="可随时在群聊设置中修改或留空"></textarea>
+        </div>
+      </div>
+      <div class="gc-modal-foot">
+        <button type="button" class="gc-inline-btn" onclick="window.GroupChatUpgrade?.closeCreateGroupDialog()">取消</button>
+        <button type="button" class="gc-inline-btn primary" id="gcCreateGroupSubmit" onclick="window.GroupChatUpgrade?.submitCreateGroup()">创建群聊</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 各自整理记忆弹窗 -->
+  <div class="gc-modal-overlay" id="gcReflectOverlay" onclick="if(event.target===this)window.GroupChatUpgrade?.closeReflectModal()">
+    <div class="gc-modal-card" role="dialog" aria-modal="true" aria-label="各自整理记忆">
+      <div class="gc-modal-head">
+        <span>🧠 各自整理记忆</span>
+        <button type="button" class="close-btn" onclick="window.GroupChatUpgrade?.closeReflectModal()" aria-label="关闭">✕</button>
+      </div>
+      <div class="gc-modal-body">
+        <div id="gcReflectBody"></div>
+        <div id="gcReflectResults"></div>
+      </div>
+      <div class="gc-modal-foot">
+        <button type="button" class="gc-inline-btn" onclick="window.GroupChatUpgrade?.closeReflectModal()">关闭</button>
+        <button type="button" class="gc-inline-btn primary" id="gcReflectRunBtn" onclick="window.GroupChatUpgrade?.runReflect()">开始各自整理</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/group-chat-upgrade.js?v=20261224-7260e4"></script>
+  <script src="/static/chatroom.js?v=20261224-660e1d"></script>
 <link rel="stylesheet" href="/static/mcp-approval.css?v=20261108-15602e">
 <script src="/static/mcp-approval.js?v=20261108-e40ead"></script>
 <script>window.McpApprovalUI.start(() => ({scope_type:'chatroom', scope_id:currentRoom?.id || ''}));</script>
