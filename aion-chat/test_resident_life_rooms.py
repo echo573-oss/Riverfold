@@ -11,20 +11,28 @@ import resident_scenes as scenes
 import residents as r
 from test_resident_group import GUEST, GroupBase
 
-# 线路解析会走到的几类本机工作区线路；默认线路（DEFAULT_MODEL）也是本机命令行线路。
+# 覆盖现役已核验隔离陪伴线路与未放行（隐藏、停用、未知、编码代理）线路。
 WORKSPACE_MODELS = {
     "AGY · Gemini 4 Hydrogen": {"provider": "antigravity_cli", "model": "gemini-4-hydrogen"},
     "AGY · Gemini 4 Neon": {"provider": "antigravity_cli", "model": "gemini-4-neon"},
     "AGY ACP · Gemini Argon": {"provider": "antigravity_acp", "model": "gemini-4-argon"},
     "Kiro ACP · Claude": {"provider": "kiro_acp", "model": "claude"},
     "Codex-5.6-Sol": {"provider": "codex_cli", "model": "gpt"},
-    "Codex": {"provider": "codex_cli", "model": "gpt"},
     "CLI-3.1pro": {"provider": "gemini_cli", "model": "gemini-3.1-pro"},
+    "Coding-Agent": {"provider": "coding_agent", "model": "dev"},
     "DeepSeek V4.1 Flash": {"provider": "deepseek", "model": "deepseek-flash"},
 }
-# 旧别名、推理强度后缀、已停用、未知键与直接的命令行键：不核对时都会在模型调用里变成本机工作区线路。
-BYPASSES = ("AGY ACP · 实验（Argon）", "AGY · Gemini 4 Neon (High)", "CLI-3.1pro", "deleted-custom-model-key",
-            "Codex", "Codex-5.6-Sol", "Kiro ACP · Claude", "AGY ACP · Gemini Argon")
+# 隐藏旧 CLI、强度后缀、已停用、未知键与未审计编码代理：不核对时会执行隐藏/未审计或回退到 DEFAULT_MODEL（antigravity_cli）。
+BYPASSES = ("AGY · Gemini 4 Hydrogen", "AGY · Gemini 4 Neon (High)", "CLI-3.1pro",
+            "deleted-custom-model-key", "Coding-Agent")
+# 已通过隔离核验的陪伴线路（含旧别名到已核验 ACP 的同源解析）。
+ADMITTED = (
+    ("DeepSeek V4.1 Flash", "DeepSeek V4.1 Flash"),
+    ("Codex-5.6-Sol", "Codex-5.6-Sol"),
+    ("Kiro ACP · Claude", "Kiro ACP · Claude"),
+    ("AGY ACP · Gemini Argon", "AGY ACP · Gemini Argon"),
+    ("AGY ACP · 实验（Argon）", "AGY ACP · Gemini Argon"),
+)
 
 
 class LifeRoomTests(GroupBase):
@@ -53,29 +61,43 @@ class LifeRoomTests(GroupBase):
         import config
         import resident_runtime
         expanded, pair = await self.cr._room_roster("A"), await self.cr._room_roster("B")
-        with patch.dict(config.MODELS, WORKSPACE_MODELS):
+        cfg_codex = {"connor_name": "乙", "connor_model": "Codex", "aion_model": "DeepSeek V4.1 Flash", "reply_order": "aion"}
+        with patch.dict(config.MODELS, WORKSPACE_MODELS, clear=True), \
+                patch.object(self.cr, "load_chatroom_config", lambda: cfg_codex):
             for key in BYPASSES:
                 executed = config.MODELS[config.resolve_model_key(key)]["provider"]
-                self.assertNotIn(executed, resident_runtime.API_PROVIDERS, f"{key} 不核对时会执行 {executed}")
+                self.assertNotIn(executed, resident_runtime.COMPANION_PROVIDERS, f"{key} 不核对时会执行 {executed}")
                 for actor in r.LEGACY_IDS:
                     with self.subTest(key=key, actor=actor), self.assertRaises(resident_runtime.RouteError):
                         self.cr._reply_route(actor, key, expanded, False)
-            route = self.cr._reply_route(r.PRIMARY, "DeepSeek V4.1 Flash", expanded, False)
-            self.assertEqual((route.key, route.resolved), ("DeepSeek V4.1 Flash", "DeepSeek V4.1 Flash"))
-            self.assertEqual(self.cr._reply_route(r.COMPANION, "Codex", pair, True).resolved, "Codex", "原两人房照旧")
-            # 新居民的房间覆盖与线路绑定按同一口径。
+            # 岚、Lumi 与新居民都能在扩员房使用已通过隔离核验的 API / Codex / AGY ACP / Kiro ACP 线路。
+            for raw_key, expected_key in ADMITTED:
+                for actor in r.LEGACY_IDS:
+                    with self.subTest(raw_key=raw_key, actor=actor):
+                        route = self.cr._reply_route(actor, raw_key, expanded, False)
+                        self.assertEqual((route.key, route.resolved), (expected_key, expected_key))
+            # Lumi 默认 Codex 伪键在扩员房映射到已登记的 codex_cli 模型并放行；原两人房照旧。
+            lumi_route = self.cr._reply_route(r.COMPANION, "Codex", expanded, False)
+            self.assertEqual((lumi_route.key, lumi_route.resolved), ("Codex-5.6-Sol", "Codex-5.6-Sol"))
+            self.assertEqual(self.cr._reply_route(r.COMPANION, "Codex", pair, True).resolved, "Codex-5.6-Sol", "原两人房照旧")
+            # 新居民的房间覆盖与线路绑定按同一口径：放行已核验陪伴线路，拒绝隐藏旧 CLI。
+            await self.set_model("A", GUEST, "Kiro ACP · Claude")
+            self.assertEqual(resident_runtime.resident_route(await self.cr._room_roster("A"), GUEST), "Kiro ACP · Claude")
             await self.set_model("A", GUEST, "AGY · Gemini 4 Neon (High)")
             with self.assertRaises(resident_runtime.RouteError):
                 resident_runtime.resident_route(await self.cr._room_roster("A"), GUEST)
-            # 端到端：执行的就是核对过的键；不合格的线路这次显式失败，不改用别的线路。
-            await self.set_model("A", r.PRIMARY, "DeepSeek V4.1 Flash")
+            # 端到端：扩员房里已核验线路正常执行（含 Lumi 的 Codex 与旧别名解析），不合格的线路显式失败且不回退。
+            await self.set_model("A", r.PRIMARY, "AGY ACP · 实验（Argon）")
             await self.drain(self.cr.reply_once("A", self.cr.ReplyOnceTrigger(speaker=r.PRIMARY)))
-            self.assertEqual(self.frame(r.PRIMARY)["model"], "DeepSeek V4.1 Flash")
+            self.assertEqual(self.frame(r.PRIMARY)["model"], "AGY ACP · Gemini Argon")
+            await self.set_model("A", r.COMPANION, "Codex")
+            await self.drain(self.cr.reply_once("A", self.cr.ReplyOnceTrigger(speaker=r.COMPANION)))
+            self.assertEqual(self.frame(r.COMPANION)["model"], "Codex-5.6-Sol")
             events = await self.drain(self.cr.reply_once("A", self.cr.ReplyOnceTrigger(
-                speaker=r.COMPANION, connor_model="AGY ACP · 实验（Argon）")))
-        self.assertEqual([f for f in self.frames if f["actor"] == r.COMPANION], [], "没有调用任何线路")
+                speaker=r.COMPANION, connor_model="AGY · Gemini 4 Neon (High)")))
+        self.assertEqual([f["model"] for f in self.frames if f["actor"] == r.COMPANION], ["Codex-5.6-Sol"], "不合格线路一次都不调用")
         [failed] = [e for e in events if e.get("type") == "connor_failed"]
-        self.assertIn("换一条接口线路", failed["content"])
+        self.assertIn("换一条可用线路", failed["content"])
 
     async def test_reminders_and_camera_wakeups_fall_back_from_expanded_rooms(self):
         import camera

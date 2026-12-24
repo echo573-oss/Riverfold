@@ -41,6 +41,9 @@ ROUTES = {
               "route_name": "中转一号"},
     "cli-x": {"provider": "codex_cli", "model": "cli"},
     "agy": {"provider": "antigravity_acp", "model": "agy"},
+    "kiro": {"provider": "kiro_acp", "model": "kiro"},
+    "agy-hidden": {"provider": "antigravity_cli", "model": "hidden"},
+    "coding-x": {"provider": "coding_agent", "model": "dev"},
 }
 
 
@@ -103,8 +106,8 @@ class RegistryWriteTests(_AdminCase):
             ("名字太长", lambda: resident_admin.create(name="长" * (resident_admin.NAME_MAX + 1))),
             ("控制字符", lambda: resident_admin.create(name="晚\n晴")),
             ("人格太长", lambda: resident_admin.create(name="甲", persona="字" * (resident_admin.PERSONA_MAX + 1))),
-            ("命令行线路", lambda: resident_admin.create(name="甲", route="cli-x")),
-            ("本机代理线路", lambda: resident_admin.create(name="甲", route="agy")),
+            ("隐藏旧 CLI 线路", lambda: resident_admin.create(name="甲", route="agy-hidden")),
+            ("未审计编码代理线路", lambda: resident_admin.create(name="甲", route="coding-x")),
             ("未登记线路", lambda: resident_admin.create(name="甲", route="没有这条")),
             ("没线路就入住", lambda: resident_admin.create(name="甲", active=True)),
             ("过期版本", lambda: resident_admin.update(rid, expected="stale", changes={"name": "乙"})),
@@ -197,11 +200,14 @@ class RegistryWriteTests(_AdminCase):
 
 
 class RouteAndSecretTests(_AdminCase):
-    def test_route_choices_are_api_routes_only_and_carry_no_secrets(self):
+    def test_route_choices_are_isolated_companion_routes_only_and_carry_no_secrets(self):
         keys = [row["key"] for row in resident_admin.compatible_routes()]
-        self.assertEqual(sorted(keys), ["api-a", "api-b", "relay"])
-        self.assertEqual(resident_admin.route_status("cli-x")["ok"], False)
-        self.assertIn("本机文件", resident_admin.route_status("cli-x")["message"])
+        self.assertEqual(sorted(keys), ["agy", "api-a", "api-b", "cli-x", "kiro", "relay"])
+        for ok_route in ("cli-x", "agy", "kiro"):
+            self.assertEqual(resident_admin.route_status(ok_route)["ok"], True, ok_route)
+        for bad_route in ("agy-hidden", "coding-x"):
+            self.assertEqual(resident_admin.route_status(bad_route)["ok"], False, bad_route)
+            self.assertIn("未通过隔离陪伴核验", resident_admin.route_status(bad_route)["message"])
         self.assertIn("不在模型列表", resident_admin.route_status("gone")["message"])
         rid = resident_admin.create(name="晚晴", route="relay")["id"]
         app = FastAPI()
@@ -222,23 +228,26 @@ class RouteAndSecretTests(_AdminCase):
         self.assertEqual(row["rooms"], {"group": 0, "direct": 0})
         self.assertTrue(body["admission_open"])
 
-    def test_route_test_uses_the_checked_api_route_and_redacts_errors(self):
+    def test_route_test_uses_the_checked_companion_route_and_redacts_errors(self):
         calls = []
 
         def stub(*chunks, error=None):
             async def stream(messages, key, meta=None, **kwargs):
-                calls.append((key, kwargs.get("include_device_context")))
+                calls.append((key, kwargs.get("include_device_context"),
+                              bool((meta or {}).get("_isolated_companion")),
+                              bool((meta or {}).get("_ephemeral_session"))))
                 if error:
                     meta["provider_error"] = error
                 for chunk in chunks:
                     yield chunk
             return stream
 
-        with patch("ai_providers.stream_ai", stub("好")):
-            self.assertTrue(asyncio.run(resident_admin.test_route("api-a"))["ok"])
-        self.assertEqual(calls, [("api-a", False)])
+        for ok_route in ("api-a", "cli-x", "agy", "kiro"):
+            with self.subTest(ok_route=ok_route), patch("ai_providers.stream_ai", stub("好")):
+                self.assertTrue(asyncio.run(resident_admin.test_route(ok_route))["ok"])
+        self.assertEqual(calls, [(k, False, True, True) for k in ("api-a", "cli-x", "agy", "kiro")])
         calls.clear()
-        for route in ("cli-x", "agy", "没有这条", ""):
+        for route in ("agy-hidden", "coding-x", "没有这条", ""):
             with self.subTest(route=route), patch("ai_providers.stream_ai", stub("好")):
                 result = asyncio.run(resident_admin.test_route(route))
                 self.assertFalse(result["ok"])

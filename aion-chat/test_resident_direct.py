@@ -42,6 +42,8 @@ REGISTERED = [
 ROUTES = {"api-man": {"provider": "deepseek", "model": "man-test"},
           "api-che": {"provider": "minimax", "model": "che-test"},
           "cli-x": {"provider": "codex_cli", "model": "cli-test"},
+          "agy-hidden": {"provider": "antigravity_cli", "model": "hidden-test"},
+          "coding-x": {"provider": "coding_agent", "model": "dev-test"},
           "red": {"provider": "deepseek", "model": "red-test"},
           "blue": {"provider": "minimax", "model": "blue-test"}}
 SETTINGS = {"connor_name": "乙", "connor_model": "blue", "aion_model": "red", "reply_order": "aion"}
@@ -329,7 +331,7 @@ class DirectLifecycleTests(_DirectCase):
 
 class DirectBoundaryTests(_DirectCase):
     async def test_unusable_route_fails_without_falling_back(self):
-        for override in ("cli-x", "没登记的线路"):
+        for override in ("agy-hidden", "coding-x", "没登记的线路"):
             with self.subTest(override=override):
                 async with self.connect() as db:
                     await db.execute("BEGIN IMMEDIATE")

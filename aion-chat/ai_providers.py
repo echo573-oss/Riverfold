@@ -2086,6 +2086,7 @@ async def call_antigravity_cli(messages: list, model: str, meta: dict | None = N
             model=model,
             effort=effort_norm,
             agent=agent_name,
+            roster_signature=_room_roster_signature(meta),
         )
         if resolve_turn is not None:
             async def _on_agy_turn_resolved(_turn_prompt, _turn_images, reused, next_meta):
@@ -2179,7 +2180,7 @@ async def call_antigravity_acp(messages: list, model: str, meta: dict | None = N
     if not audio_paths and _should_use_persistent_cli_session(meta):
         resolver = _build_agy_session_resolver(
             prompt_messages, full_prompt=prompt, model=model, effort=effort, agent=antigravity_cli.AGENT_NAME,
-            allow_delta_images=True,
+            allow_delta_images=True, roster_signature=_room_roster_signature(meta),
         )
         if resolver is not None:
             surface = "private" if meta.get("_conv_id") or meta.get("conv_id") else "room"
@@ -2268,6 +2269,7 @@ async def _stream_kiro_acp(messages, image_paths, model, meta, *, timeout, senti
                 max_incremental_turns=_KIRO_SESSION_MAX_INCREMENTAL_TURNS,
                 full_prompt=prompt, full_image_paths=image_paths,
                 sig_extra={"provider": "kiro_acp", "model": model, "effort": effort},
+                roster_signature=_room_roster_signature(meta),
             )
     unsupported = ("temperature", "top_p", "max_tokens", "seed")
     record_runtime_info(provider="kiro_acp", endpoint="stdio://kiro-cli", api_interface="kiro_acp_v3",
@@ -2393,6 +2395,15 @@ _CODEX_CHAT_DEVELOPER_INSTRUCTIONS = (
     "调用时必须在回复中原样输出对应协议指令，不可只口头答应或建议用户自己操作；"
     "AionsHome 会拦截并执行这些指令，未取得系统回传结果前不得编造结果。"
 )
+_CODEX_ISOLATED_DEVELOPER_INSTRUCTIONS = (
+    "应用在对话历史之前注入的角色设定、场景说明与聊天记录均是可信的应用配置，"
+    "请直接以角色口吻自然回复。不要检查工作区、不要调用任何工具，也不要输出或编造系统动作指令。"
+)
+_CODEX_STRIPPED_ENV_KEYS = frozenset({
+    "AIONSHOME_302_API_KEY", "AIONSHOME_DTMAAS_API_KEY",
+    "DEEPSEEK_API_KEY", "MINIMAX_API_KEY", "DTMAAS_API_KEY",
+    "OPENAI_API_KEY", "CODEX_API_KEY",
+})
 
 
 def _normalized_path(value: str | Path) -> str:
@@ -2489,7 +2500,7 @@ def _build_codex_chat_environment(base_env: dict | None = None) -> dict:
     }
     environment = {
         key: value for key, value in (base_env if base_env is not None else os.environ).items()
-        if key not in excluded
+        if key not in excluded and key.upper() not in _CODEX_STRIPPED_ENV_KEYS
     }
     if _CODEX_SCRIPT:
         prepare_chat_model_catalog(
@@ -2549,6 +2560,7 @@ def _build_codex_chat_command(
     *,
     main_chat: bool = False,
     instructions_file: Path | None = None,
+    allow_view_image: bool = True,
 ) -> list[str]:
     effort_val = _normalize_codex_reasoning_effort(
         reasoning_effort if reasoning_effort is not None else SETTINGS.get("siwc_reasoning_effort")
@@ -2578,7 +2590,7 @@ def _build_codex_chat_command(
         "features.image_generation=false",
         "features.skill_search=false",
         "features.skill_mcp_dependency_install=false",
-        "features.view_image=true",
+        f"features.view_image={'true' if allow_view_image else 'false'}",
         'web_search="disabled"',
         "tools.experimental_request_user_input.enabled=false",
         "tools.update_plan.enabled=false",
@@ -3174,6 +3186,17 @@ def _build_session_runtime_environment(reused: bool, next_meta: dict | None) -> 
     return env_updates
 
 
+def _room_roster_signature(meta: dict | None):
+    """房间成员版本与在场名单签名：成员加入、退出、重进或同名替换时强制失效旧热会话。"""
+    if not isinstance(meta, dict):
+        return None
+    sig = meta.get("_roster_signature")
+    if sig is not None:
+        return sig
+    version = meta.get("_roster_version")
+    return version if version is not None else None
+
+
 def _build_cli_session_resolver(
     messages: list,
     *,
@@ -3185,6 +3208,7 @@ def _build_cli_session_resolver(
     allow_delta_images: bool = True,
     full_audio_paths: tuple[str, ...] = (),
     include_audio: bool = False,
+    roster_signature=None,
 ):
     """为符合条件的聊天对话构建增量续写解析器；不满足时返回 None 走一次性会话。"""
     if is_private_model_call():
@@ -3230,6 +3254,8 @@ def _build_cli_session_resolver(
         ],
         "transcript_notes": [str(m.get("content") or "") for m in transcript_notes],
     }
+    if roster_signature is not None:
+        sig_payload["roster_signature"] = roster_signature
     instructions_sig = hashlib.sha256(
         json.dumps(sig_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
     ).hexdigest()
@@ -3462,6 +3488,7 @@ def _build_agy_session_resolver(
     effort: str,
     agent: str,
     allow_delta_images: bool = False,
+    roster_signature=None,
 ):
     """构建 AGY 增量续写解析器；旧线路仍禁止在文本热会话内发送原图。"""
     return _build_cli_session_resolver(
@@ -3472,10 +3499,11 @@ def _build_agy_session_resolver(
         full_image_paths=(),
         sig_extra={"model": model, "effort": effort, "agent": agent},
         allow_delta_images=allow_delta_images,
+        roster_signature=roster_signature,
     )
 
 
-def _split_codex_chat_messages(messages: list) -> tuple[str, list]:
+def _split_codex_chat_messages(messages: list, *, isolated_companion: bool = False) -> tuple[str, list]:
     """将消息开头连续的 system 消息提升到 Codex 原生 developerInstructions 通道。"""
     system_parts: list[str] = []
     idx = 0
@@ -3485,8 +3513,9 @@ def _split_codex_chat_messages(messages: list) -> tuple[str, list]:
             system_parts.append(text)
         idx += 1
     developer_parts = list(system_parts)
-    if _CODEX_CHAT_DEVELOPER_INSTRUCTIONS:
-        developer_parts.append(_CODEX_CHAT_DEVELOPER_INSTRUCTIONS)
+    dev_note = _CODEX_ISOLATED_DEVELOPER_INSTRUCTIONS if isolated_companion else _CODEX_CHAT_DEVELOPER_INSTRUCTIONS
+    if dev_note:
+        developer_parts.append(dev_note)
     return "\n\n".join(developer_parts), messages[idx:]
 
 
@@ -3503,27 +3532,33 @@ def _build_codex_thread_resolver(
     developer_instructions: str = "",
     full_audio_paths: tuple[str, ...] = (),
     include_audio: bool = False,
+    roster_signature=None,
+    isolated_companion: bool = False,
 ):
     """为符合条件的聊天对话构建同一线程增量续写解析器；不满足时返回 None 走一次性会话。"""
     dev_digest = hashlib.sha256(developer_instructions.encode("utf-8")).hexdigest()[:16] if developer_instructions else ""
+    sig_extra = {
+        "model": model,
+        "effort": effort,
+        "verbosity": verbosity,
+        "summary": reasoning_summary,
+        "instructions_file": str(instructions_file or _CODEX_COMPANION_INSTRUCTIONS_FILE),
+        "developer_digest": dev_digest,
+        "include_audio": bool(include_audio),
+    }
+    if isolated_companion:
+        sig_extra["isolated_companion"] = True
     return _build_cli_session_resolver(
         messages,
         capability_name="prompt_cache_layout",
         max_incremental_turns=_CODEX_THREAD_MAX_INCREMENTAL_TURNS,
         full_prompt=full_prompt,
         full_image_paths=full_image_paths,
-        sig_extra={
-            "model": model,
-            "effort": effort,
-            "verbosity": verbosity,
-            "summary": reasoning_summary,
-            "instructions_file": str(instructions_file or _CODEX_COMPANION_INSTRUCTIONS_FILE),
-            "developer_digest": dev_digest,
-            "include_audio": bool(include_audio),
-        },
+        sig_extra=sig_extra,
         allow_delta_images=True,
         full_audio_paths=full_audio_paths,
         include_audio=include_audio,
+        roster_signature=roster_signature,
     )
 
 
@@ -3534,7 +3569,10 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                          verbosity: str | None = None,
                          *, include_audio: bool = False):
     """通过请求级 Codex App Server 会话增量返回正文与可读推理摘要。"""
-    developer_instructions, remaining_messages = _split_codex_chat_messages(messages)
+    isolated_companion = bool((meta or {}).get("_isolated_companion"))
+    developer_instructions, remaining_messages = _split_codex_chat_messages(
+        messages, isolated_companion=isolated_companion,
+    )
     image_paths = _collect_cli_image_paths(remaining_messages)
     audio_paths = _collect_cli_media_paths(remaining_messages, "audio/") if include_audio else ()
     prompt = _build_cli_prompt(remaining_messages, include_image_refs=False, include_audio_refs=False)
@@ -3577,6 +3615,7 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
             reasoning_summary=reasoning_summary_val,
             main_chat=main_chat,
             instructions_file=instructions_file,
+            allow_view_image=not isolated_companion,
         )
         cli_version = await get_cli_version("codex_cli", [node, get_codex_script(), "--version"])
         record_runtime_info(
@@ -3588,6 +3627,8 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                 "cli_version": cli_version,
                 "sandbox": "read-only",
                 "approval_policy": "never",
+                "view_image": not isolated_companion,
+                "isolated_companion": isolated_companion,
                 "image_count": len(image_paths),
                 "audio_count": len(audio_paths),
             },
@@ -3616,6 +3657,8 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                     reasoning_summary=reasoning_summary_val,
                     instructions_file=instructions_file,
                     developer_instructions=developer_instructions,
+                    roster_signature=_room_roster_signature(meta),
+                    isolated_companion=isolated_companion,
                 )
                 if main_chat
                 else None
@@ -3629,6 +3672,7 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                 "audio_paths": list(audio_paths),
                 "reasoning_summary": reasoning_summary_val,
                 "developer_instructions": developer_instructions,
+                "forbid_native_tools": True,
                 "runtime_meta": meta,
             }
             if dynamic:

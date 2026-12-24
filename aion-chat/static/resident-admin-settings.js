@@ -158,7 +158,7 @@
         el('div', { className: 'route-head' }, [el('div', { className: 'route-title', text: '新居民' })]),
         el('div', { className: 'settings-grid' }, [
           field('名字', name),
-          routeField(route, routeStatus, '只列出不读写本机文件的接口线路'),
+          routeField(route, routeStatus, '只列出可用于居民聊天的安全隔离线路'),
           field('人格设定', persona, { full: true }),
         ]),
         el('p', { className: 'hint', text: '登记后先是停用状态；头像在登记后可以换。' }),
@@ -283,7 +283,7 @@
         el('div', { className: 'settings-grid' }, [
           field('名字', name),
           el('div', { className: 'field' }, [el('span', { className: 'form-label', text: '头像' }), avatarTools(row, avatar, status)]),
-          routeField(route, routeStatus, '只列出不读写本机文件的接口线路；线路坏了这位居民会直接提示失败，不会换用别的线路'),
+          routeField(route, routeStatus, '只列出可用于居民聊天的安全隔离线路；线路不可用时这位居民会直接提示失败，不会换用别的线路'),
           field('人格设定', persona, { full: true }),
         ]),
         el('p', { className: 'hint', text: row.active

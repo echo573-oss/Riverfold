@@ -158,8 +158,11 @@ def _prompt(actor: str, batch: list[dict]) -> str:
 
 async def _call(route: str, prompt: str) -> str:
     from ai_providers import simple_ai_call
-    return await simple_ai_call([{"role": "user", "content": prompt}], route,
-                                trace_label="resident_digest", include_device_context=False)
+    return await simple_ai_call(
+        [{"role": "user", "content": prompt}], route,
+        trace_label="resident_digest", include_device_context=False,
+        usage={"_isolated_companion": True, "_ephemeral_session": True},
+    )
 
 
 def _items(raw: str, batch: list[dict]) -> list[dict]:

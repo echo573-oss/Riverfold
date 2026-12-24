@@ -23,6 +23,14 @@ _DEFAULT_THREAD_IDLE_TTL_SECONDS = 1800.0
 _MISMATCH_DRAIN_WAIT_SECONDS = 2.0
 _CLOSE_PIPE_TIMEOUT_SECONDS = 1.0
 _CLOSE_PROCESS_WAIT_SECONDS = 1.5
+# 陪伴聊天只允许纯对话/思考/上下文压缩事件；其余原生工具（命令、改文件、MCP、读图等）一律越界拦截。
+_ALLOWED_COMPANION_ITEM_TYPES = frozenset({
+    "agentMessage", "reasoning", "userMessage", "contextCompaction", "hookPrompt",
+})
+# 仅放行非工具类的底层认证协议请求；其余服务端主动请求（含全部审批/工具调用）执行前即拒绝并中止。
+_NON_TOOL_SERVER_REQUESTS = frozenset({
+    "account/chatgptAuthTokens/refresh", "attestation/generate",
+})
 
 
 class CodexAppServerError(RuntimeError):
@@ -368,6 +376,7 @@ async def _stream_turn_events(
     *,
     pending: list[dict],
     image_results: bool = False,
+    forbid_native_tools: bool = True,
     turn_out: dict | None = None,
 ) -> AsyncIterator[CodexAppServerEvent]:
     assembled_text = ""
@@ -375,11 +384,44 @@ async def _stream_turn_events(
     last_text_flush = time.monotonic()
     final_text = ""
     reasoning_started = False
+    allowed_items = (
+        _ALLOWED_COMPANION_ITEM_TYPES | ({"imageGeneration"} if image_results else frozenset())
+    )
 
     while True:
         message = pending.pop(0) if pending else await _read_json_line(process.stdout)
         method = str(message.get("method") or "")
         params = message.get("params") or {}
+
+        if "id" in message and method:
+            if getattr(process, "stdin", None) is not None:
+                with contextlib.suppress(Exception):
+                    await _write_json(process.stdin, {
+                        "id": message["id"],
+                        "error": {
+                            "code": -32601,
+                            "message": "Companion chat forbids native tools and approval requests",
+                        },
+                    })
+            if forbid_native_tools and method not in _NON_TOOL_SERVER_REQUESTS:
+                err_msg = f"Codex 陪伴模式不允许原生工具或权限请求，已停止：{method}"
+                if current_log_id():
+                    record_tool_execution(build_tool_execution(
+                        call_id=str(message.get("id") or ""),
+                        mechanism="cli_native",
+                        tool_name=method,
+                        raw_command=message,
+                        parsed_action="blocked_server_request",
+                        arguments=params,
+                        status="error",
+                        error=err_msg,
+                    ))
+                raise CodexAppServerError(
+                    err_msg,
+                    error_code="permission_denied",
+                    source="native_tool_blocked",
+                )
+            continue
 
         if image_results and method in ("item/started", "item/completed"):
             item = params.get("item") or {}
@@ -387,6 +429,29 @@ async def _stream_turn_events(
                 kind = "image_started" if method == "item/started" else "image"
                 yield CodexAppServerEvent(kind, image=item)
                 continue
+
+        if forbid_native_tools and method in ("item/started", "item/completed"):
+            item = params.get("item") or {}
+            item_type = str(item.get("type") or "")
+            if item_type and item_type not in allowed_items:
+                tool_name = str(item.get("tool") or item.get("command") or item_type)
+                err_msg = f"Codex 陪伴模式出现未授权原生工具调用，已停止：{tool_name}"
+                if current_log_id():
+                    record_tool_execution(build_tool_execution(
+                        call_id=item.get("id") or None,
+                        mechanism="cli_native",
+                        tool_name=tool_name,
+                        raw_command=item,
+                        parsed_action=f"blocked_{method.split('/')[-1]}:{item_type}",
+                        arguments=item.get("arguments") or item.get("input") or item.get("command"),
+                        status="error",
+                        error=err_msg,
+                    ))
+                raise CodexAppServerError(
+                    err_msg,
+                    error_code="permission_denied",
+                    source="native_tool_blocked",
+                )
 
         if method == "item/agentMessage/delta":
             delta = str(params.get("delta") or "")
@@ -707,6 +772,7 @@ class _CodexSessionWorker:
         effort: str | None = None,
         developer_instructions: str | None = None,
         image_results: bool = False,
+        forbid_native_tools: bool = True,
         spawn: Callable[..., Awaitable[object]] | None = None,
         resolve_turn: Callable[[dict | None], tuple[str, list[str], bool, dict]] | None = None,
         on_turn_resolved: Callable[[str, list[str], bool, dict], Awaitable[None] | None] | None = None,
@@ -871,6 +937,7 @@ class _CodexSessionWorker:
                         self.process,
                         pending=pending,
                         image_results=image_results,
+                        forbid_native_tools=forbid_native_tools,
                         turn_out=turn_out,
                     ):
                         if event.kind in ("text_delta", "reasoning_delta", "image"):
@@ -932,6 +999,7 @@ class _CodexSessionPool:
         effort: str | None = None,
         developer_instructions: str | None = None,
         image_results: bool = False,
+        forbid_native_tools: bool = True,
         spawn: Callable[..., Awaitable[object]] | None = None,
         resolve_turn: Callable[[dict | None], tuple[str, list[str], bool, dict]] | None = None,
         on_turn_resolved: Callable[[str, list[str], bool, dict], Awaitable[None] | None] | None = None,
@@ -975,6 +1043,7 @@ class _CodexSessionPool:
                 effort=effort,
                 developer_instructions=developer_instructions,
                 image_results=image_results,
+                forbid_native_tools=forbid_native_tools,
                 spawn=spawn,
                 resolve_turn=resolve_turn,
                 on_turn_resolved=on_turn_resolved,
@@ -1017,6 +1086,7 @@ async def stream_codex_app_server(
     effort: str | None = None,
     developer_instructions: str | None = None,
     image_results: bool = False,
+    forbid_native_tools: bool = True,
     audio_paths: list[str] | tuple[str, ...] = (),
     spawn: Callable[..., Awaitable[object]] | None = None,
     session_key: str | None = None,
@@ -1041,6 +1111,7 @@ async def stream_codex_app_server(
             effort=effort,
             developer_instructions=developer_instructions,
             image_results=image_results,
+            forbid_native_tools=forbid_native_tools,
             spawn=spawn,
             resolve_turn=resolve_turn,
             on_turn_resolved=on_turn_resolved,
@@ -1111,6 +1182,7 @@ async def stream_codex_app_server(
             process,
             pending=pending,
             image_results=image_results,
+            forbid_native_tools=forbid_native_tools,
             turn_out=turn_out,
         ):
             yield event

@@ -5,6 +5,7 @@ import base64
 from contextlib import AsyncExitStack, aclosing, suppress
 import json
 import mimetypes
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -30,6 +31,29 @@ _VIDEO_EXT_MIME = {
 }
 # AGY 1.5 / 1.6 的无工具陪伴 agent 仍会公布这些内置斜杠命令。
 _COMPANION_COMMANDS = {"plan", "grill-me", "learn", "usage"}
+_STRIPPED_ENV_KEYS = frozenset({
+    "AIONSHOME_302_API_KEY", "AIONSHOME_DTMAAS_API_KEY",
+    "DEEPSEEK_API_KEY", "MINIMAX_API_KEY", "DTMAAS_API_KEY",
+    "OPENAI_API_KEY", "CODEX_API_KEY",
+})
+
+
+def chat_workspace() -> Path:
+    """常规 ACP 陪伴工作目录：始终落在仓库与真实数据目录之外，防止 AGY 扫描 Git 根目录或接触 data/。"""
+    import config
+    repo_root = config.BASE_DIR.parent.resolve()
+    live_data = config.LIVE_DATA_DIR.resolve()
+    if config._is_test_process():
+        candidate = (Path(config.DATA_DIR) / "antigravity-acp").resolve()
+        if not candidate.is_relative_to(repo_root) and not candidate.is_relative_to(live_data):
+            return candidate
+    local = os.environ.get("LOCALAPPDATA")
+    base = Path(local) / "AionsHome" if local else Path.home() / ".aionshome"
+    return (base / "antigravity-acp").resolve()
+
+
+def _acp_env() -> dict:
+    return {k: v for k, v in agy._cli_env().items() if k.upper() not in _STRIPPED_ENV_KEYS}
 
 
 def _video_mime_type(path: Path) -> str:
@@ -206,6 +230,8 @@ class _Session:
         if method and "id" in message:
             if method == "session/request_permission":
                 await self.rpc.send(id=message["id"], result={"outcome": {"outcome": "cancelled"}})
+                if not self.audio_paths:
+                    raise agy.AntigravityError("ACP 文字与图片轮不允许原生工具或权限请求，已停止")
             else:
                 await self.rpc.send(id=message["id"], error={"code": -32601, "message": "Unsupported method"})
             return {}, {}
@@ -370,7 +396,7 @@ async def stream(prompt, model, effort, *, timeout, scope=None, resolve_turn=Non
     async with agy._requests.hold(priority), AsyncExitStack() as stack:
         agent = agy.AGENT_NAME
         staged_audio = ()
-        workspace = agy.DATA_DIR / "antigravity-acp"
+        workspace = chat_workspace()
         if audio_paths:
             scope, resolve_turn = None, None
             agent = agy.VISION_AGENT_NAME
@@ -420,7 +446,7 @@ async def stream(prompt, model, effort, *, timeout, scope=None, resolve_turn=Non
                 for attempt in range(2):
                     process = await asyncio.create_subprocess_exec(
                         binary, "acp", "--stdio", "--agent", agent,
-                        "--include-default-customizations=false", cwd=workspace, env=agy._cli_env(),
+                        "--include-default-customizations=false", cwd=workspace, env=_acp_env(),
                         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE, limit=8 * 1024 * 1024, **agy._process_options(),
                     )
