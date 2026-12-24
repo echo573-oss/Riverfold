@@ -33,7 +33,12 @@ ADMISSION_ENV = "AIONSHOME_RESIDENT_ADMISSION"
 NAME_MAX = 24
 PERSONA_MAX = 20000
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
+
+
+def auto_direct_room_title(name: str) -> str:
+    """新居民单聊房的自动标题格式（与前端建房一致）。"""
+    return f"和 {name} 私聊"
 
 
 class AdminError(ValueError):
@@ -58,15 +63,16 @@ def revision(entry: dict) -> str:
 
 def _read() -> tuple[dict, list[dict]]:
     """原样读出登记文件（文件不存在时为空）；读不出或校验不过就拒绝，管理写口不碰坏文件。"""
-    path = _path()
-    if not path.exists():
-        return {}, []
-    try:
-        residents.load_directory(path)
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (residents.IdentityError, OSError, ValueError):
-        raise AdminError("居民登记文件读不出来，先恢复备份或手动修好后再改", 409)
-    return payload, [dict(entry) for entry in payload["residents"]]
+    with _LOCK:
+        path = _path()
+        if not path.exists():
+            return {}, []
+        try:
+            residents.load_directory(path)
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (residents.IdentityError, OSError, ValueError):
+            raise AdminError("居民登记文件读不出来，先恢复备份或手动修好后再改", 409)
+        return payload, [dict(entry) for entry in payload["residents"]]
 
 
 def _write(payload: dict, entries: list[dict]) -> None:
@@ -186,8 +192,8 @@ def create(*, name, persona="", route="", active=False) -> dict:
         return entry
 
 
-def update(resident_id: str, *, expected: str, changes: dict) -> dict:
-    """改一位居民；expected 是页面读到时的版本号，期间别处改过就拒绝，不覆盖。"""
+def apply_update(resident_id: str, *, expected: str, changes: dict) -> tuple[dict, dict]:
+    """改一位居民并返回修改前后的登记项；expected 是页面读到时的版本号，期间别处改过就拒绝，不覆盖。"""
     if resident_id in residents.LEGACY_IDS:
         raise AdminError("这里只管理新居民", 403)
     with _LOCK:
@@ -210,9 +216,48 @@ def update(resident_id: str, *, expected: str, changes: dict) -> dict:
         elif entry.get("active", True) and "route" in changes and not entry["route"]:
             raise AdminError("在住的居民不能没有线路，先停用再清空")
         if entry == current:
-            return entry
+            return dict(current), entry
         _write(payload, [entry if e is current else e for e in entries])
-        return entry
+        return dict(current), entry
+
+
+def update(resident_id: str, *, expected: str, changes: dict) -> dict:
+    """改一位居民；expected 是页面读到时的版本号，期间别处改过就拒绝，不覆盖。"""
+    return apply_update(resident_id, expected=expected, changes=changes)[1]
+
+
+async def sync_direct_room_titles(resident_id: str, old_name: str, new_name: str) -> list[dict]:
+    """居民改名后同步仍使用自动标题的私聊房标题；用户自定义标题保持原样。
+
+    不改动表结构，以精确匹配自动标题模板“和 <旧名> 私聊”作为最小兼容判据；无论该居民此刻在住还是停用都适用。
+    """
+    if resident_id in residents.LEGACY_IDS or not old_name or not new_name or old_name == new_name:
+        return []
+    old_title = auto_direct_room_title(old_name)
+    new_title = auto_direct_room_title(new_name)
+    from database import get_db
+    import resident_scenes as scenes
+    updated: list[dict] = []
+    async with get_db() as db:
+        if not await scenes.has_members(db):
+            return updated
+        await db.execute("BEGIN IMMEDIATE")
+        try:
+            rows = await (await db.execute(
+                "SELECT r.id FROM chatroom_rooms r "
+                "WHERE r.type = ? AND r.title = ? "
+                "AND EXISTS (SELECT 1 FROM chatroom_members dm "
+                "WHERE dm.room_id = r.id AND dm.member_id = ? AND dm.left_seq IS NULL)",
+                (scenes.DIRECT, old_title, resident_id),
+            )).fetchall()
+            for (room_id,) in rows:
+                await db.execute("UPDATE chatroom_rooms SET title = ? WHERE id = ?", (new_title, room_id))
+                updated.append({"id": room_id, "title": new_title})
+            await db.commit()
+        except BaseException:
+            await db.rollback()
+            raise
+    return updated
 
 
 async def room_counts() -> dict[str, dict[str, int]]:
@@ -258,7 +303,7 @@ _TEST_TIMEOUT = 30
 _ERROR_TEXT = re.compile(r"^\[[^\]\n]{0,16}错误")
 _SECRET_PATTERNS = (
     re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._\-]{6,}"),
-    re.compile(r"(?i)((?:api[_-]?)?key|token|authorization|secret)(\s*[=:]\s*)[^\s&\"',;]+"),
+    re.compile(r"(?i)((?:api[_-]?)?key|token|authorization|secret)([\"']?\s*[=:]\s*[\"']?)[^\s&\"',;}\]]+"),
     re.compile(r"\bsk-[A-Za-z0-9_\-]{6,}"),
     re.compile(r"\bAIza[0-9A-Za-z_\-]{10,}"),
 )
@@ -268,6 +313,13 @@ def _secrets() -> set[str]:
     found = set()
     for key, value in (config.SETTINGS or {}).items():
         if isinstance(value, str) and len(value) >= 6 and re.search(r"(?i)key|token|cookie|music_u|secret", key):
+            found.add(value)
+    for provider in resident_runtime.API_PROVIDERS:
+        try:
+            value = config.get_key(provider)
+        except Exception:
+            value = None
+        if isinstance(value, str) and len(value) >= 6:
             found.add(value)
     for cfg in config.MODELS.values():
         value = cfg.get("api_key") if isinstance(cfg, dict) else None

@@ -247,6 +247,7 @@ class RouteAndSecretTests(_AdminCase):
             stub(error=f"HTTP 401: invalid key {SECRET}"),
             stub(f"[自定义中转站错误] https://relay.example/v1?key={SECRET}&x=1"),
             stub("[DeepSeek错误] Authorization: Bearer abcdefghijklmnop"),
+            stub('[DeepSeek错误] {"error": {"api_key": "quoted-secret-998877"}}'),
         )
         for stream in leaks:
             with patch("ai_providers.stream_ai", stream):
@@ -254,7 +255,15 @@ class RouteAndSecretTests(_AdminCase):
             self.assertFalse(result["ok"])
             self.assertNotIn(SECRET, result["message"])
             self.assertNotIn("abcdefghijklmnop", result["message"])
+            self.assertNotIn("quoted-secret-998877", result["message"])
             self.assertIn("****", result["message"])
+        env_secret = "ds-env-only-secret-445566"
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": env_secret}), \
+                patch("ai_providers.stream_ai", stub(error=f"rejected token {env_secret}")):
+            result = asyncio.run(resident_admin.test_route("api-a"))
+        self.assertFalse(result["ok"])
+        self.assertNotIn(env_secret, result["message"])
+        self.assertIn("****", result["message"])
 
         async def broken(*_a, **_k):
             raise httpx.ConnectError(f"failed for {SECRET}")
@@ -291,6 +300,20 @@ class ResidentAvatarTests(_AdminCase):
         # 克隆主题时一起带走；没登记的 ID 和原两人的 ID 不能借这个口子开新槽。
         clone = themes.create_theme("副本", mode="clone", source_theme_id=theme_id)
         self.assertIn(rid, themes._load_manifest(clone["id"])["avatars"])
+        # 切到没有该居民头像的旧皮肤时自然回落首字，切回来后恢复自定义头像。
+        old_skin = themes.create_theme("旧皮肤", mode="blank")
+        themes.activate_theme(old_skin["id"])
+        self.assertEqual(themes.resident_avatar_url(rid), "")
+        self.assertNotIn(rid, themes.get_active_theme_payload()["avatars"])
+        themes.activate_theme(theme_id)
+        self.assertEqual(themes.resident_avatar_url(rid), url)
+        # 导出再导入主题包：已登记居民头像随包带回，未登记的居民 ID 自动忽略且不影响导入。
+        _zip_name, zip_bytes = themes.export_theme_zip(theme_id)
+        imported = themes.import_theme_zip(zip_bytes, name="导入包")["theme"]
+        self.assertIn(rid, themes._load_manifest(imported["id"])["avatars"])
+        themes.activate_theme(imported["id"])
+        self.assertTrue(themes.resident_avatar_url(rid).startswith(f"/api/themes/{imported['id']}/assets/avatar_{rid}.png"))
+        themes.activate_theme(theme_id)
         for key in (str(uuid.uuid4()), "../evil", ""):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 themes.set_theme_slot_asset(theme_id, "avatars", key, "x.png", png)
@@ -341,6 +364,9 @@ class AdminLifecycleTests(_MemoryCase):
         listed = {r["id"]: r["name"] for r in await room_routes.list_direct_residents()}
         self.assertEqual((listed[wan], listed[qing]), ("晚晴", "青禾"))
         dm = {rid: (await self.open_dm(rid))["id"] for rid in team.values()}
+        # 再开一间用户自定义标题的私聊房，验证改名只更新自动标题、不碰自定义标题。
+        custom_dm = (await room_routes.create_room(
+            room_routes.RoomCreate(title="东边花园笔记", type=scenes.DIRECT, resident=wan)))["id"]
         self.script[wan] = "嗯，记下了[MEMORY:晚晴的花园在东边]"
         await self.send(dm[wan], "你的花园在哪")
         await self.send(dm[qing], "下一盘吗")
@@ -360,9 +386,11 @@ class AdminLifecycleTests(_MemoryCase):
         await self.send(self.round, "@青禾 来下棋")
         self.assertEqual(self.calls[-1]["actor"], qing)
 
-        # 改名、换线路：身份、署名、记忆都不动，下一句就用新名字和新线路。
+        # 改名、换线路：身份、署名、记忆都不动，自动生成的私聊标题同步更新、自定义标题保持原样，下一句就用新名字和新线路。
         await self.edit(wan, name="晚晴花匠", route="api-che")
         await self.edit(qing, route="api-man")
+        self.assertEqual((await room_routes.get_room(dm[wan]))["title"], "和 晚晴花匠 私聊")
+        self.assertEqual((await room_routes.get_room(custom_dm))["title"], "东边花园笔记")
         self.assertEqual({m["id"]: m["name"] for m in (await room_routes.get_room(dm[wan]))["members"]}[wan], "晚晴花匠")
         await self.send(dm[wan], "还记得花园吗")
         self.assertEqual(self.call(wan)["key"], "api-che")
@@ -376,7 +404,13 @@ class AdminLifecycleTests(_MemoryCase):
         # 停用：不再出现在单聊对象里、不在群聊发言；单聊与群聊的记录、记忆和成员关系都保留。
         await self.edit(wan, active=False)
         self.assertNotIn(wan, {r["id"] for r in await room_routes.list_direct_residents()})
-        self.assertEqual((await self.row(wan))["rooms"], {"group": 1, "direct": 1})
+        self.assertEqual((await self.row(wan))["rooms"], {"group": 1, "direct": 2})
+        # 停用状态下改名也能同步自动标题，且不改自定义标题。
+        await self.edit(wan, name="晚晴三号")
+        self.assertEqual((await room_routes.get_room(dm[wan]))["title"], "和 晚晴三号 私聊")
+        self.assertEqual((await room_routes.get_room(custom_dm))["title"], "东边花园笔记")
+        await self.edit(wan, name="晚晴花匠")
+        self.assertEqual((await room_routes.get_room(dm[wan]))["title"], "和 晚晴花匠 私聊")
         async with self.connect() as db:
             self.assertNotIn(wan, (await scenes.roster(db, self.round)).speakers)
         self.calls.clear()
@@ -386,7 +420,7 @@ class AdminLifecycleTests(_MemoryCase):
         self.assertEqual([m["id"] for m in page], [mid for mid, _, _ in history[wan]])
         self.assertEqual({m["id"]: m["name"] for m in (await room_routes.get_room(dm[wan]))["members"]}[wan], "晚晴花匠")
         self.calls.clear()
-        # 停用居民的单聊只能看记录：发送、编辑重发在写入前就明确拒绝，不留没人回的话，也不删他说过的话。
+        # 停用居民的单聊只能看记录：发送、编辑重发、重新生成在写入前就明确拒绝，不留没人回的话，也不删他说过的话。
         with self.assertRaises(HTTPException) as caught:
             await room_routes.send_message(dm[wan], room_routes.MsgSend(content="停用后还发得出去吗"))
         self.assertEqual(caught.exception.status_code, 409)
@@ -394,6 +428,11 @@ class AdminLifecycleTests(_MemoryCase):
         first_user = history[wan][0][0]
         with self.assertRaises(HTTPException):
             await room_routes.edit_resend_chatroom_message(first_user, room_routes.MsgEditResend(content="改一下"))
+        first_ai = next(mid for mid, sender, _ in history[wan] if sender == wan)
+        with self.assertRaises(HTTPException) as caught_regen:
+            await room_routes.regenerate_chatroom_message(first_ai, room_routes.MsgRegenerate())
+        self.assertEqual(caught_regen.exception.status_code, 409)
+        self.assertIn("晚晴花匠已停用", caught_regen.exception.detail)
         await self.settle()
         self.assertEqual(self.calls, [])
         self.assertEqual(await self.messages(dm[wan]), history[wan])
@@ -417,6 +456,67 @@ class AdminLifecycleTests(_MemoryCase):
                           if r.id in residents.LEGACY_IDS], legacy_before)
         self.assertEqual(await self.memories(MAN), [])
         self.assertEqual(await self.memories(residents.COMPANION), [])
+
+    async def test_deactivation_mid_stream_discards_direct_reply_and_blocks_background_digest(self):
+        import resident_memory
+        rid = (await self.admin("POST", name="流萤", persona="爱看星", route="api-man"))["id"]
+        await self.edit(rid, active=True)
+        dm = (await self.open_dm(rid))["id"]
+        started = asyncio.Event()
+        proceed = asyncio.Event()
+        original_stream = room_routes.stream_ai
+
+        async def slow_stream(messages, key, meta=None, **kwargs):
+            yield "说到一半[MEMORY:不该落库的记忆]"
+            started.set()
+            await asyncio.wait_for(proceed.wait(), 5)
+
+        with patch.object(room_routes, "stream_ai", slow_stream):
+            response = await room_routes.send_message(dm, room_routes.MsgSend(content="今晚有星星吗"))
+            events = []
+
+            async def drain():
+                async for chunk in response.body_iterator:
+                    text = chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
+                    for line in text.splitlines():
+                        if line.startswith("data: "):
+                            events.append(json.loads(line[6:]))
+
+            reader = asyncio.create_task(drain())
+            await asyncio.wait_for(started.wait(), 5)
+            await self.edit(rid, active=False)
+            proceed.set()
+            await asyncio.wait_for(reader, 5)
+            await self.settle()
+        # 停用前已经开始生成的单聊回复：既不落库也不写记忆，且 SSE 明确发出 message=None 通知前端收起气泡。
+        self.assertEqual([s for _, s, _ in await self.messages(dm)], ["user"])
+        self.assertEqual(await self.memories(rid), [])
+        done_events = [e for e in events if e.get("type") == "resident_done" and e.get("sender") == rid]
+        self.assertEqual(len(done_events), 1, events)
+        self.assertIsNone(done_events[0].get("message"))
+
+        # 后台整理进行到一半时停用：提交前重查授权拒绝，不写记忆也不推进覆盖。
+        await self.edit(rid, active=True)
+        with patch.object(room_routes, "stream_ai", original_stream):
+            await self.send(dm, "再聊一句")
+        digest_started = asyncio.Event()
+        digest_proceed = asyncio.Event()
+
+        async def slow_digest(route, prompt):
+            digest_started.set()
+            await asyncio.wait_for(digest_proceed.wait(), 5)
+            return json.dumps({"memories": [{"content": "不应提交的整理记忆", "keywords": ["星"],
+                                             "importance": 3, "memory_type": "long_term",
+                                             "source_message_ids": [f"chatroom:{(await self.messages(dm))[-1][0]}"]}]},
+                              ensure_ascii=False)
+
+        task = asyncio.create_task(resident_memory.digest(rid, minimum=1, call_model=slow_digest))
+        await asyncio.wait_for(digest_started.wait(), 5)
+        await self.edit(rid, active=False)
+        digest_proceed.set()
+        with self.assertRaises(residents.IdentityError):
+            await asyncio.wait_for(task, 5)
+        self.assertEqual(await self.memories(rid), [])
 
 
 if __name__ == "__main__":

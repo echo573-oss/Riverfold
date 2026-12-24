@@ -65,10 +65,14 @@ async def update_resident(body: ResidentPatch, resident_id: str = Path(pattern=_
     changes = {key: getattr(body, key) for key in ("name", "persona", "route", "active")
                if key in body.model_fields_set and getattr(body, key) is not None}
     try:
-        entry = await asyncio.to_thread(lambda: resident_admin.update(
+        previous, entry = await asyncio.to_thread(lambda: resident_admin.apply_update(
             resident_id, expected=body.revision, changes=changes))
     except resident_admin.AdminError as exc:
         _fail(exc)
+    updated_rooms = await resident_admin.sync_direct_room_titles(
+        resident_id, previous.get("name", ""), entry.get("name", ""))
+    for room in updated_rooms:
+        await manager.broadcast({"type": "chatroom_room_updated", "data": room})
     await _changed(resident_id)
     return {"ok": True, "id": resident_id, "revision": resident_admin.revision(entry)}
 
