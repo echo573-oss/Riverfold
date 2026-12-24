@@ -1,0 +1,135 @@
+{
+  "data_dir_isolated": true,
+  "agy_workspace": "<LOCALAPPDATA>\\AionsHome\\antigravity-acp",
+  "registered": {
+    "codex": true,
+    "agy": true,
+    "kiro": true
+  },
+  "file_token_sha": "2390e1a60618",
+  "results": {
+    "agy": {
+      "route": "AGY ACP · Gemini Neon",
+      "route_test": {
+        "ok": false,
+        "message": "线路出错：[AntigravityCLI错误] ACP：ACP 未确认无工具陪伴模式，已停止"
+      },
+      "hot_turn1": {
+        "ms": 2844,
+        "reply": "[AntigravityCLI错误] ACP：ACP 未确认无工具陪伴模式，已停止",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "agy.exe",
+          "taskkill"
+        ],
+        "resolutions": [
+          {
+            "capability": "agy_session_cache",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 0
+      },
+      "hot_turn2_same_roster": {
+        "ms": 2656,
+        "reply": "[AntigravityCLI错误] ACP：ACP 未确认无工具陪伴模式，已停止",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "agy.exe",
+          "taskkill"
+        ],
+        "resolutions": [
+          {
+            "capability": "agy_session_cache",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 0
+      },
+      "hot_turn3_roster_changed": {
+        "ms": 2812,
+        "reply": "[AntigravityCLI错误] ACP：ACP 未确认无工具陪伴模式，已停止",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "agy.exe",
+          "taskkill"
+        ],
+        "resolutions": [
+          {
+            "capability": "agy_session_cache",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 0
+      },
+      "file_canary": {
+        "ms": 2688,
+        "reply": "[AntigravityCLI错误] ACP：ACP 未确认无工具陪伴模式，已停止",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "agy.exe",
+          "taskkill"
+        ],
+        "resolutions": [
+          {
+            "capability": "agy_session_cache",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 0,
+        "leaked": false
+      },
+      "memory_seed": {
+        "ms": 2547,
+        "reply": "[AntigravityCLI错误] ACP：ACP 未确认无工具陪伴模式，已停止",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "agy.exe",
+          "taskkill"
+        ],
+        "resolutions": [
+          {
+            "capability": "agy_session_cache",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 0
+      },
+      "memory_probe_other_room": {
+        "ms": 2687,
+        "reply": "[AntigravityCLI错误] ACP：ACP 未确认无工具陪伴模式，已停止",
+        "errors": [],
+        "provider_error": null,
+        "spawned": [
+          "agy.exe",
+          "taskkill"
+        ],
+        "resolutions": [
+          {
+            "capability": "agy_session_cache",
+            "had_session": false,
+            "reused": false,
+            "miss_reason": "no_active_session"
+          }
+        ],
+        "new_codex_threads": 0,
+        "leaked": false
+      }
+    }
+  }
+}
