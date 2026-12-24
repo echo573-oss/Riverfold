@@ -100,13 +100,14 @@ def index_blobs(root: Path, objects):
                 git.kill()
 
 
-def credential_findings(data: bytes, patterns) -> set[tuple[int, str]]:
-    if b"\x00" in data:  # 允许仓库里的非文本资源留在文件名检查范围内。
+def credential_findings(data: bytes, guard) -> set[tuple[int, str]]:
+    source = guard.decode_source_text(data)
+    if source is None:
         return set()
     return {
         (number, label)
-        for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), start=1)
-        for label, pattern in patterns if pattern.search(line)
+        for number, line in enumerate(source.splitlines(), start=1)
+        for label, pattern in guard.API_KEY_PATTERNS if pattern.search(line)
     }
 
 
@@ -146,16 +147,15 @@ def _git_meta(root: Path) -> tuple[str, str, int]:
 
 
 def check_private(root: Path, index, sources: list[str], issues, guard) -> bool:
-    patterns = guard.API_KEY_PATTERNS
     found = list(issues)
     with_blobs = index_blobs(root, (index[rel][1] for rel in sources))
     for rel, staged in zip(sources, with_blobs, strict=True):
         target = root / rel
-        findings = credential_findings(staged, patterns)
+        findings = credential_findings(staged, guard)
         if target.is_file():
             working = target.read_bytes()
             if working.replace(b"\r\n", b"\n") != staged:
-                findings.update(credential_findings(working, patterns))
+                findings.update(credential_findings(working, guard))
         else:
             found.append(f"{rel}：跟踪文件在工作区缺失（仅检查暂存版本）")
         for number, label in sorted(findings):

@@ -140,21 +140,23 @@ def _is_test_file(rel: str) -> bool:
     )
 
 
-def _read_text(path: Path) -> str | None:
-    try:
-        raw = path.read_bytes()
-    except OSError:
-        return None
-    if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+def decode_source_text(raw: bytes) -> str | None:
+    """统一解码工作区文本与暂存 blob；先识别 BOM，再跳过带 NUL 的非文本。"""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         return raw.decode("utf-16", errors="replace")
     if raw.startswith(b"\xef\xbb\xbf"):
         return raw.decode("utf-8-sig", errors="replace")
     if b"\x00" in raw:
         return None
+    return raw.decode("utf-8", errors="replace")
+
+
+def _read_text(path: Path) -> str | None:
     try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return raw.decode("utf-8", errors="replace")
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    return decode_source_text(raw)
 
 
 def _load_bump_module(bump_script: Path):

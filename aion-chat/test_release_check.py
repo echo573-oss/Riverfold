@@ -1,4 +1,5 @@
 """门禁只用临时文件和 Git 暂存区验证反例。"""
+import codecs
 import hashlib
 import importlib.util
 import subprocess
@@ -16,16 +17,25 @@ def gate():
     return mod
 
 
-def test_detects_staged_only_secret_and_never_reads_private_paths(gate, tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize(("encoding", "bom", "staged_only"), [
+    pytest.param("utf-8", b"", True, id="utf8-staged"),
+    pytest.param("utf-8", b"", False, id="utf8-working"),
+    pytest.param("utf-16-le", codecs.BOM_UTF16_LE, True, id="utf16le-bom-staged"),
+    pytest.param("utf-16-be", codecs.BOM_UTF16_BE, True, id="utf16be-bom-staged"),
+])
+def test_detects_secret_and_never_reads_private_paths(gate, tmp_path, capsys, monkeypatch,
+                                                     encoding, bom, staged_only):
     def git(*args):
         subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, timeout=30)
 
     git("init", "-q")
     code = tmp_path / "app.py"
     fixture_secret = "sk-" + "A" * 25
-    code.write_text(f'token = "{fixture_secret}"', encoding="utf-8")
+    credential = bom + f'token = "{fixture_secret}"'.encode(encoding)
+    clean = b"token = None"
+    code.write_bytes(credential if staged_only else clean)
     git("add", "app.py")
-    code.write_text("token = None", encoding="utf-8")
+    code.write_bytes(clean if staged_only else credential)
     journal = tmp_path / "DiaryInbox" / "sample.md"
     journal.parent.mkdir()
     journal.write_text("测试占位", encoding="utf-8")
@@ -37,19 +47,28 @@ def test_detects_staged_only_secret_and_never_reads_private_paths(gate, tmp_path
     index = gate.git_index(tmp_path)
     safe, issues = gate.safe_paths(tmp_path, index, guard)
     assert safe == {"app.py", "2026-12-02-release-plan.md"}
-    original = Path.read_bytes
+    assert {issue.split("：", 1)[0] for issue in issues} == {"DiaryInbox/sample.md", "2026-12-02.md"}
+    read_bytes = Path.read_bytes
+    index_blobs = gate.index_blobs
 
-    def only_code(path):
+    def read_code_only(path):
         assert path == code
-        return original(path)
+        return read_bytes(path)
 
-    monkeypatch.setattr(Path, "read_bytes", only_code)
-    assert not gate.check_private(tmp_path, index, ["app.py"], issues, guard)
-    output = capsys.readouterr().out
-    assert "DiaryInbox/sample.md" in output
-    assert "2026-12-02.md" in output
-    assert "app.py:1" in output
-    assert fixture_secret not in output
+    def read_staged_code_only(root, objects):
+        assert root == tmp_path
+        objects = list(objects)
+        assert objects == [index["app.py"][1]]
+        yield from index_blobs(root, objects)
+
+    monkeypatch.setattr(Path, "read_bytes", read_code_only)
+    monkeypatch.setattr(gate, "index_blobs", read_staged_code_only)
+    sources = sorted(rel for rel in safe if Path(rel).suffix == ".py")
+    # 文件内容必须独立触发拦截，不能靠前面的路径问题得到失败结果。
+    assert not gate.check_private(tmp_path, index, sources, [], guard)
+    output = capsys.readouterr()
+    assert "app.py:1：疑似 openai-like-key（不显示内容）" in output.out
+    assert fixture_secret[:6] not in output.out + output.err
 
 
 def test_static_rejects_a_stale_duplicate_next_to_valid_reference(gate, tmp_path, monkeypatch):
