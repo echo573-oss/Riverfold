@@ -120,7 +120,9 @@ Codex 完整权限模式另测：看图修复前中止、修复后正常；隔�
 | `fd77e20` | test：成员签名与 AGY 工作目录接线用例 |
 | 本说明所在提交 | docs：复审台账、真机烟测与变异证据、待办第 10 节同步 |
 
-合流候选与 `release-check.py` 结果见文末补记。
+合流候选与 `release-check.py` 结果见下方补记。
+
+**补记（合流）**：合流前再次 `git fetch`，`origin/main` 仍是 `1ac8c8b`。在它上面 `--no-ff` 合入复审分支，得到合流候选 `c3e2525`；在该提交（工作区无改动）上运行 `release-check.py`，用时 988 秒，真实退出码 0（[输出](2026-12-24-companion-route-review-evidence/release-check-c3e2525.txt)，原始输出经控制台转码，个别汉字有损）。守卫、静态资源版本、私有路径与凭据三项通过；`-Profile fast`：主站 unittest 348 例（343 通过、5 例期望失败）、主站 pytest 33、node:test 73、会客室 pytest 49、Android JVM JUnit 504，0 失败。之后只追加本段补记这一个文档提交，随后推送到 `origin/main`。没有部署、没有重启、没有打开入住闸。
 
 ## 八、圆桌成员管理专项能否开工
 
