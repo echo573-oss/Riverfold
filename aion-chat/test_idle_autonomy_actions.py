@@ -19,6 +19,10 @@ import ai_providers
 
 
 class _FakeCursor:
+    def __init__(self, *, rowcount=-1, lastrowid=None):
+        self.rowcount = rowcount
+        self.lastrowid = lastrowid
+
     async def fetchone(self):
         return None
 
@@ -29,6 +33,8 @@ class _RecordingDb:
 
     async def execute(self, sql, params=()):
         self.statements.append((sql, tuple(params)))
+        if sql.startswith("INSERT "):
+            return _FakeCursor(rowcount=1, lastrowid=len(self.statements))
         return _FakeCursor()
 
     async def commit(self):
@@ -314,7 +320,7 @@ class IdleAutonomyPrivateChatTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual("private_chat", selected["action"])
         self.assertEqual(long_message, selected["message"])
-        self.assertIn("实际发送的正式聊天正文", prompts[0])
+        self.assertIn("message 就是本次要实际发给用户单聊的正式正文", prompts[0])
         self.assertIn("不要刻意压短", prompts[0])
 
     async def test_private_chat_uses_the_natural_message_from_action_selection(self):
@@ -475,6 +481,7 @@ class IdleAutonomyRoleChatTests(unittest.IsolatedAsyncioTestCase):
     async def test_selecting_peer_chat_requires_no_opening_text(self):
         async def choose(_actor, instruction):
             self.assertIn("- role_chat: 和另一个家庭成员单独聊聊", instruction)
+            self.assertIn("只选动作，把 reason 和 message 都留空", instruction)
             self.assertNotIn("role_chat 在群聊", instruction)
             return {"action": "role_chat"}
 
@@ -483,7 +490,11 @@ class IdleAutonomyRoleChatTests(unittest.IsolatedAsyncioTestCase):
              patch.object(autonomy, "today_wake_context", new=AsyncMock(return_value="")), \
              patch.object(autonomy, "_ask_actor_json", new=choose):
             selected = await autonomy._select_action("aion", manual=True)
-        self.assertEqual({"action": "role_chat", "reason": "", "message": ""}, selected)
+        self.assertEqual("role_chat", selected["action"])
+        self.assertEqual("", selected["reason"])
+        self.assertEqual("", selected["message"])
+        self.assertEqual("", selected["outcome"])
+        self.assertIn("role_chat", selected["available_actions"])
 
 
 class IdleAutonomyPostActionChatTests(unittest.IsolatedAsyncioTestCase):
