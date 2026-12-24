@@ -4835,6 +4835,7 @@ async def send_message(room_id: str, body: MsgSend):
     """用户发消息，触发 AI 回复"""
     if body.sender != "user":
         raise residents.IdentityError()
+    _require_direct_partner(await _room_roster(room_id))
     transfers = [] if body.rps_event_id else TRANSFER_CMD_PATTERN.findall(body.content)
     if transfers:
         names = get_chatroom_names()
@@ -5190,7 +5191,7 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
             return {"error": "only user messages can be edited"}
         room_id = orig["room_id"]
         await scenes.check_room(db, room_id, orig["sender"])
-        await scenes.check_history(db, room_id)
+        _require_direct_partner(await scenes.check_history(db, room_id))
         msg_created_at = orig["created_at"]
         resent_at = time.time()
         cur2 = await db.execute(
@@ -5644,6 +5645,13 @@ async def _reply_or_skip(actor: str, _q, digest, call):
     except residents.IdentityError:
         await _skip_departed(actor, _q)
         return digest
+
+
+def _require_direct_partner(current: scenes.Roster) -> None:
+    """停用居民的单聊只能看记录：发送、编辑重发在写入前就拒绝，不留没人回的话，也不删掉他说过的话。"""
+    if current.kind == scenes.DIRECT and not current.speakers:
+        name = residents.display_name(scenes.direct_partner(current))
+        raise HTTPException(status_code=409, detail=f"{name}已停用，重新入住后才能接着聊；之前的聊天记录都还在")
 
 
 async def _require_roster_version(room_id: str, version: int) -> None:

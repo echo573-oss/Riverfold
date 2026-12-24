@@ -161,6 +161,23 @@ SLOT_LOOKUP: dict[tuple[str, str], dict[str, Any]] = {
 }
 
 
+def _resident_avatar_slot(slot_key: str) -> dict[str, Any] | None:
+    """新居民的头像槽：键是居民的稳定 ID（含已停用的），没有默认图，未换图时页面用名字首字。"""
+    import residents
+    if slot_key in residents.LEGACY_IDS:
+        return None
+    try:
+        record = residents.DIRECTORY.history(slot_key)
+    except residents.IdentityError:
+        return None
+    return {"key": slot_key, "label": f"{record.name} 的头像", "default_url": "", "source_rel": ""}
+
+
+def _slot_for(category: str, slot_key: str) -> dict[str, Any] | None:
+    return SLOT_LOOKUP.get((category, slot_key)) or (
+        _resident_avatar_slot(slot_key) if category == "avatars" else None)
+
+
 def get_themes_dir() -> Path:
     root = config.DATA_DIR / "themes"
     root.mkdir(parents=True, exist_ok=True)
@@ -331,7 +348,9 @@ def _asset_url(theme_id: str, filename: str, revision: int) -> str:
 
 
 def _resolve_slot_url(theme_id: str, manifest: dict[str, Any], category: str, slot_key: str) -> tuple[str, bool, str]:
-    slot = SLOT_LOOKUP[(category, slot_key)]
+    slot = _slot_for(category, slot_key)
+    if slot is None:
+        raise KeyError((category, slot_key))
     filename = str((manifest.get(category) or {}).get(slot_key) or "").strip()
     if filename:
         asset_path = _assets_dir(theme_id) / filename
@@ -360,7 +379,22 @@ def get_active_theme_payload() -> dict[str, Any]:
             url, _custom, _fn = _resolve_slot_url(active_id, manifest, category, slot["key"])
             resolved[slot["key"]] = url
         payload[category] = resolved
+    # 新居民的头像按稳定 ID 给出，只列换过图的；没换图的由页面用名字首字兜底。
+    for slot_key in manifest.get("avatars") or {}:
+        if (("avatars", slot_key) not in SLOT_LOOKUP and _resident_avatar_slot(slot_key) is not None):
+            url, custom, _fn = _resolve_slot_url(active_id, manifest, "avatars", slot_key)
+            if custom:
+                payload["avatars"][slot_key] = url
     return payload
+
+
+def resident_avatar_url(resident_id: str) -> str:
+    """当前主题里这位新居民换过的头像地址；没换过返回空串。"""
+    if _resident_avatar_slot(resident_id) is None:
+        return ""
+    active_id = ensure_default_theme()
+    url, custom, _fn = _resolve_slot_url(active_id, _load_manifest(active_id), "avatars", resident_id)
+    return url if custom else ""
 
 
 def get_slot_catalog() -> dict[str, list[dict[str, str]]]:
@@ -524,7 +558,7 @@ def create_theme(
         dst_assets = _assets_dir(new_id)
         for category in CATEGORY_SPECS:
             for slot_key, filename in (src_manifest.get(category) or {}).items():
-                if (category, slot_key) not in SLOT_LOOKUP:
+                if _slot_for(category, slot_key) is None:
                     continue
                 src_file = src_assets / str(filename)
                 if src_file.is_file():
@@ -583,7 +617,7 @@ def set_theme_slot_asset(
     content: bytes,
 ) -> dict[str, Any]:
     ensure_default_theme()
-    if (category, slot_key) not in SLOT_LOOKUP:
+    if _slot_for(category, slot_key) is None:
         raise ValueError(f"未知的资源槽位: {category}/{slot_key}")
     ext = _validate_image_payload(filename, content)
     manifest = _load_manifest(theme_id)
@@ -607,7 +641,7 @@ def set_theme_slot_asset(
 
 def clear_theme_slot_asset(theme_id: str, category: str, slot_key: str) -> dict[str, Any]:
     ensure_default_theme()
-    if (category, slot_key) not in SLOT_LOOKUP:
+    if _slot_for(category, slot_key) is None:
         raise ValueError(f"未知的资源槽位: {category}/{slot_key}")
     manifest = _load_manifest(theme_id)
     slot_map = manifest.setdefault(category, {})
@@ -773,7 +807,7 @@ def import_theme_zip(zip_bytes: bytes, name: Optional[str] = None) -> dict[str, 
                 if not isinstance(mapping, dict):
                     continue
                 for slot_key, rel_file in mapping.items():
-                    if (category, slot_key) not in SLOT_LOOKUP or not rel_file:
+                    if _slot_for(category, slot_key) is None or not rel_file:
                         continue
                     rel_clean = str(rel_file).replace("\\", "/").lstrip("/")
                     candidates = [
