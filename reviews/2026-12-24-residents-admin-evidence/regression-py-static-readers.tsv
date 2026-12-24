@@ -1,0 +1,16 @@
+﻿test_android_foreground_sync	unittest	0	主站 / unittest  5  0  0 0.76s 通过
+test_chatroom_composer_mobile_performance	unittest	0	主站 / unittest  4  0  0 0.69s 通过
+test_chatroom_mobile_focus	unittest	1	主站 / unittest  0  1  0 0.72s 失败
+test_chatroom_persona_mobile_performance	unittest	0	主站 / unittest  4  0  0 0.70s 通过
+test_chatroom_wechat_system_display	unittest	0	主站 / unittest  8  0  0 4.58s 通过
+test_daily_compression_safety	unittest	0	主站 / unittest  5  0  0 2.49s 通过
+test_date_theater	unittest	0	主站 / unittest 31  0  0 25.92s 通过
+test_guard_check	unittest	0	主站 / unittest 15  0  0 1.46s 通过
+test_image_long_press_save	unittest	0	主站 / unittest  3  0  0 0.86s 通过
+test_link_preview_ui	unittest	0	主站 / unittest  2  0  0 0.89s 通过
+test_memory_compression_workbench	unittest	0	主站 / unittest  8  0  0 0.92s 通过
+test_memory_kind_toggle	unittest	1	主站 / unittest  3  2  0 2.75s 失败
+test_miband_ai_commands	unittest	0	主站 / unittest  6  0  0 4.07s 通过
+test_outdoor_loading_sync	unittest	0	主站 / unittest  7  0  0 1.46s 通过
+test_tavily_settings_ui	unittest	0	主站 / unittest  2  0  0 0.85s 通过
+test_voice_call_overlay	unittest	0	主站 / unittest 16  0  0 1.83s 通过

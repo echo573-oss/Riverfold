@@ -1,0 +1,20 @@
+SHOT <临时目录>/ra-shots/01-desktop-dark-empty.png
+ROUTE-TEST 晚晴 本机假线路·小模型 => 线路通了，250 毫秒收到回复
+SHOT <临时目录>/ra-shots/02-desktop-dark-draft-route-ok.png
+ROUTE-TEST 青禾 断开的线路·测试 => 线路出错：All connection attempts failed
+SHOT <临时目录>/ra-shots/03-desktop-dark-route-error.png
+SHOT <临时目录>/ra-shots/04-desktop-dark-two-residents.png
+IDS {"晚晴":"42dc0ffa-0178-4187-99ae-ab7d25351226","青禾":"6a2cec6d-8185-4046-b293-3c0ba2c7a419"}
+DIRECT-CHOICES ["和 Lumi 私聊","和 晚晴 私聊","和 青禾 私聊","取消"]
+SHOT <临时目录>/ra-shots/05-chatroom-direct-picker.png
+SHOT <临时目录>/ra-shots/06-chatroom-direct-reply.png
+SHOT <临时目录>/ra-shots/07-chatroom-group-mention.png
+SHOT <临时目录>/ra-shots/08-desktop-dark-renamed-away.png
+SHOT <临时目录>/ra-shots/09-chatroom-direct-away-refused.png
+DM-AFTER-AWAY [["user","今天的花开了吗？"],["wan","（晚晴）收到啦，我在。"]]
+DM-NAMES ["晚晴花匠","晚晴花匠"]
+SHOT <临时目录>/ra-shots/10-chatroom-direct-back.png
+SHOT <临时目录>/ra-shots/11-mobile-light-card.png
+SHOT <临时目录>/ra-shots/12-mobile-light-direct-picker.png
+LEAKS []
+E2E OK

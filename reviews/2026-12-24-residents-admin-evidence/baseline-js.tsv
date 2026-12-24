@@ -1,0 +1,51 @@
+﻿test_chatroom_launch_query.js	1	0	
+test_chatroom_markdown_messages.js	17	0	
+test_chatroom_refresh_order.js	4	3	not ok 2 - foreground refresh merges delivered messages even while an old reply is waiting | not ok 3 - manual room selection supersedes a late foreground response and its cache write | not ok 6 - an unchanged background refresh avoids repaint, while explicit reload restores an editor row
+test_chatroom_reply_failure_ui.js	8	1	not ok 4 - native final reply replaces a stalled streaming row and ignores late stream chunks
+test_chatroom_resident_direct_ui.js	11	0	
+test_chatroom_starred_messages.js	14	0	
+test_chatroom_startup.js	10	0	
+test_chatroom_video_attachment_ui.js	0	1	not ok 1 - test_chatroom_video_attachment_ui.js
+test_chatroom_voice_message_actions.js	1	0	
+test_chat_ember_chrome.js	5	0	
+test_chat_initial_conversation.js	6	7	not ok 1 - an empty installation creates and selects its first conversation | not ok 2 - existing conversation displays without waiting for the model list | not ok 3 - an existing last conversation is selected without creating another one | not ok 4 - a memory-library jump query is used once and then removed from the address | not ok 11 - bootstrap requests start together and slow annotations do not block message display | not ok 12 - changeModel persists preferred model and newConversation uses it instead of current select value | not ok 13 - newConversation falls back to modelSelect value when preferred model is unavailable
+test_chat_marginalia.js	7	0	
+test_chat_model_effort.js	0	1	not ok 1 - 聊天选模时显示 302 五档，切回 SIWC 不覆盖原强度
+test_codex_verbosity_ui.js	2	0	
+test_composer_send_key.js	13	0	
+test_compression_polling.js	5	0	
+test_document_attachments.js	4	0	
+test_elevenlabs_settings_browser.js	1	0	
+test_future_letters_ui.js	11	0	
+test_generation_control.js	1	0	
+test_history_downward_paging.js	4	0	
+test_image_anchors_ui.js	1	0	
+test_inner_monologue_bracket_fallback.js	1	0	
+test_intimacy_ui.js	7	0	
+test_journal_home.js	4	0	
+test_journal_motion.js	2	1	not ok 2 - 五枚书签按下有反馈、松开恢复，点击与热区尺寸不受影响
+test_local_voice.js	9	0	
+test_lounge_report_card_ui.js	1	0	
+test_lumi_default_model_settings_ui.js	1	0	
+test_memory_editor_ui.js	7	0	
+test_memory_mailbox_ui.js	4	1	not ok 4 - home redraw preserves unread badge state without losing dot until next poll (AH-20261118-12)
+test_memory_source_jump.js	6	0	
+test_model_transport_settings_ui.js	0	1	not ok 1 - test_model_transport_settings_ui.js
+test_offline_chat.js	9	0	
+test_offline_voice_replay.js	7	0	
+test_pat_inline_order_ui.js	6	0	
+test_peer_dm_ui.js	4	0	
+test_persona_lab_ui.js	6	0	
+test_proactive_companionship_ui.js	1	0	
+test_resident_direct_browser.js	1	0	
+test_resident_transfer_browser.js	1	0	
+test_rooms_ui.js	3	0	
+test_sentinel_settings_ui.js	1	0	
+test_skin_loader.js	2	0	
+test_subpage_navigation_browser.js	3	0	
+test_system_logs.js	19	0	
+test_system_log_error_marks.js	8	0	
+test_system_notice_ui.js	11	0	
+test_toy_navigation.js	1	0	
+test_tts_live_queue.js	12	0	
+test_window_toc_ui.js	10	0	
