@@ -1,5 +1,5 @@
 """
-礼物系统：AI 判断送礼 + Codex 生图 + 礼物数据 CRUD
+礼物系统：AI 判断送礼 + 跟随设置生图 + 礼物数据 CRUD
 """
 
 import asyncio, json, time
@@ -7,11 +7,11 @@ from datetime import datetime
 
 import aiosqlite
 
-from config import load_worldbook
+from config import SETTINGS, load_worldbook
 from database import get_db
 from model_json import extract_json_object
 from ws import manager
-from system_logs import logged_ai_call, record_runtime_info
+from system_logs import logged_ai_call
 
 
 # ── AI 判断是否送礼 + 生图 + 入库 ─────────────────
@@ -147,29 +147,43 @@ async def send_gift_from_decision(
     print(f"[gift] 礼物已创建: {gift_id}")
 
 
-# ── Codex 生图 ──────────────────────────────────
-@logged_ai_call("gift_image", model="codex/image-generation")
-async def _generate_image(prompt: str, source_identity: str = "") -> str | None:
-    from codex_image_gen import CODEX_IMAGE_MODEL, generate_codex_image
+# ── 跟随设置页的生图来源 ─────────────────────────
+def _gift_image_model_label() -> str:
+    from image_gen import image_model_label
+    return image_model_label()
 
-    record_runtime_info(
-        provider="codex_image",
-        model_id=CODEX_IMAGE_MODEL,
-        api_interface="codex_cli_image",
-    )
+
+def _gift_provider_label() -> str:
+    provider = SETTINGS.get("image_gen_provider")
+    if provider == "codex":
+        return "Codex"
+    if provider == "flowai":
+        return "Flow AI"
+    if all((SETTINGS.get(k) or "").strip() for k in ("image_gen_base_url", "image_gen_api_key", "image_gen_model")):
+        return "自定义接口"
+    return "Gemini"
+
+
+@logged_ai_call("gift_image", model=_gift_image_model_label)
+async def _generate_image(prompt: str, source_identity: str = "") -> str | None:
+    from image_gen import _dispatch_generate_image
+
+    label = _gift_provider_label()
     try:
         # 保留送礼原有的等待上限，避免占住记忆整理流程。
         async with asyncio.timeout(120):
-            return await generate_codex_image(
+            return await _dispatch_generate_image(
                 f"画一张可爱的卡通礼物插画，不画真实人物。\n{prompt}",
+                is_selfie=False,
                 source_identity=source_identity,
+                raise_errors=True,
                 kind="gift",
             )
     except TimeoutError:
-        raise RuntimeError("Codex 礼物生图等待超时") from None
+        raise RuntimeError(f"{label} 礼物生图等待超时") from None
     except Exception as exc:
         # 不把外部响应、私人提示词或本机路径写进系统日志。
-        raise RuntimeError(f"Codex 礼物生图失败（{type(exc).__name__}）") from None
+        raise RuntimeError(f"{label} 礼物生图失败（{type(exc).__name__}）") from None
 
 
 # ── 数据查询 ──────────────────────────────────────

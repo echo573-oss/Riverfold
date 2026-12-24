@@ -314,6 +314,7 @@ class CodexGiftTests(unittest.IsolatedAsyncioTestCase):
         context = MagicMock()
         context.__aenter__.return_value = db
         with (
+            patch.dict(image_gen.SETTINGS, {'image_gen_provider': 'codex'}, clear=True),
             patch.object(provider, '_CODEX_SCRIPT', 'codex'),
             patch.object(provider, 'image_command', return_value=['codex']),
             patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': '.'}),
@@ -333,12 +334,74 @@ class CodexGiftTests(unittest.IsolatedAsyncioTestCase):
         db.commit.assert_awaited_once()
         self.assertEqual(broadcast.call_args.args[0]['type'], 'gift_pending')
         self.assertEqual(broadcast.call_args.args[0]['data']['image_path'], 'album/star.png')
-        self.assertEqual(publish.await_args.args[0]['model'], provider.CODEX_IMAGE_MODEL)
+        entry = publish.await_args.args[0]
+        self.assertEqual(entry['model'], provider.CODEX_IMAGE_MODEL)
+        self.assertEqual(entry['runtime_info']['environment']['agent_model'], 'gpt-6.3-astra')
+        self.assertEqual(entry['runtime_info']['environment']['reasoning_effort'], 'medium')
+
+    async def test_codex_image_agent_uses_astra_medium(self):
+        import codex_image_gen as provider
+
+        self.assertEqual(provider.CODEX_IMAGE_AGENT, 'gpt-6.3-astra')
+        self.assertEqual(provider.CODEX_IMAGE_REASONING_EFFORT, 'medium')
+        with patch.object(provider, '_CODEX_SCRIPT', 'codex.js'), \
+                patch.object(provider, '_build_codex_chat_command', return_value=['node', 'codex.js', '-c', 'features.image_generation=false', 'app-server', '--stdio']) as build:
+            cmd = provider.image_command('workspace')
+        self.assertEqual(build.call_args.args[3], 'gpt-6.3-astra')
+        self.assertIn('model_reasoning_effort="medium"', cmd)
+
+    async def test_gift_follows_flowai_provider_setting(self):
+        import gift
+
+        db = AsyncMock()
+        context = MagicMock()
+        context.__aenter__.return_value = db
+        with (
+            patch.dict(image_gen.SETTINGS, {'image_gen_provider': 'flowai', 'flowai_image_model': 'seedream_5_0_flash'}, clear=True),
+            patch('flowai_image_gen.generate_flowai_image', AsyncMock(return_value='album/flow_gift.png')) as flow,
+            patch('codex_image_gen.generate_codex_image', AsyncMock()) as codex,
+            patch.object(gift, 'get_db', return_value=context),
+            patch.object(gift.manager, 'broadcast', AsyncMock()),
+            patch('system_logs._publish', AsyncMock()) as publish,
+        ):
+            await gift.send_gift_from_decision(self.decision, sender='aion')
+
+        codex.assert_not_awaited()
+        flow.assert_awaited_once()
+        self.assertEqual(flow.call_args.kwargs['kind'], 'gift')
+        self.assertEqual(flow.call_args.kwargs['model'], 'seedream_5_0_flash')
+        self.assertEqual(publish.await_args.args[0]['model'], 'flowai/seedream_5_0_flash')
+        self.assertEqual(publish.await_args.args[0]['runtime_info']['provider'], 'flowai')
+
+    async def test_gift_follows_gemini_default_when_existing_provider_blank(self):
+        import gift
+        from test_image_gen import FakeAsyncClient
+
+        db = AsyncMock()
+        context = MagicMock()
+        context.__aenter__.return_value = db
+        with (
+            patch.dict(image_gen.SETTINGS, {'image_gen_provider': 'existing'}, clear=True),
+            patch('image_gen.get_key', return_value='test-key'),
+            patch('image_gen.httpx.AsyncClient', new=FakeAsyncClient),
+            patch('image_gen.save_generated_image', AsyncMock(return_value='album/gemini_gift.png')) as save,
+            patch('codex_image_gen.generate_codex_image', AsyncMock()) as codex,
+            patch.object(gift, 'get_db', return_value=context),
+            patch.object(gift.manager, 'broadcast', AsyncMock()),
+            patch('system_logs._publish', AsyncMock()) as publish,
+        ):
+            await gift.send_gift_from_decision(self.decision, sender='aion')
+
+        codex.assert_not_awaited()
+        self.assertEqual(save.call_args.kwargs['kind'], 'gift')
+        self.assertEqual(publish.await_args.args[0]['model'], image_gen.IMAGE_GEN_MODEL)
+        self.assertEqual(publish.await_args.args[0]['runtime_info']['provider'], 'gemini')
 
     async def test_timeout_is_logged_without_creating_a_gift_or_exposing_details(self):
         import gift
 
         with (
+            patch.dict(image_gen.SETTINGS, {'image_gen_provider': 'codex'}, clear=True),
             patch('codex_image_gen.generate_codex_image', AsyncMock(side_effect=TimeoutError('私人原始响应'))),
             patch.object(gift, 'get_db') as get_db,
             patch.object(gift.manager, 'broadcast', AsyncMock()) as broadcast,
@@ -352,6 +415,53 @@ class CodexGiftTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry['status'], 'error')
         self.assertIn('Codex 礼物生图等待超时', entry['error_text'])
         self.assertNotIn('私人原始响应', entry['error_text'])
+
+    async def test_chat_tool_execution_records_real_image_generation_metadata(self):
+        from routes import chat, chatroom
+
+        async def fake_generate_success(*args, **kwargs):
+            image_gen._update_image_gen_meta(
+                provider='codex_image',
+                model='codex/image-generation',
+                api_interface='codex_cli_image',
+                agent_model='gpt-6.3-astra',
+                reasoning_effort='medium',
+                response_model='mock-image-v2',
+            )
+            return 'album/out.png'
+
+        async def fake_generate_failure(*args, **kwargs):
+            image_gen._update_image_gen_meta(
+                provider='gemini',
+                model='gemini-3.1-flash-lite-image',
+                api_interface='gemini_generateContent',
+            )
+            return None
+
+        with (
+            patch('image_gen.generate_chat_image', side_effect=fake_generate_success),
+            patch.object(chat, 'update_tool_execution', AsyncMock()) as chat_update,
+            patch.object(chat, '_save_private_message', AsyncMock()),
+            patch.object(chat, 'export_conversation', AsyncMock()),
+            patch.object(chat.manager, 'broadcast', AsyncMock()),
+        ):
+            await chat._do_image_gen('conv1', 'msg1', 'a cat', False, source_log_id='log1', call_id='call1')
+        res = chat_update.await_args.kwargs['result']
+        self.assertEqual(res['provider'], 'codex_image')
+        self.assertEqual(res['model'], 'codex/image-generation')
+        self.assertEqual(res['agent_model'], 'gpt-6.3-astra')
+        self.assertEqual(res['reasoning_effort'], 'medium')
+        self.assertEqual(res['response_model'], 'mock-image-v2')
+
+        with (
+            patch('image_gen.generate_chat_image', side_effect=fake_generate_failure),
+            patch.object(chatroom, 'update_tool_execution', AsyncMock()) as room_update,
+            patch.object(chatroom, '_save_msg', AsyncMock()),
+        ):
+            await chatroom._chatroom_image_gen('room1', 'connor', 'a dog', False, tool_log={'source_log_id': 'log2', 'call_id': 'call2'})
+        extra = room_update.await_args.kwargs['extra']
+        self.assertEqual(extra['image_generation']['provider'], 'gemini')
+        self.assertEqual(extra['image_generation']['model'], 'gemini-3.1-flash-lite-image')
 
 
 if __name__ == '__main__':

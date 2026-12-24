@@ -2759,13 +2759,14 @@ async def _chatroom_image_gen(
     *,
     tool_log: dict | None = None,
 ):
-    from image_gen import generate_chat_image
+    from image_gen import capture_image_gen_meta, generate_chat_image
     t_cfg = tool_log or {}
     source_log_id = t_cfg.get("source_log_id")
     call_id = t_cfg.get("call_id")
     started_at = time.time()
     prepared = []
-    with room_log_context(room_id):
+    gen_meta: dict = {}
+    with room_log_context(room_id), capture_image_gen_meta() as gen_meta:
         filename, error = await _image_result(generate_chat_image(
             prompt, is_selfie=is_selfie, source_identity=sender, on_prepared=prepared.append))
     if source_log_id and call_id:
@@ -2774,8 +2775,9 @@ async def _chatroom_image_gen(
             source_log_id,
             call_id,
             status="success" if filename else "error",
-            result={"filename": filename, "url": f"/uploads/{filename}", "is_selfie": is_selfie} if filename else None,
+            result={"filename": filename, "url": f"/uploads/{filename}", "is_selfie": is_selfie, **gen_meta} if filename else None,
             error=error or None if not filename else None,
+            extra={"image_generation": gen_meta} if gen_meta else None,
             started_at=started_at,
             finished_at=finished_at,
             duration_ms=int((finished_at - started_at) * 1000),

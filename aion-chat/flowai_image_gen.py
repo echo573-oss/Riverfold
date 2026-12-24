@@ -16,6 +16,7 @@ import httpx
 from album import MAX_IMAGE_BYTES, save_generated_image
 from codex_app_server import _close_process, _request, _write_json
 from codex_image_gen import _prepare_reference_paths
+from system_logs import update_runtime_info
 
 
 FLARE = 'gpt_image2_5_flare'
@@ -120,7 +121,7 @@ async def _download_image(client, url):
 
 
 async def generate_flowai_image(prompt, is_selfie, source_identity, *, model, references=None,
-                                flow_job_id=None, on_flow_job=None):
+                                flow_job_id=None, on_flow_job=None, kind=None):
     limit = REFERENCE_LIMITS.get(model)
     if limit is None and not (flow_job_id and model == 'jimeng_imgref_v4.5'):
         raise ValueError('请选择支持的 Flow AI 生图模型')
@@ -149,12 +150,24 @@ async def generate_flowai_image(prompt, is_selfie, source_identity, *, model, re
                 flow_job_id = submitted.get('generation_id')
                 if not flow_job_id:
                     raise ValueError('Flow AI 未返回生成任务号')
+                from image_gen import _update_image_gen_meta
+                update_runtime_info({'response_id': str(flow_job_id)})
+                _update_image_gen_meta(response_id=str(flow_job_id))
                 if on_flow_job:
                     await on_flow_job(flow_job_id)
             while True:
                 state = await call('get_generation_status', {'generation_id': flow_job_id})
                 status = state.get('status')
                 if status == 'completed':
+                    response_model = next(
+                        (str(state[k]).strip() for k in ('model', 'actual_model', 'model_name')
+                         if isinstance(state.get(k), str) and state.get(k).strip()),
+                        None,
+                    )
+                    if response_model:
+                        from image_gen import _update_image_gen_meta
+                        update_runtime_info({'response_model': response_model})
+                        _update_image_gen_meta(response_model=response_model)
                     urls = state.get('urls') or []
                     if not urls:
                         raise ValueError('Flow AI 已完成任务，但未返回图片')
@@ -175,4 +188,4 @@ async def generate_flowai_image(prompt, is_selfie, source_identity, *, model, re
         # Transport exceptions can include signed URLs. Keep them out of the chat and logs.
         raise ValueError(f'Flow AI 连接或响应异常（{type(exc).__name__}），请检查本机 flowwall MCP 登录状态') from None
     return await save_generated_image(data, prompt=prompt, model=f'flowai/{model}', actor=source_identity,
-                                      kind='selfie' if is_selfie else 'draw', reference_bytes=reference_bytes)
+                                      kind=kind or ('selfie' if is_selfie else 'draw'), reference_bytes=reference_bytes)
