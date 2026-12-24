@@ -1,0 +1,254 @@
+[
+  {
+    "label": "desktop-light",
+    "viewport": {
+      "width": 1366,
+      "height": 860
+    },
+    "theme": "light",
+    "errors": [],
+    "wsLeaks": [],
+    "steps": {
+      "create_overflow": 0,
+      "room_title": "",
+      "room_members": [],
+      "named_replies": [
+        "你",
+        "青柚",
+        "墨竹",
+        "小满"
+      ],
+      "settings_members": [
+        "青柚",
+        "墨竹",
+        "小满"
+      ],
+      "settings_overflow": 0,
+      "anon_toast": "已开启匿名讨论，你的代号是 匿名C",
+      "anon_active_after_toggle": true,
+      "banner_visible": true,
+      "anon_rows": [
+        {
+          "cls": "message-row user",
+          "label": "匿名C（你）",
+          "text": "匿名一下：大家怎么看周末安排？"
+        },
+        {
+          "cls": "message-row resident anonymous",
+          "label": "匿名A",
+          "text": "（替身回复）这是我对刚才那句话的回应。"
+        },
+        {
+          "cls": "message-row resident anonymous",
+          "label": "匿名B",
+          "text": "（替身回复）这是我对刚才那句话的回应。"
+        },
+        {
+          "cls": "message-row resident anonymous",
+          "label": "匿名D",
+          "text": "（替身回复）这是我对刚才那句话的回应。"
+        },
+        {
+          "cls": "message-row user",
+          "label": "匿名C（你）",
+          "text": "这一轮可以略过"
+        },
+        {
+          "cls": "message-row resident anonymous",
+          "label": "匿名D",
+          "text": "（替身回复）这是我对刚才那句话的回应。"
+        },
+        {
+          "cls": "message-row resident anonymous",
+          "label": "匿名A",
+          "text": "（替身回复）这是我对刚才那句话的回应。"
+        },
+        {
+          "cls": "message-row user",
+          "label": "匿名C（你）",
+          "text": "这一轮模拟失败"
+        },
+        {
+          "cls": "message-row resident anonymous",
+          "label": "匿名D",
+          "text": "匿名D 本次没有成功返回回复，请重试。"
+        },
+        {
+          "cls": "message-row resident anonymous",
+          "label": "匿名A",
+          "text": "（替身回复）这是我对刚才那句话的回应。"
+        },
+        {
+          "cls": "message-row resident anonymous",
+          "label": "匿名B",
+          "text": "（替身回复）这是我对刚才那句话的回应。"
+        }
+      ],
+      "anon_real_name_in_labels": 0,
+      "anon_real_name_in_text": 0,
+      "anon_empty_bubbles": 0,
+      "reload_real_name_labels": 3,
+      "reload_banner_visible": true,
+      "revealed_tags": 11,
+      "banner_after_reveal": false,
+      "independent_status": true,
+      "after_independent_rows": 19,
+      "long_overflow": 0,
+      "reflect_text": "在场居民将各自使用自己的模型与视角独立决定是否记住本段对话：青柚（待整理 18 条） · 墨竹（待整理 18 条） · 小满（待整理 18 条）\n整理范围\n上次整理以来（共 18 条）\n最近指定条数",
+      "reflect_overflow": 0,
+      "reflect_closed_by_esc": true
+    },
+    "sends": [
+      {
+        "text": "大家好，先各说一句",
+        "added": 4,
+        "toast": "",
+        "left": ""
+      },
+      {
+        "text": "匿名一下：大家怎么看周末安排？",
+        "added": 4,
+        "toast": "已开启匿名讨论，你的代号是 匿名C",
+        "left": ""
+      },
+      {
+        "text": "这一轮可以略过",
+        "added": 3,
+        "toast": "已开启匿名讨论，你的代号是 匿名C",
+        "left": ""
+      },
+      {
+        "text": "这一轮模拟失败",
+        "added": 4,
+        "toast": "已开启匿名讨论，你的代号是 匿名C",
+        "left": ""
+      }
+    ]
+  },
+  {
+    "label": "mobile-dark",
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "theme": "dark",
+    "errors": [],
+    "wsLeaks": [],
+    "steps": {
+      "create_overflow": 0,
+      "room_title": "",
+      "room_members": [],
+      "named_replies": [
+        "你",
+        "青柚",
+        "墨竹",
+        "小满"
+      ],
+      "settings_members": [
+        "青柚",
+        "墨竹",
+        "小满"
+      ],
+      "settings_overflow": 0,
+      "anon_toast": "已开启匿名讨论，你的代号是 匿名B",
+      "anon_active_after_toggle": true,
+      "banner_visible": true,
+      "anon_rows": [
+        {
+          "cls": "message-row user",
+          "label": "匿名B（你）",
+          "text": "匿名一下：大家怎么看周末安排？"
+        },
+        {
+          "cls": "message-row resident anonymous",
+          "label": "匿名D",
+          "text": "（替身回复）这是我对刚才那句话的回应。"
+        },
+        {
+          "cls": "message-row resident anonymous",
+          "label": "匿名C",
+          "text": "（替身回复）这是我对刚才那句话的回应。"
+        },
+        {
+          "cls": "message-row resident anonymous",
+          "label": "匿名A",
+          "text": "（替身回复）这是我对刚才那句话的回应。"
+        },
+        {
+          "cls": "message-row user",
+          "label": "匿名B（你）",
+          "text": "这一轮可以略过"
+        },
+        {
+          "cls": "message-row resident anonymous",
+          "label": "匿名A",
+          "text": "（替身回复）这是我对刚才那句话的回应。"
+        },
+        {
+          "cls": "message-row resident anonymous",
+          "label": "匿名D",
+          "text": "（替身回复）这是我对刚才那句话的回应。"
+        },
+        {
+          "cls": "message-row user",
+          "label": "匿名B（你）",
+          "text": "这一轮模拟失败"
+        },
+        {
+          "cls": "message-row resident anonymous",
+          "label": "匿名A",
+          "text": "匿名A 本次没有成功返回回复，请重试。"
+        },
+        {
+          "cls": "message-row resident anonymous",
+          "label": "匿名D",
+          "text": "（替身回复）这是我对刚才那句话的回应。"
+        },
+        {
+          "cls": "message-row resident anonymous",
+          "label": "匿名C",
+          "text": "（替身回复）这是我对刚才那句话的回应。"
+        }
+      ],
+      "anon_real_name_in_labels": 0,
+      "anon_real_name_in_text": 0,
+      "anon_empty_bubbles": 0,
+      "reload_real_name_labels": 3,
+      "reload_banner_visible": true,
+      "revealed_tags": 11,
+      "banner_after_reveal": false,
+      "independent_status": true,
+      "after_independent_rows": 19,
+      "long_overflow": 0,
+      "reflect_text": "在场居民将各自使用自己的模型与视角独立决定是否记住本段对话：青柚（待整理 18 条） · 墨竹（待整理 18 条） · 小满（待整理 18 条）\n整理范围\n上次整理以来（共 18 条）\n最近指定条数",
+      "reflect_overflow": 0,
+      "reflect_closed_by_esc": true
+    },
+    "sends": [
+      {
+        "text": "大家好，先各说一句",
+        "added": 4,
+        "toast": "",
+        "left": ""
+      },
+      {
+        "text": "匿名一下：大家怎么看周末安排？",
+        "added": 4,
+        "toast": "已开启匿名讨论，你的代号是 匿名B",
+        "left": ""
+      },
+      {
+        "text": "这一轮可以略过",
+        "added": 3,
+        "toast": "已开启匿名讨论，你的代号是 匿名B",
+        "left": ""
+      },
+      {
+        "text": "这一轮模拟失败",
+        "added": 4,
+        "toast": "已开启匿名讨论，你的代号是 匿名B",
+        "left": ""
+      }
+    ]
+  }
+]
