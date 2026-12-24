@@ -4,6 +4,7 @@ AI 生图模块：Codex 登录额度或 OpenAI 兼容接口，未配置时沿用
 """
 
 import base64, re, mimetypes, time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -21,6 +22,27 @@ IMAGE_GEN_TIMEOUT = 120  # 生图超时秒数
 
 
 _retry_selfie_reference = ContextVar('retry_selfie_reference', default=None)
+_image_gen_meta = ContextVar('image_gen_meta', default=None)
+
+
+@contextmanager
+def capture_image_gen_meta():
+    """在当前异步任务内收集本次生图的真实来源与模型元数据。"""
+    meta: dict = {}
+    token = _image_gen_meta.set(meta)
+    try:
+        yield meta
+    finally:
+        _image_gen_meta.reset(token)
+
+
+def _update_image_gen_meta(**fields) -> None:
+    meta = _image_gen_meta.get()
+    if meta is None:
+        return
+    for key, value in fields.items():
+        if value is not None and value != "":
+            meta[key] = value
 
 
 def _selfie_reference_path(source_identity: str = "") -> Path:
@@ -56,7 +78,7 @@ def _openai_image_source(data: dict) -> str | None:
 
 
 async def _generate_openai_image(prompt: str, is_selfie: bool, source_identity: str,
-                                 base_url: str, api_key: str, model: str, references=None) -> str | None:
+                                 base_url: str, api_key: str, model: str, references=None, *, kind=None) -> str | None:
     try:
         content = [{"type": "text", "text": prompt}]
         for ref in references or []:
@@ -86,7 +108,14 @@ async def _generate_openai_image(prompt: str, is_selfie: bool, source_identity: 
                 json={"model": model, "stream": False, "messages": [{"role": "user", "content": content}]},
             )
             response.raise_for_status()
-            source = _openai_image_source(response.json())
+            payload = response.json()
+            if isinstance(payload, dict):
+                response_model = payload.get("model") if isinstance(payload.get("model"), str) else None
+                response_id = payload.get("id") if isinstance(payload.get("id"), str) else None
+                if response_model or response_id:
+                    update_runtime_info({"response_model": response_model, "response_id": response_id})
+                    _update_image_gen_meta(response_model=response_model, response_id=response_id)
+            source = _openai_image_source(payload)
             if not source:
                 print("[image_gen] 自定义接口响应中未找到图片")
                 return None
@@ -104,7 +133,7 @@ async def _generate_openai_image(prompt: str, is_selfie: bool, source_identity: 
                 raise ValueError("不支持的图片地址格式")
 
         return await save_generated_image(image_bytes, prompt=prompt, model=model,
-                                          actor=source_identity, kind="selfie" if is_selfie else "draw",
+                                          actor=source_identity, kind=kind or ("selfie" if is_selfie else "draw"),
                                           reference_bytes=reference_bytes)
     except httpx.HTTPStatusError as exc:
         print(f"[image_gen] 自定义生图请求失败（HTTP {exc.response.status_code}），未切换至 Gemini")
@@ -114,11 +143,14 @@ async def _generate_openai_image(prompt: str, is_selfie: bool, source_identity: 
     return None
 
 
-async def _generate_codex_image(prompt, is_selfie, source_identity, *, references=None, raise_errors=False):
+async def _generate_codex_image(prompt, is_selfie, source_identity, *, references=None, raise_errors=False, kind=None):
     from codex_image_gen import generate_codex_image
     started = time.monotonic()
+    kwargs = {"references": references}
+    if kind is not None:
+        kwargs["kind"] = kind
     try:
-        return await generate_codex_image(prompt, is_selfie, source_identity, references=references)
+        return await generate_codex_image(prompt, is_selfie, source_identity, **kwargs)
     except Exception as exc:
         print(f"[image_gen] Codex 生图失败（{type(exc).__name__}，{time.monotonic()-started:.1f}s），未切换至其他接口")
         if raise_errors:
@@ -135,34 +167,57 @@ def image_model_label():
     return SETTINGS.get('image_gen_model') or IMAGE_GEN_MODEL
 
 
-@logged_ai_call("image", model=image_model_label)
-async def generate_image(prompt: str, is_selfie: bool = False, source_identity: str = "", *, references=None,
-                         raise_errors=False, flow_job_id=None, on_flow_job=None, flow_model=None) -> str | None:
+async def _dispatch_generate_image(prompt: str, is_selfie: bool = False, source_identity: str = "", *, references=None,
+                                   raise_errors=False, flow_job_id=None, on_flow_job=None, flow_model=None, kind=None) -> str | None:
     """
     调用设置中的生图来源，未配置时使用 Gemini；保存到相册并返回 uploads 相对路径。
     is_selfie=True 时自动附带参考图。
-    失败返回 None；调用方可请求保留 Codex 异常以展示失败原因。
+    失败返回 None；调用方可请求保留异常以展示失败原因。
     """
     if flow_model or SETTINGS.get('image_gen_provider') == 'flowai':
         from flowai_image_gen import generate_flowai_image, FLARE
         used_flow_model = flow_model or SETTINGS.get('flowai_image_model', FLARE)
+        flow_label = f'flowai/{used_flow_model}'
         record_runtime_info(provider="flowai", model_id=used_flow_model, api_interface="flowai_image_gen")
+        _update_image_gen_meta(provider="flowai", model=flow_label, api_interface="flowai_image_gen")
         record_generation_params(unsupported=("temperature", "top_p", "max_tokens", "reasoning_effort", "seed"))
+        flow_kwargs = dict(references=references, model=used_flow_model,
+                           flow_job_id=flow_job_id, on_flow_job=on_flow_job)
+        if kind is not None:
+            flow_kwargs["kind"] = kind
         try:
-            return await generate_flowai_image(prompt, is_selfie, source_identity, references=references,
-                                               model=used_flow_model,
-                                               flow_job_id=flow_job_id, on_flow_job=on_flow_job)
+            return await generate_flowai_image(prompt, is_selfie, source_identity, **flow_kwargs)
         except Exception as exc:
             print(f'[image_gen] Flow AI 生图失败（{type(exc).__name__}）')
             if raise_errors:
                 raise
             return None
     if SETTINGS.get('image_gen_provider') == 'codex':
-        record_runtime_info(provider="codex_image", model_id=image_model_label(), api_interface="codex_cli_image")
-        record_generation_params(unsupported=("temperature", "top_p", "max_tokens", "reasoning_effort", "seed"))
+        from codex_image_gen import CODEX_IMAGE_AGENT, CODEX_IMAGE_REASONING_EFFORT
+        codex_model = image_model_label()
+        codex_env = {"agent_model": CODEX_IMAGE_AGENT, "reasoning_effort": CODEX_IMAGE_REASONING_EFFORT}
+        record_runtime_info(
+            provider="codex_image",
+            model_id=codex_model,
+            api_interface="codex_cli_image",
+            environment=codex_env,
+        )
+        _update_image_gen_meta(
+            provider="codex_image",
+            model=codex_model,
+            api_interface="codex_cli_image",
+            **codex_env,
+        )
+        record_generation_params(
+            actual_sent={"reasoning_effort": CODEX_IMAGE_REASONING_EFFORT},
+            unsupported=("temperature", "top_p", "max_tokens", "seed"),
+        )
+        codex_kwargs = dict(references=references)
+        if kind is not None:
+            codex_kwargs["kind"] = kind
         if raise_errors:
-            return await _generate_codex_image(prompt, is_selfie, source_identity, references=references, raise_errors=True)
-        return await _generate_codex_image(prompt, is_selfie, source_identity, references=references)
+            return await _generate_codex_image(prompt, is_selfie, source_identity, raise_errors=True, **codex_kwargs)
+        return await _generate_codex_image(prompt, is_selfie, source_identity, **codex_kwargs)
     custom = [(SETTINGS.get(key) or "").strip() for key in
               ("image_gen_base_url", "image_gen_api_key", "image_gen_model")]
     if any(custom):
@@ -175,10 +230,16 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
             endpoint=custom[0],
             api_interface="openai_images_compatible",
         )
+        _update_image_gen_meta(
+            provider="custom_openai_image",
+            model=custom[2],
+            api_interface="openai_images_compatible",
+        )
         record_generation_params(unsupported=("temperature", "top_p", "max_tokens", "reasoning_effort", "seed"))
+        openai_kwargs = {"kind": kind} if kind is not None else {}
         if references:
-            return await _generate_openai_image(prompt, is_selfie, source_identity, *custom, references=references)
-        return await _generate_openai_image(prompt, is_selfie, source_identity, *custom)
+            return await _generate_openai_image(prompt, is_selfie, source_identity, *custom, references=references, **openai_kwargs)
+        return await _generate_openai_image(prompt, is_selfie, source_identity, *custom, **openai_kwargs)
 
     api_key = get_key("gemini")
     if not api_key:
@@ -230,6 +291,11 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
         endpoint=url,
         api_interface="gemini_generateContent",
     )
+    _update_image_gen_meta(
+        provider="gemini",
+        model=IMAGE_GEN_MODEL,
+        api_interface="gemini_generateContent",
+    )
     record_generation_params(
         actual_sent={"responseModalities": ["IMAGE", "TEXT"]},
         unsupported=("reasoning_effort",),
@@ -241,10 +307,16 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
             resp = await client.post(url, json=payload)
             resp.raise_for_status()
             data = resp.json()
+            model_version = data.get("modelVersion")
+            response_id = data.get("responseId")
             update_runtime_info({
-                "model_version": data.get("modelVersion"),
-                "response_id": data.get("responseId"),
+                "model_version": model_version,
+                "response_id": response_id,
             })
+            _update_image_gen_meta(
+                model_version=model_version,
+                response_id=response_id,
+            )
 
             # 解析响应，提取图片
             candidates = data.get("candidates", [])
@@ -268,7 +340,7 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
 
             return await save_generated_image(base64.b64decode(image_data), prompt=prompt,
                                               model=IMAGE_GEN_MODEL, actor=source_identity,
-                                              kind="selfie" if is_selfie else "draw", reference_bytes=ref_bytes)
+                                              kind=kind or ("selfie" if is_selfie else "draw"), reference_bytes=ref_bytes)
 
     except httpx.HTTPStatusError as e:
         error_body = e.response.text[:500] if e.response else ""
@@ -277,6 +349,16 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
     except Exception as e:
         print(f"[image_gen] 生图异常: {e}")
         return None
+
+
+@logged_ai_call("image", model=image_model_label)
+async def generate_image(prompt: str, is_selfie: bool = False, source_identity: str = "", *, references=None,
+                         raise_errors=False, flow_job_id=None, on_flow_job=None, flow_model=None, kind=None) -> str | None:
+    return await _dispatch_generate_image(
+        prompt, is_selfie=is_selfie, source_identity=source_identity, references=references,
+        raise_errors=raise_errors, flow_job_id=flow_job_id, on_flow_job=on_flow_job,
+        flow_model=flow_model, kind=kind,
+    )
 
 
 async def generate_chat_image(prompt: str, is_selfie: bool = False, source_identity: str = '', *, on_prepared=None):

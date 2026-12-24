@@ -17,8 +17,10 @@ from ai_providers import (
 )
 from album import save_generated_image
 from codex_app_server import stream_codex_app_server
+from system_logs import update_runtime_info
 
-CODEX_IMAGE_AGENT = 'gpt-6.1-sol'
+CODEX_IMAGE_AGENT = 'gpt-6.3-astra'
+CODEX_IMAGE_REASONING_EFFORT = 'medium'
 CODEX_IMAGE_MODEL = 'codex/image-generation'
 CODEX_IMAGE_TIMEOUT = 600
 CODEX_IMAGE_FIRST_ATTEMPT_TIMEOUT = 240
@@ -142,7 +144,7 @@ def image_command(workspace):
         '-c', 'features.image_generation=true',
         '-c', 'forced_login_method="chatgpt"',
         '-c', 'project_doc_max_bytes=0',
-        '-c', 'model_reasoning_effort="low"',
+        '-c', f'model_reasoning_effort="{CODEX_IMAGE_REASONING_EFFORT}"',
         '-c', 'developer_instructions=' + json.dumps(instructions),
     ] + filtered[-2:]
 
@@ -160,6 +162,15 @@ async def _read_generated_image(events, workspace, started):
                 failure = item.get('failure')
                 detail = json.dumps(failure, ensure_ascii=False) if isinstance(failure, dict) else str(failure or item.get('status') or '')
                 raise RuntimeError('Codex 生图未完成：' + detail[:500])
+            response_model = next(
+                (str(item[k]).strip() for k in ('model', 'modelVersion', 'model_version', 'model_id')
+                 if isinstance(item.get(k), str) and item.get(k).strip()),
+                None,
+            )
+            if response_model:
+                update_runtime_info({'response_model': response_model})
+                from image_gen import _update_image_gen_meta
+                _update_image_gen_meta(response_model=response_model)
             if item.get('result'):
                 return base64.b64decode(item['result'], validate=True)
             if item.get('savedPath'):

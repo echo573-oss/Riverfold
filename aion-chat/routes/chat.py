@@ -3053,13 +3053,15 @@ async def _do_image_gen(
     turn_id: str | None = None,
 ):
     """按出场人物附带共享锚点，成功后作为图片消息保存并广播。"""
-    from image_gen import generate_chat_image
+    from image_gen import capture_image_gen_meta, generate_chat_image
 
     started_at = time.time()
+    gen_meta: dict = {}
     try:
-        filename = await generate_chat_image(
-            prompt, is_selfie=is_selfie, source_identity=residents.private_author("assistant"),
-        )
+        with capture_image_gen_meta() as gen_meta:
+            filename = await generate_chat_image(
+                prompt, is_selfie=is_selfie, source_identity=residents.private_author("assistant"),
+            )
         finished_at = time.time()
         if filename:
             if source_log_id and call_id:
@@ -3067,7 +3069,8 @@ async def _do_image_gen(
                     source_log_id,
                     call_id,
                     status="success",
-                    result={"filename": filename, "url": f"/uploads/{filename}", "is_selfie": is_selfie},
+                    result={"filename": filename, "url": f"/uploads/{filename}", "is_selfie": is_selfie, **gen_meta},
+                    extra={"image_generation": gen_meta} if gen_meta else None,
                     started_at=started_at,
                     finished_at=finished_at,
                     duration_ms=int((finished_at - started_at) * 1000),
@@ -3088,6 +3091,7 @@ async def _do_image_gen(
                     call_id,
                     status="error",
                     error="生图未返回图片文件",
+                    extra={"image_generation": gen_meta} if gen_meta else None,
                     started_at=started_at,
                     finished_at=finished_at,
                     duration_ms=int((finished_at - started_at) * 1000),
@@ -3106,6 +3110,7 @@ async def _do_image_gen(
                 call_id,
                 status="error",
                 error=f"{type(e).__name__}: {e}",
+                extra={"image_generation": gen_meta} if gen_meta else None,
                 started_at=started_at,
                 finished_at=finished_at,
                 duration_ms=int((finished_at - started_at) * 1000),
