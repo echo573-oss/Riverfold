@@ -1,0 +1,10 @@
+M1 入住闸失效: 符合预期；失败用例 ['test_admission_stays_closed_until_explicitly_opened']
+M2 停用居民的单聊照常能发: 符合预期；失败用例 ['test_two_new_residents_full_lifecycle']
+M3 线路测试出错原文不遮密钥: 符合预期；失败用例 ['test_route_test_uses_the_checked_api_route_and_redacts_errors']
+M4 不核版本号: 符合预期；失败用例 ['test_concurrent_edits_to_different_residents_both_land', 'test_invalid_input_is_refused_and_the_file_is_unchanged']
+M5 头像槽不认居民 ID: 符合预期；失败用例 ['test_avatar_uses_the_skin_slot_keyed_by_the_stable_id', 'test_route_choices_are_api_routes_only_and_carry_no_secrets', 'test_two_new_residents_full_lifecycle']
+M6 可选线路含命令行: 符合预期；失败用例 ['test_route_choices_are_api_routes_only_and_carry_no_secrets']
+M7 不拒绝同名: 符合预期；失败用例 ['test_invalid_input_is_refused_and_the_file_is_unchanged']
+M8 写入不刷新目录: 符合预期；失败用例 ['test_a_failed_replace_keeps_the_old_file_and_leaves_no_temp', 'test_avatar_uses_the_skin_slot_keyed_by_the_stable_id', 'test_create_assigns_a_stable_id_and_edits_never_change_it', 'test_two_new_residents_full_lifecycle']
+M9 对照：只加注释: 符合预期；失败用例 无
+共 9 处，不符合 0 处

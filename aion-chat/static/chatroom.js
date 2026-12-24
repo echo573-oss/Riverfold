@@ -3084,6 +3084,13 @@ function updateHeaderActions() {
 async function loadRooms() {
   rooms = await api('/rooms');
   for (const room of rooms) crRememberResidentNames(room.members);
+  if (currentRoom) {
+    const matched = rooms.find(r => r.id === currentRoom.id);
+    if (matched) {
+      currentRoom = matched;
+      if (typeof roomTitleEl !== 'undefined' && roomTitleEl && matched.title) roomTitleEl.textContent = matched.title;
+    }
+  }
   renderRoomList();
 }
 
@@ -5326,6 +5333,16 @@ function resetStreamingBubble(sender) {
   appendTyping(crName(sender));
 }
 
+function discardStreamingBubble() {
+  streamingLookup = null;
+  messagesEl.querySelector('.typing-indicator')?.remove();
+  const streamRow = streamingBubble ? streamingBubble.closest('.message-row') : null;
+  if (streamRow) streamRow.remove();
+  streamingBubble = null;
+  streamingText = '';
+  crMessageRevision++;
+}
+
 function endStreamingBubble(messageOrAttachments) {
   const lookup = streamingLookup;
   streamingLookup = null;
@@ -5563,6 +5580,10 @@ function handleSSE(data) {
     case 'aion_done':
       pendingStreamSender = null;
       pendingStreamId = null;
+      if (data.message === null) {
+        discardStreamingBubble();
+        break;
+      }
       // 用服务端清理后的干净文本替换流式累积的原始文本（包含工具指令）
       if (data.message && data.message.content != null) {
         data.message.content = crStripScheduleCommands(data.message.content);
@@ -5606,6 +5627,10 @@ function handleSSE(data) {
     case 'resident_done':
       pendingStreamSender = null;
       pendingStreamId = null;
+      if (data.message === null) {
+        discardStreamingBubble();
+        break;
+      }
       // 用服务端清理后的干净文本替换流式累积的原始文本
       if (data.message && data.message.content != null) {
         data.message.content = crStripScheduleCommands(data.message.content);
@@ -7191,13 +7216,17 @@ function connectWS() {
         });
       }
 
-      if (data.type === 'chatroom_room_created' || data.type === 'chatroom_room_deleted') {
+      if (data.type === 'chatroom_room_created' || data.type === 'chatroom_room_deleted' || data.type === 'residents_changed') {
+        // 居民改名、停用或重新入住：重读房间列表，成员名字跟着更新。
         if (data.type === 'chatroom_room_deleted' && data.data?.id) window.AionOfflineChat?.remove('room:' + data.data.id);
         loadRooms();
       } else if (data.type === 'chatroom_room_updated' && data.data) {
         rooms = rooms.map(room => room.id === data.data.id ? { ...room, ...data.data } : room);
         if (currentRoom?.id === data.data.id) {
           currentRoom = { ...currentRoom, ...data.data };
+          if (data.data.title != null && typeof roomTitleEl !== 'undefined' && roomTitleEl) {
+            roomTitleEl.textContent = currentRoom.title;
+          }
           if (document.getElementById('settingsOverlay').classList.contains('active') && !crSettingsDirtyAt) {
             const crossToggle = document.getElementById('setIncludeCrossMessages');
             if (crossToggle) crossToggle.checked = currentRoom.include_cross_messages !== false;

@@ -725,6 +725,8 @@ app.include_router(create_chat_thumbnail_router({
     "/screenshots/": SCREENSHOTS_DIR,
 }, DATA_DIR / "chat_thumbnails"))
 app.include_router(settings.router)
+from routes import resident_admin as resident_admin_routes
+app.include_router(resident_admin_routes.router)
 app.include_router(memories.router)
 app.include_router(memory_library.router)
 app.include_router(memory_topics.router)

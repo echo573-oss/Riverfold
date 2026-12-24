@@ -117,6 +117,7 @@ test('resident stream events drive the same streaming bubble with the event send
     startStreamingBubble(sender, id) { calls.push(['bubble', sender, id]); ctx.streamingBubble = {}; },
     feedStreamingChunk: text => calls.push(['chunk', text]),
     resetStreamingBubble: sender => calls.push(['reset', sender]),
+    discardStreamingBubble: () => { calls.push(['discard']); ctx.streamingBubble = null; ctx.streamingText = ''; },
     crHandleReplyFailure: data => calls.push(['failed', data.sender]),
     crStripScheduleCommands: text => text,
     endStreamingBubble: message => calls.push(['end', message?.id]),
@@ -136,12 +137,54 @@ test('resident stream events drive the same streaming bubble with the event send
     ['tts', 'r9', MAN], ['typing', '小满'], ['bubble', MAN, 'r9'], ['chunk', '纸船'],
     ['tts', 'r9', MAN], ['end', 'r9'],
   ]);
+  // 停用或成员变化作废（message: null）时收起流式气泡，不留假消息。
+  calls.length = 0;
+  ctx.streamingBubble = null;
+  ctx.handleSSE({ type: 'resident_start', id: 'r10', sender: MAN });
+  ctx.handleSSE({ type: 'resident_chunk', content: '说到一半', sender: MAN });
+  ctx.handleSSE({ type: 'resident_done', sender: MAN, message: null });
+  assert.deepEqual(calls, [
+    ['tts', 'r10', MAN], ['typing', '小满'], ['bubble', MAN, 'r10'], ['chunk', '说到一半'], ['discard'],
+  ]);
   calls.length = 0;
   ctx.streamingBubble = null;
   ctx.handleSSE({ type: 'connor_start', id: 'c9' });
   ctx.handleSSE({ type: 'connor_failed', sender: 'connor' });
   ctx.handleSSE({ type: 'resident_failed', sender: MAN });
   assert.deepEqual(calls, [['tts', 'c9', 'connor'], ['typing', 'connor'], ['failed', 'connor'], ['failed', MAN]]);
+});
+
+test('discardStreamingBubble removes the streaming row and loadRooms refreshes current room title', async () => {
+  let removed = false;
+  let typingRemoved = false;
+  const streamRow = { remove() { removed = true; } };
+  const ctx = {
+    rooms: [],
+    currentRoom: { ...DIRECT, title: '和 小满 私聊' },
+    roomTitleEl: { textContent: '和 小满 私聊' },
+    streamingBubble: { closest: sel => sel === '.message-row' ? streamRow : null },
+    streamingText: '说到一半',
+    streamingLookup: { id: 'k' },
+    crMessageRevision: 0,
+    messagesEl: { querySelector: sel => sel === '.typing-indicator' ? { remove() { typingRemoved = true; } } : null },
+    crRememberResidentNames() {},
+    renderRoomList() {},
+    api: async () => [{ ...DIRECT, title: '和 小满新名 私聊' }],
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    block('function discardStreamingBubble()', 'function endStreamingBubble(')
+    + block('async function loadRooms()', '// 当前窗口能用哪些功能'),
+    ctx,
+  );
+  ctx.discardStreamingBubble();
+  assert.equal(removed, true);
+  assert.equal(typingRemoved, true);
+  assert.equal(ctx.streamingBubble, null);
+  assert.equal(ctx.streamingText, '');
+  await ctx.loadRooms();
+  assert.equal(ctx.currentRoom.title, '和 小满新名 私聊');
+  assert.equal(ctx.roomTitleEl.textContent, '和 小满新名 私聊');
 });
 
 test('generation control tracks resident replies like the original two', () => {

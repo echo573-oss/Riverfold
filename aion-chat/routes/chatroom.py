@@ -4595,6 +4595,8 @@ async def _save_msg(
         if life:
             await scenes.require_life_room(db, room_id, sender)
         await scenes.check_room(db, room_id, sender, version=expect_version)
+        if sender == "user":
+            _require_direct_partner(await scenes.roster(db, room_id))
         if sender in residents.LEGACY_IDS:
             from autonomy_state import check_wake_delivery
             await check_wake_delivery(db)
@@ -4835,6 +4837,7 @@ async def send_message(room_id: str, body: MsgSend):
     """用户发消息，触发 AI 回复"""
     if body.sender != "user":
         raise residents.IdentityError()
+    _require_direct_partner(await _room_roster(room_id))
     transfers = [] if body.rps_event_id else TRANSFER_CMD_PATTERN.findall(body.content)
     if transfers:
         names = get_chatroom_names()
@@ -5005,14 +5008,14 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
     async def _bg_generate():
         try:
             if speaker == "aion":
-                await _reply_aion(
+                call = _reply_aion(
                     room_id, msgs, context_limit, query_text, model_key, _q,
                     tts_enabled=body.tts_enabled,
                     tts_voice=body.tts_aion_voice,
                     whisper_mode=body.whisper_mode,
                 )
             elif speaker == residents.COMPANION:
-                await _reply_connor(
+                call = _reply_connor(
                     room_id, msgs, context_limit, query_text, _q,
                     connor_model_key=connor_model_key,
                     tts_enabled=body.tts_enabled,
@@ -5020,8 +5023,9 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
                     whisper_mode=body.whisper_mode,
                 )
             else:
-                await _reply_resident(speaker, room_id, msgs, context_limit, query_text, _q,
-                                      scene=scenes.GROUP, whisper_mode=body.whisper_mode)
+                call = _reply_resident(speaker, room_id, msgs, context_limit, query_text, _q,
+                                       scene=scenes.GROUP, whisper_mode=body.whisper_mode)
+            await _reply_or_skip(speaker, _q, None, call)
         except Exception as e:
             import traceback
             traceback.print_exc()
@@ -5190,7 +5194,7 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
             return {"error": "only user messages can be edited"}
         room_id = orig["room_id"]
         await scenes.check_room(db, room_id, orig["sender"])
-        await scenes.check_history(db, room_id)
+        _require_direct_partner(await scenes.check_history(db, room_id))
         msg_created_at = orig["created_at"]
         resent_at = time.time()
         cur2 = await db.execute(
@@ -5299,6 +5303,7 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
             await db.rollback()
             return {"error": "only AI messages can be regenerated"}
         room_id = target["room_id"]
+        _require_direct_partner(await scenes.roster(db, room_id))
         await scenes.check_room(db, room_id, target["sender"])
         await scenes.check_history(db, room_id)
         msg_created_at = target["created_at"]
@@ -5344,23 +5349,25 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
                     whisper_mode=body.whisper_mode,
                 )
             elif target["sender"] == "aion":
-                await _reply_aion(
+                await _reply_or_skip(residents.PRIMARY, _q, None, _reply_aion(
                     room_id, msgs, context_limit, query_text, model_key, _q,
                     tts_enabled=body.tts_enabled,
                     tts_voice=body.tts_aion_voice,
                     whisper_mode=body.whisper_mode,
-                )
+                ))
             elif target["sender"] not in residents.LEGACY_IDS:
-                await _reply_resident(target["sender"], room_id, msgs, context_limit, query_text, _q,
-                                      scene=scenes.GROUP, whisper_mode=body.whisper_mode)
+                await _reply_or_skip(target["sender"], _q, None, _reply_resident(
+                    target["sender"], room_id, msgs, context_limit, query_text, _q,
+                    scene=scenes.GROUP, whisper_mode=body.whisper_mode,
+                ))
             else:
-                await _reply_connor(
+                await _reply_or_skip(residents.COMPANION, _q, None, _reply_connor(
                     room_id, msgs, context_limit, query_text, _q,
                     connor_model_key=connor_model_key,
                     tts_enabled=body.tts_enabled,
                     tts_voice=body.tts_connor_voice,
                     whisper_mode=body.whisper_mode,
-                )
+                ))
         except Exception as e:
             import traceback
             traceback.print_exc()
@@ -5411,16 +5418,19 @@ async def _reply_direct(room_id, room, msgs, _q, context_limit, *, connor_model_
     查询词取房里最后一条消息。
     """
     partner = scenes.direct_partner(await _room_roster(room_id))
-    if partner == residents.COMPANION:
-        return await _generate_connor_reply(
+    call = (
+        _generate_connor_reply(
             room_id, room, msgs, _q, context_limit, connor_model_key=connor_model_key,
             tts_enabled=tts_enabled, tts_connor_voice=tts_connor_voice, whisper_mode=whisper_mode,
             voice_call=voice_call, voice_runtime_text=voice_runtime_text,
         )
-    return await _reply_resident(
-        partner, room_id, msgs, context_limit, msgs[-1]["content"] if msgs else "", _q,
-        scene=scenes.DIRECT, whisper_mode=whisper_mode,
+        if partner == residents.COMPANION
+        else _reply_resident(
+            partner, room_id, msgs, context_limit, msgs[-1]["content"] if msgs else "", _q,
+            scene=scenes.DIRECT, whisper_mode=whisper_mode,
+        )
     )
+    return await _reply_or_skip(partner, _q, None, call)
 
 
 @intimacy_generation_guard("room", "group")
@@ -5646,10 +5656,24 @@ async def _reply_or_skip(actor: str, _q, digest, call):
         return digest
 
 
-async def _require_roster_version(room_id: str, version: int) -> None:
-    if (await _room_roster(room_id)).version != version:
+def _require_direct_partner(current: scenes.Roster) -> None:
+    """停用居民的单聊只能看记录：发送、编辑重发在写入前就拒绝，不留没人回的话，也不删掉他说过的话。"""
+    if current.kind == scenes.DIRECT and not current.speakers:
+        name = residents.display_name(scenes.direct_partner(current))
+        raise HTTPException(status_code=409, detail=f"{name}已停用，重新入住后才能接着聊；之前的聊天记录都还在")
+
+
+async def _require_roster_version(room_id: str, version: int, actor: str | None = None) -> None:
+    current = await _room_roster(room_id)
+    if current.version != version:
         native_working_memory.clear("room", room_id)
         raise scenes.RosterChanged()
+    if actor is not None:
+        try:
+            current.require(actor)
+        except residents.IdentityError:
+            native_working_memory.clear("room", room_id)
+            raise
 
 
 @dataclass(frozen=True)
@@ -5841,8 +5865,8 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
         return digest_out
     raw_model_output = full_text
 
-    # 生成期间成员变了：旧输出与热上下文作废，工具指令也不执行。
-    await _require_roster_version(room_id, room_roster.version)
+    # 生成期间成员变了或发言者被停用：旧输出与热上下文作废，工具指令也不执行。
+    await _require_roster_version(room_id, room_roster.version, actor)
     # 工具指令处理（从文本中剥离并执行）
     from autonomy_state import check_wake_delivery
     await check_wake_delivery()
@@ -5900,7 +5924,7 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
             reasoning_content=usage_meta.get("reasoning_content", "").strip(),
             expect_version=room_roster.version,
         )
-    except scenes.RosterChanged:
+    except residents.IdentityError:
         native_working_memory.clear("room", room_id)
         raise
     if not has_error and saved_msg:

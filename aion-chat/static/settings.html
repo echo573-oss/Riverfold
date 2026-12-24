@@ -6,6 +6,7 @@
 <title>设置</title>
 <link rel="stylesheet" href="/static/common.css?v=20260514-f64b63">
 <link rel="stylesheet" href="/static/image-anchors.css?v=20261127-c2ade2">
+<link rel="stylesheet" href="/static/resident-admin-settings.css?v=20261224-4b931e">
 <script src="/static/skin-loader.js?v=20261114-83815b"></script>
 <script src="/static/home-style.js?v=20261205-719f7d"></script>
 <link rel="manifest" href="/manifest.json">
@@ -608,6 +609,24 @@ body[data-theme="light"] .transport-mode-btn.is-active {
       </div>
     </section>
 
+    <details class="settings-card" id="residentAdminSettings">
+      <summary>
+        <div class="summary-title">
+          <strong>🏡 居民</strong>
+          <span>新增居民，设置名字、头像、人格和聊天线路；停用后记录都留着，随时可以请回来</span>
+        </div>
+        <span class="summary-chevron">›</span>
+      </summary>
+      <div class="card-body">
+        <p class="hint">这里只管新居民，岚和 Lumi 的设置在各自的页面里。在住的居民会出现在聊天室的“+ 私聊”里，在群聊里按名字点名。改动单独保存，不用点“保存全部设置”。</p>
+        <p class="hint resident-admin-notice" id="residentAdminNotice" role="status" hidden></p>
+        <div id="residentAdminList" class="route-list" aria-live="polite"></div>
+        <div class="section-actions">
+          <button class="action-btn add" type="button" id="residentAdminAdd">＋ 新增居民</button>
+        </div>
+      </div>
+    </details>
+
     <section class="settings-card" id="messageSoundSettings" style="padding:20px;margin-bottom:16px" hidden>
       <strong>🔔 新消息铃声</strong>
       <div id="browserMessageSoundControls" hidden>
@@ -1170,12 +1189,14 @@ body[data-theme="light"] .transport-mode-btn.is-active {
 <script src="/static/tts-loudness-settings.js?v=20260920-9e9daf"></script>
 <script src="/static/message-notifications.js?v=20261129-18d1bb"></script>
 <script src="/static/lumi-default-model-settings.js?v=20261205-00f0df"></script>
+<script src="/static/resident-admin-settings.js?v=20261224-a55618"></script>
 <script>
 window.AionMessageNotifications?.mountSoundSettings(document.getElementById('messageSoundSettings'));
 </script>
 <script>
 connectCommonWS();
 const lumiDefaultModelSettings = window.AionLumiDefaultModelSettings?.mount($("lumiDefaultModelSettings"), api);
+const residentAdminSettings = window.AionResidentAdminSettings?.mount($("residentAdminSettings"), api);
 
 const localAsrSelect = document.getElementById('localAsrModeInput');
 localAsrSelect.value = window.AionLocalVoice.mode();
@@ -1835,6 +1856,8 @@ async function saveSettings() {
   customModelRoutes = normalizeRoutesForUi(customRoutes, collapsedState);
   renderCustomRoutes();
   const lumiSaved = await lumiDefaultModelSettings?.save();
+  // 新加的线路要让居民卡片的线路下拉也能选到。
+  residentAdminSettings?.refresh();
   showToast(lumiSaved === false ? "其他设置已保存；Lumi 全局默认模型未保存" : "✅ 已保存，模型列表刷新后可选择新模型");
 }
 

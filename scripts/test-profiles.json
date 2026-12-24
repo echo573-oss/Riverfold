@@ -26,7 +26,8 @@
     "test_resident_audience.py",
     "test_resident_life_rooms.py",
     "test_resident_direct.py",
-    "test_resident_direct_memory.py"
+    "test_resident_direct_memory.py",
+    "test_resident_admin.py"
   ],
   "mainPytest": [
     "test_asset_manifest.py",

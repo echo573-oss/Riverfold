@@ -51,7 +51,12 @@ class ChatGenerationControl {
       signal: generation.controller.signal,
     });
       response.chatGeneration = generation;
-      if (!response.ok) throw new Error(`请求失败 (${response.status})`);
+      if (!response.ok) {
+        // 服务端写明了原因（如居民已停用）就照原话提示，没有再用状态码兜底。
+        let detail = '';
+        try { detail = (await response.clone().json())?.detail; } catch (_) {}
+        throw new Error(typeof detail === 'string' && detail.trim() ? detail.trim() : `请求失败 (${response.status})`);
+      }
       generation.timing.response_headers_ms = this.elapsed(generation);
       return response;
     } catch (error) {
