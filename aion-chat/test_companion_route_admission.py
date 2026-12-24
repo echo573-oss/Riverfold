@@ -334,6 +334,37 @@ class AgyAcpIsolationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(ws_guard.is_relative_to(repo_root))
             self.assertFalse(ws_guard.is_relative_to(live_data))
 
+    async def test_stream_actually_launches_agy_in_the_isolated_workspace(self):
+        """复审补测：不只看 chat_workspace() 本身，还要确认 stream() 真用它当 cwd（生产路径分支）。"""
+        seen = {}
+
+        class _Stop(Exception):
+            pass
+
+        def prepare(ws, **_kwargs):
+            seen["prepared"] = Path(ws)
+            return Path(ws)
+
+        async def spawn(*_args, **kwargs):
+            seen["cwd"] = Path(kwargs["cwd"])
+            raise _Stop()
+
+        with tempfile.TemporaryDirectory(dir=r"D:\Temp" if Path(r"D:\Temp").is_dir() else None) as fake_local:
+            expected = (Path(fake_local) / "AionsHome" / "antigravity-acp").resolve()
+            with patch.object(config, "_is_test_process", return_value=False), \
+                    patch.dict(os.environ, {"LOCALAPPDATA": fake_local}), \
+                    patch.object(acp.agy, "find_binary", return_value="agy"), \
+                    patch.object(acp.agy, "require_chat_permissions"), \
+                    patch.object(acp.agy, "prepare_chat_workspace", side_effect=prepare), \
+                    patch.object(acp.agy, "_cli_env", return_value={}), \
+                    patch.object(acp.asyncio, "create_subprocess_exec", side_effect=spawn), \
+                    patch.object(acp, "record_cli_prompt", new_callable=AsyncMock):
+                with self.assertRaises(_Stop):
+                    async for _ in acp.stream("hello", "gemini-4-argon", "low", timeout=3):
+                        pass
+        self.assertEqual(seen["prepared"], expected)
+        self.assertEqual(seen["cwd"], expected)
+
     def test_acp_env_strips_provider_api_keys(self):
         with patch.object(acp.agy, "_cli_env", return_value={
             "PATH": "C:\\bin",
@@ -449,6 +480,54 @@ class HotSessionRosterInvalidationTests(unittest.TestCase):
                 with self.subTest(harness=harness, case=label):
                     reused, reason = self._run_resolver_pair(harness, s1, s2)
                     self.assertEqual((reused, reason), (expect_reuse, expect_reason))
+
+
+class HarnessRosterSignatureWiringTests(unittest.IsolatedAsyncioTestCase):
+    """复审补测：三条 Harness 的真实调用入口都把房间成员签名交给热会话解析器（只测解析器不够，接线漏掉也会复用旧会话）。"""
+
+    SIG = [7, ["user", "aion", GUEST], ["aion", GUEST]]
+
+    def _meta(self, actor):
+        return {"_room_log": {"room_id": "room-x", "msg_id": "m1", "actor": actor}, "_roster_signature": list(self.SIG)}
+
+    async def _drain(self, agen):
+        async for _ in agen:
+            pass
+
+    async def test_codex_agy_acp_and_kiro_entries_pass_roster_signature(self):
+        seen = {}
+        real = ai_providers._build_cli_session_resolver
+
+        def recording(messages, **kwargs):
+            seen.setdefault(kwargs.get("capability_name"), []).append(kwargs.get("roster_signature"))
+            return real(messages, **kwargs)
+
+        async def fake_agy(*_args, **_kwargs):
+            yield "text", "好"
+
+        async def fake_kiro(*_args, **_kwargs):
+            yield "text", "好"
+
+        async def fake_codex(*_args, **_kwargs):
+            yield codex_app_server.CodexAppServerEvent("text_delta", text="好")
+            yield codex_app_server.CodexAppServerEvent("completed")
+
+        msgs = [{"role": "user", "content": "你好", "_timeline_sender": "user"}]
+        with patch.object(ai_providers, "_build_cli_session_resolver", side_effect=recording), \
+                patch.object(ai_providers.antigravity_acp, "stream", fake_agy), \
+                patch.object(ai_providers.kiro_acp, "stream", fake_kiro), \
+                patch.object(ai_providers, "stream_codex_app_server", fake_codex), \
+                patch.object(ai_providers, "get_codex_script", return_value="codex.js"), \
+                patch.object(ai_providers, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)), \
+                patch.object(ai_providers, "_build_codex_chat_environment", return_value={}), \
+                patch.object(ai_providers, "get_cli_version", AsyncMock(return_value="test")), \
+                patch.object(ai_providers, "record_cli_prompt", AsyncMock()):
+            await self._drain(ai_providers.call_antigravity_acp(list(msgs), "gemini-4-argon", self._meta("aion")))
+            await self._drain(ai_providers._stream_kiro_acp(list(msgs), (), "claude-opus-5.5", self._meta(GUEST), timeout=5))
+            await self._drain(ai_providers.call_codex_cli(list(msgs), "gpt-5.6-sol", self._meta("connor")))
+        self.assertEqual(seen.get("agy_session_cache"), [self.SIG])
+        self.assertEqual(seen.get("kiro_session_cache"), [self.SIG])
+        self.assertEqual(seen.get("prompt_cache_layout"), [self.SIG])
 
 
 class MixedRoundtableEndToEndTests(GroupBase):
