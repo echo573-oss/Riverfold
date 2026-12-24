@@ -29,8 +29,9 @@ _VIDEO_EXT_MIME = {
     ".webm": "video/webm",
     ".mov": "video/quicktime",
 }
-# AGY 1.5 / 1.6 的无工具陪伴 agent 仍会公布这些内置斜杠命令。
-_COMPANION_COMMANDS = {"plan", "grill-me", "learn", "usage"}
+# AGY 1.5 / 1.6 的无工具陪伴 agent 仍会公布这些内置斜杠命令（1.6.3 起多了上下文压缩 compact）。
+# 斜杠命令只由客户端发起，小家从不发送；默认编码 agent 会公布约 20 个，仍能据此区分。
+_COMPANION_COMMANDS = {"plan", "grill-me", "learn", "usage", "compact"}
 _STRIPPED_ENV_KEYS = frozenset({
     "AIONSHOME_302_API_KEY", "AIONSHOME_DTMAAS_API_KEY",
     "DEEPSEEK_API_KEY", "MINIMAX_API_KEY", "DTMAAS_API_KEY",
