@@ -68,7 +68,9 @@ class StewardTests(_DirectCase):
         @server.tool()
         def vault_search(query: str, path_prefix: str):
             assert path_prefix == "事务/" and query == "优惠"
-            return dict(matches=[dict(path="事务/优惠.md"), dict(path="事务外/秘密.md")])
+            return dict(matches=[dict(path="事务/优惠.md"), dict(path="事务外/秘密.md"),
+                                 dict(path=r"事务\旧优惠.md"), dict(path=r"事务\..\秘密.md"),
+                                 dict(path=r"事务\下级\秘密.md")])
 
         async def ask(text):
             await self.events(await chatroom.send_message(self.man, chatroom.MsgSend(content=text)))
@@ -90,6 +92,8 @@ class StewardTests(_DirectCase):
             self.assertEqual((root / "优惠.md").read_text(encoding="utf8"), "免费额度一百次需申请")
             await ask("查笔记：优惠\n读笔记：优惠")
             self.assertIn("免费额度一百次需申请", self.call(MAN)["prompt"])
+            self.assertIn("事务/优惠.md", self.call(MAN)["prompt"])
+            self.assertIn("事务/旧优惠.md", self.call(MAN)["prompt"])
             self.assertNotIn("秘密.md", self.call(MAN)["prompt"])
             for bad in ["../秘密", r"..\秘密", "/绝对路径", "a:b"]:
                 with self.assertRaises(ValueError):

@@ -57,8 +57,15 @@ async def prepare(room, request, history):
         elif cmd == "查笔记":
             data = await vault("vault_search", query=arg, path_prefix="事务/")
             hits = data.get("matches", data.get("results", []))
-            material.append([hit for hit in hits if isinstance(hit, dict) and
-                             re.fullmatch(r"事务/[\w（）() -]{1,80}\.md", hit.get("path", ""))][:15])
+            # Windows 服务的搜索路径使用反斜杠；只归一分隔符，不折叠 .. 或放行子目录。
+            matches = []
+            for hit in hits:
+                if not isinstance(hit, dict) or not isinstance(hit.get("path"), str):
+                    continue
+                path = hit["path"].replace("\\", "/")
+                if re.fullmatch(r"事务/[\w（）() -]{1,80}\.md", path):
+                    matches.append({**hit, "path": path})
+            material.append(matches[:15])
         else:
             if not _TITLE.fullmatch(arg):
                 raise ValueError("标题不合法")
