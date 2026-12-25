@@ -50,24 +50,30 @@ async def latest_incoming_messages(response: Response):
 async def recent_steward_reminders(response: Response):
     """手机断线补读最近一天的到期卡坐标，不向通知服务发送私聊正文。"""
     response.headers["Cache-Control"] = "no-store"
-    if not steward.actor():
+    actor_id = steward.actor()
+    if not actor_id:
         return []
-    allowed: dict[str, bool] = {}
-    items = []
     async with get_db() as db:
-        rows = await (await db.execute(
-            "SELECT m.id,m.room_id FROM chatroom_messages m JOIN chatroom_rooms r ON m.room_id=r.id "
-            "WHERE m.sender='system' AND m.id GLOB 'cm_due_[0-9]*' AND m.id NOT GLOB 'cm_due_*[^0-9]*' "
-            "AND m.created_at>=? AND r.type='connor_1v1' ORDER BY m.created_at DESC LIMIT 64",
-            (time.time() - 86400,))).fetchall()
-        for mid, room in reversed(rows):
-            if not _DUE_ID.fullmatch(mid or ""):
+        candidates = await (await db.execute(
+            "SELECT DISTINCT r.id FROM chatroom_rooms r "
+            "JOIN chatroom_members cm ON cm.room_id=r.id "
+            "WHERE r.type='connor_1v1' AND cm.member_id=? AND cm.left_seq IS NULL",
+            (actor_id,))).fetchall()
+        valid_rooms = []
+        for (room,) in candidates:
+            try:
+                if steward.designated(await scenes.roster(db, room)):
+                    valid_rooms.append(room)
+            except residents.IdentityError:
                 continue
-            if room not in allowed:
-                try:
-                    allowed[room] = steward.designated(await scenes.roster(db, room))
-                except residents.IdentityError:
-                    allowed[room] = False
-            if allowed[room]:
-                items.append(dict(id=mid, room_id=room, sender="system"))
-    return items
+        if not valid_rooms:
+            return []
+        marks = ",".join("?" * len(valid_rooms))
+        rows = await (await db.execute(
+            f"SELECT id,room_id FROM chatroom_messages "
+            f"WHERE room_id IN ({marks}) AND sender='system' "
+            f"AND id GLOB 'cm_due_[0-9]*' AND id NOT GLOB 'cm_due_*[^0-9]*' "
+            f"AND created_at>=? ORDER BY created_at DESC LIMIT 64",
+            (*valid_rooms, time.time() - 86400))).fetchall()
+    return [dict(id=mid, room_id=room, sender="system")
+            for mid, room in reversed(rows) if _DUE_ID.fullmatch(mid or "")]
