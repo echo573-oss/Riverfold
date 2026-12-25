@@ -1,4 +1,5 @@
-"""私聊与聊天室共用样式的约束：先加载共享层，再加载页面层；共享组件不再在两份页面样式里各抄一遍。"""
+"""私聊与聊天室共用样式的约束：共享层先于页面样式加载（系统日志样式保持原有的页面之后位置）；
+共享组件不再在两份页面样式里各抄一遍。"""
 import re
 import unittest
 from pathlib import Path
@@ -6,6 +7,9 @@ from pathlib import Path
 
 STATIC = Path(__file__).resolve().parent / "static"
 SHARED = ("chat-shared.css", "chat-song.css")
+# 系统日志样式本来就是两页共用的文件，排在页面样式之后（保持原有顺序）；本轮把日志详情卡片也收进了这里。
+AFTER_PAGE = ("syslog-archive.css",)
+GUARDED = SHARED + AFTER_PAGE
 PAGES = (("chat.html", "chat.css"), ("chatroom.html", "chatroom.css"))
 
 
@@ -63,7 +67,7 @@ def _read(name):
 
 def _owned_classes():
     owned = set()
-    for name in SHARED:
+    for name in GUARDED:
         for _, selector, _ in _rules(_read(name)):
             owned.update(c for c in re.findall(r"\.([\w-]+)", selector) if "-" in c)
     return owned
@@ -81,8 +85,20 @@ class ChatSharedStylesTests(unittest.TestCase):
                     positions.append(match.start())
                 self.assertEqual(positions, sorted(positions), "共享样式必须排在页面样式之前，页面才能继续覆盖")
 
+    def test_pages_keep_syslog_archive_after_page_styles(self):
+        for html_name, page_css in PAGES:
+            with self.subTest(page=html_name):
+                html = _read(html_name)
+                page = re.search(rf'href="/static/{re.escape(page_css)}\?v=\d{{8}}-[0-9a-f]{{6}}"', html)
+                self.assertIsNotNone(page)
+                for css in AFTER_PAGE:
+                    match = re.search(rf'href="/static/{re.escape(css)}\?v=\d{{8}}-[0-9a-f]{{6}}"', html)
+                    self.assertIsNotNone(match, f"{html_name} 需要带版本号引用 {css}")
+                    self.assertGreater(match.start(), page.start(), f"{css} 一直排在页面样式之后，别改动它的位置")
+        self.assertIn(".syslog-tool-card {", _read("syslog-archive.css"))
+
     def test_shared_rules_are_not_copied_back_into_page_styles(self):
-        shared = {rule for name in SHARED for rule in _rules(_read(name))}
+        shared = {rule for name in GUARDED for rule in _rules(_read(name))}
         for _, page_css in PAGES:
             with self.subTest(page=page_css):
                 copied = sorted(rule[1] for rule in _rules(_read(page_css)) if rule in shared)
@@ -92,10 +108,11 @@ class ChatSharedStylesTests(unittest.TestCase):
         owned = _owned_classes()
         self.assertIn("song-player-sheet", owned)
         self.assertIn("link-preview-card", owned)
+        self.assertIn("syslog-tool-card", owned)
         chat_rules = set(_rules(_read("chat.css")))
         both = [rule for rule in _rules(_read("chatroom.css")) if rule in chat_rules]
         duplicated = sorted(rule[1] for rule in both if owned & set(re.findall(r"\.([\w-]+)", rule[1])))
-        self.assertEqual(duplicated, [], "两页一模一样的共享组件样式请写进 chat-shared.css / chat-song.css")
+        self.assertEqual(duplicated, [], "两页一模一样的共享组件样式请写进 chat-shared.css / chat-song.css / syslog-archive.css")
 
     def test_intimacy_preview_stays_after_page_modal_rules(self):
         # 亲密玩法预览嵌在页面 .modal 里：宽度、标题外边距、禁用按钮都靠排在 .modal 规则之后覆盖，
