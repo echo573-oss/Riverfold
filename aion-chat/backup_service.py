@@ -461,6 +461,15 @@ def create_snapshot(
                 state_copies.append((name, tmp_state))
             _snapshot_database(db_path, db_copy)
 
+            # 快照期间可能刚登记并开聊。旧名册无法解释新署名，不能把这种包标成成功。
+            registry = dict(state_copies).get("residents.json")
+            try:
+                current = (DATA_DIR / "residents.json").read_bytes()
+            except FileNotFoundError:
+                current = None
+            if current != (registry.read_bytes() if registry else None):
+                raise RuntimeError("备份期间居民登记发生变化，请重新备份")
+
             for rel_db in EXTRA_DBS:
                 src_extra = _extra_db_source_path(db_path.parent, rel_db)
                 if not src_extra.exists() or not src_extra.is_file():

@@ -27,8 +27,7 @@ import config
 import resident_runtime
 import residents
 
-# 归巢 v2 与按月归档遇到新居民的房间和记忆会整包拒绝；兼容专项合流前，新居民只能先登记为停用。
-# 由部署方显式设成 1 才允许启用（隔离验证与测试里设置），页面不提供这个开关。
+# 默认允许入住；显式配置时只有 1 放行。归巢与按月归档各自拒绝不兼容的数据。
 ADMISSION_ENV = "AIONSHOME_RESIDENT_ADMISSION"
 NAME_MAX = 24
 PERSONA_MAX = 20000
@@ -48,7 +47,7 @@ class AdminError(ValueError):
 
 
 def admission_open() -> bool:
-    return os.environ.get(ADMISSION_ENV, "").strip() == "1"
+    return os.environ.get(ADMISSION_ENV, "1").strip() == "1"
 
 
 def _path() -> Path:
@@ -169,7 +168,7 @@ def _check_admission(active: bool, entry: dict) -> None:
     if not active:
         return
     if not admission_open():
-        raise AdminError("紧急归巢还不支持新居民，支持之前只能先登记、暂不入住", 409)
+        raise AdminError("已暂停入住，可以先登记和配置", 409)
     status = route_status(entry.get("route", ""))
     if not status["ok"]:
         raise AdminError(f"入住前先选一条能用的线路：{status['message']}")

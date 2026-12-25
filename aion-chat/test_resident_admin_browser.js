@@ -40,7 +40,7 @@ function fakeServer({ admission }) {
       const body = req.postDataJSON();
       state.writes.push(['PATCH', body]);
       if (body.revision !== `r${state.rev}`) return route.fulfill({ status: 409, json: { detail: '这位居民刚在别处改过，请刷新后再改' } });
-      if (body.active && !admission) return route.fulfill({ status: 409, json: { detail: '紧急归巢还不支持新居民' } });
+      if (body.active && !admission) return route.fulfill({ status: 409, json: { detail: '已暂停入住' } });
       const { revision, ...changes } = body;
       Object.assign(state.residents[0], changes);
       state.rev += 1;
@@ -75,6 +75,7 @@ test('居民卡片走完登记、测试线路、入住、改名、停用与重�
         await page.route('**/*', server.handle);
         const card = await openCard(page);
         assert.match(await card.innerText(), /还没有新居民/);
+        assert.match(await card.locator('#residentAdminNotice').innerText(), /归巢会整包停止.*完整备份/);
         await card.getByRole('button', { name: '＋ 新增居民' }).click();
         const draft = card.locator('.resident-card.is-draft');
         // 名字与人格按文本写入页面，不会被当作标签执行。
@@ -143,7 +144,7 @@ test('入住闸关着时只能登记，“入住”不可点并写明原因', as
     const server = fakeServer({ admission: false });
     await page.route('**/*', server.handle);
     const card = await openCard(page);
-    assert.match(await card.locator('#residentAdminNotice').innerText(), /紧急归巢还不支持新居民/);
+    assert.match(await card.locator('#residentAdminNotice').innerText(), /已暂停入住/);
     await card.getByRole('button', { name: '＋ 新增居民' }).click();
     const draft = card.locator('.resident-card.is-draft');
     await draft.getByLabel('名字').fill('青禾');
