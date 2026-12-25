@@ -197,7 +197,7 @@ async def _pending_jobs() -> list[dict]:
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         rows = await (await db.execute(
-            "SELECT * FROM life_diary_jobs WHERE status='pending' AND next_attempt_at<=? "
+            "SELECT * FROM life_diary_jobs WHERE scope IN ('private','chatroom') AND status='pending' AND next_attempt_at<=? "
             'ORDER BY source_ts LIMIT ?', (time.time(), BATCH_LIMIT))).fetchall()
     return [dict(row) for row in rows]
 
@@ -393,8 +393,8 @@ def _normalize_days(parsed: dict, sources: dict) -> list[dict]:
     return days
 
 
-async def _write_diary(day: dict, sources: dict, source_times: dict) -> tuple[Path, list[dict]]:
-    path = file_for(day['date'])
+async def _write_diary(day: dict, sources: dict, source_times: dict, *, path: Path | None = None) -> tuple[Path, list[dict]]:
+    path = path or file_for(day['date'])
     async with _write_lock:
         existing = path.read_text(encoding='utf-8') if path.exists() else ''
         if existing:
@@ -552,9 +552,9 @@ async def snapshot(date: str = '') -> dict:
             content = ''
     async with get_db() as db:
         pending = (await (await db.execute(
-            "SELECT count(*) FROM life_diary_jobs WHERE status='pending'")).fetchone())[0]
+            "SELECT count(*) FROM life_diary_jobs WHERE status='pending' AND scope IN ('private','chatroom')")).fetchone())[0]
         failed = (await (await db.execute(
-            "SELECT count(*) FROM life_diary_jobs WHERE status='failed'")).fetchone())[0]
+            "SELECT count(*) FROM life_diary_jobs WHERE status='failed' AND scope IN ('private','chatroom')")).fetchone())[0]
         rows = await (await db.execute(
             'SELECT diary_date,field_key,value,source_ids,date_inferred,created_at '
             'FROM life_diary_fragments WHERE diary_date=? ORDER BY id', (date,))).fetchall()
@@ -585,10 +585,14 @@ async def snapshot(date: str = '') -> dict:
 # ── 后台循环 ────────────────────────────────────────────────
 
 async def _loop():
+    import steward
+    startup = True
     while True:
         try:
             _wake.clear()
             await maybe_run_batch()
+            await steward.daily(startup=startup)
+            startup = False
             await asyncio.wait_for(_wake.wait(), timeout=60)
         except asyncio.TimeoutError:
             pass

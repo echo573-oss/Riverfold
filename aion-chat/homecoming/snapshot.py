@@ -354,7 +354,7 @@ async def build_snapshot_sections(
 
     schedules = await _rows(
         db,
-        "SELECT * FROM schedules WHERE status='active' ORDER BY trigger_at ASC",
+        "SELECT * FROM schedules WHERE status='active' AND type!='steward' ORDER BY trigger_at ASC",
     )
     for schedule in schedules:
         residents.schedule_actor(schedule.get("origin", residents.PRIMARY))

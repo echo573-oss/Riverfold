@@ -31,11 +31,11 @@ async def list_schedules(status: Optional[str] = Query(None)):
             rows = await fetch_schedule_history(db)
         elif status:
             cur = await db.execute(
-                "SELECT * FROM schedules WHERE status=? AND type!='proactive' ORDER BY trigger_at", (status,)
+                "SELECT * FROM schedules WHERE status=? AND type NOT IN ('proactive','steward') ORDER BY trigger_at", (status,)
             )
             rows = [dict(r) for r in await cur.fetchall()]
         else:
-            cur = await db.execute("SELECT * FROM schedules WHERE type!='proactive' ORDER BY trigger_at")
+            cur = await db.execute("SELECT * FROM schedules WHERE type NOT IN ('proactive','steward') ORDER BY trigger_at")
             rows = [dict(r) for r in await cur.fetchall()]
         for row in rows:
             try:
@@ -47,6 +47,9 @@ async def list_schedules(status: Optional[str] = Query(None)):
 
 @router.post("/api/schedules")
 async def create_schedule(body: ScheduleCreate):
+    if body.type == 'steward':
+        from fastapi import HTTPException
+        raise HTTPException(400, '请在管家私聊中设置')
     sid = f"sch_{int(time.time()*1000)}"
     now = time.time()
     trigger_at = body.trigger_at.replace("T", " ")
@@ -65,6 +68,8 @@ async def create_schedule(body: ScheduleCreate):
 
 @router.delete("/api/schedules/{schedule_id}")
 async def delete_schedule(schedule_id: str):
+    if schedule_id.startswith('steward:'):
+        return {'ok': False}
     async with get_db() as db:
         changed = await finish_schedule(db, schedule_id, "cancelled")
         await db.commit()

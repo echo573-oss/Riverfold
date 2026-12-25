@@ -29,6 +29,7 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       const page = await browser.newPage({ viewport: { width, height: 844 } });
       page.setDefaultTimeout(6000);
       const posted = [];
+      let managed = false;
       await page.routeWebSocket('**/*', () => {});
       await page.route('**/*', route => {
         const request = route.request();
@@ -41,6 +42,7 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
         }
         if (request.method() === 'POST') posted.push([key, request.postDataJSON?.() || null]);
         if (key === '/api/chatroom/rooms/m/send') {
+          if (request.postDataJSON().record_only) return route.fulfill({ contentType: 'text/event-stream', body: '' });
           const message = { id: 'cm_1_rabcdefabcdef', room_id: 'm', sender: MAN, content: '纸船漂远了。',
             created_at: Date.now() / 1000, attachments: [] };
           return route.fulfill({ contentType: 'text/event-stream', body: sse([
@@ -51,7 +53,7 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
             { type: 'done' },
           ]) });
         }
-        const json = key === '/api/chatroom/rooms' ? ROOMS
+        const json = key === '/api/chatroom/rooms' ? ROOMS.map(r => managed && r.id === 'm' ? { ...r, steward: true } : r)
           : key === '/api/chatroom/residents' ? [{ id: 'connor', name: '乙' }, { id: MAN, name: '小满' }]
           : key === '/api/chatroom/config' ? { ai_name: '甲', connor_name: '乙', user_name: '读者' }
           : key.endsWith('/messages') || ['/api/models', '/api/conversations'].includes(key) ? [] : {};
@@ -122,6 +124,22 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       assert.deepEqual(await sheet.locator('button').allInnerTexts(), ['和 乙 私聊', '和 小满 私聊', '取消']);
       await sheet.locator('button').filter({ hasText: '取消' }).click();
       assert.equal(await page.locator('.image-save-menu-overlay').count(), 0);
+      const mode = page.locator('#stewardMode');
+      assert.equal(await mode.isVisible(), false);
+      managed = true;
+      await page.goto('http://resident.test/chatroom?room=m');
+      await mode.waitFor();
+      assert.equal(await mode.innerText(), '问管家');
+      await mode.click();
+      await page.goto('http://resident.test/chatroom?room=m');
+      await mode.waitFor();
+      assert.equal(await mode.innerText(), '记一笔');
+      await page.locator('#input').fill('今天收到了卡');
+      await page.locator('#sendBtn').click();
+      await page.getByText('已保存', { exact: true }).first().waitFor();
+      assert.ok(posted.some(([key, body]) => key.endsWith('/m/send') && body?.record_only && body.content === '今天收到了卡'));
+      await page.evaluate(() => selectRoom('d'));
+      assert.equal(await mode.isVisible(), false);
       await page.close();
     }
   } finally {
