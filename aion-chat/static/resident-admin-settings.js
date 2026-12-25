@@ -146,7 +146,7 @@
           draftOpen = false;
           expanded.add(created.id);
           await load();
-          root.showToast?.('已登记，配好线路后点“入住”');
+          root.showToast?.(data.admission_open ? '已登记，配好线路后点“入住”' : '已登记，暂时保持停用');
         } catch (error) {
           say(status, error.message || '没有登记成功', true);
           save.disabled = false;
@@ -288,7 +288,7 @@
         ]),
         el('p', { className: 'hint', text: row.active
           ? '停用后不再在群聊里发言，也不能开新的私聊；正在说的那句会作废。聊天记录、记忆和群聊成员身份都留着，随时可以重新入住。'
-          : (blocked ? '紧急归巢还不支持新居民，支持之前先保持停用。' : '入住后会出现在聊天室的“+ 私聊”里，原来的记录和记忆都还在。') }),
+          : (blocked ? '已暂停入住，仍可修改资料和线路。' : '入住后会出现在聊天室的“+ 私聊”里，原来的记录和记忆都还在。') }),
         el('div', { className: 'section-actions' }, [save, flip]),
         status,
       ]));
@@ -303,8 +303,10 @@
       if (!draftOpen && !data.residents.length) {
         list.appendChild(el('div', { className: 'empty-route', text: '还没有新居民。点下面的“新增居民”登记第一位。' }));
       }
-      notice.hidden = data.admission_open;
-      notice.textContent = data.admission_open ? '' : '紧急归巢还不支持新居民：现在可以先登记和配置，暂时不能入住。';
+      notice.hidden = false;
+      notice.textContent = data.admission_open
+        ? '紧急归巢只支持岚和 Lumi。有新居民的房间或记忆时，归巢会整包停止；有新居民的房间也不能按月归档。请使用完整备份。'
+        : '已暂停入住，可以先登记和配置。';
       addButton.hidden = draftOpen;
     }
 

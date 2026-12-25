@@ -2,7 +2,7 @@
 
 - 登记写口：服务端生成稳定 ID；改名、换人格、换线路、停用与重新启用都不改 ID；同名、未知线路、
   命令行线路、空线路入住、过期版本、坏登记文件一律拒绝且原文件不变；写入原子、并发不丢改动。
-- 入住闸：归巢兼容专项合流前，没设 AIONSHOME_RESIDENT_ADMISSION=1 时只能登记为停用。
+- 入住闸：默认开放，显式关闭后只能登记为停用。
 - 接口与诊断不带完整密钥；线路测试只走居民能用的接口线路，出错原文里的密钥被遮住。
 - 头像沿用皮肤的头像槽，按居民稳定 ID 存，换皮肤包时随主题走。
 - 完整生命周期（两位新居民，合成库）：新增 → 配人格与线路 → 入住 → 群聊与私聊可见 → 改名换线路
@@ -126,9 +126,13 @@ class RegistryWriteTests(_AdminCase):
         self.assertEqual(self.file.read_bytes(), before)
         self.assertEqual(list(self.root.glob(".residents.json.*")), [])
 
-    def test_admission_stays_closed_until_explicitly_opened(self):
-        with patch.dict(os.environ, {resident_admin.ADMISSION_ENV: ""}):
-            self.assertFalse(resident_admin.admission_open())
+    def test_admission_override(self):
+        with patch.dict(os.environ):
+            os.environ.pop(resident_admin.ADMISSION_ENV, None)
+            self.assertTrue(resident_admin.admission_open())
+            for value in ("", "invalid", "0"):
+                os.environ[resident_admin.ADMISSION_ENV] = value
+                self.assertFalse(resident_admin.admission_open())
             with self.assertRaises(resident_admin.AdminError) as caught:
                 resident_admin.create(name="晚晴", route="api-a", active=True)
             self.assertEqual(caught.exception.status, 409)
@@ -336,7 +340,8 @@ class AdminLifecycleTests(_MemoryCase):
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.enterContext(patch.dict(os.environ, {resident_admin.ADMISSION_ENV: "1"}))
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop(resident_admin.ADMISSION_ENV, None)
         app = FastAPI()
         app.include_router(admin_routes.router)
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
