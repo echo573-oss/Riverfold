@@ -144,8 +144,12 @@ test('聊天室有星标面板与侧边栏入口', () => {
 
 test('样式里补齐了星标徽章、星标面板与回到主页按钮', () => {
   const css = fs.readFileSync(path.join(ROOT, 'static', 'chatroom.css'), 'utf8');
+  // 星标面板与私聊共用，写在 chat-shared.css，聊天室页面需先加载它。
+  const shared = fs.readFileSync(path.join(ROOT, 'static', 'chat-shared.css'), 'utf8');
+  const html = fs.readFileSync(path.join(ROOT, 'static', 'chatroom.html'), 'utf8');
+  assert.match(html, /\/static\/chat-shared\.css\?v=/);
   assert.match(css, /\.msg-star-badge/);
-  assert.match(css, /\.starred-item/);
-  assert.match(css, /\.starred-list/);
+  assert.match(shared, /\.starred-item/);
+  assert.match(shared, /\.starred-list/);
   assert.match(css, /\.chat-header \.home-btn/);
 });

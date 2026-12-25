@@ -28,7 +28,8 @@
     "test_resident_direct.py",
     "test_resident_direct_memory.py",
     "test_resident_admin.py",
-    "test_companion_route_admission.py"
+    "test_companion_route_admission.py",
+    "test_chat_shared_styles.py"
   ],
   "mainPytest": [
     "test_asset_manifest.py",

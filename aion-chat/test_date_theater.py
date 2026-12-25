@@ -217,15 +217,16 @@ class DateTheaterAssetTests(unittest.TestCase):
         root = Path(__file__).parent / "static"
         chatroom_js = (root / "chatroom.js").read_text(encoding="utf-8")
         chat_js = (root / "chat.js").read_text(encoding="utf-8")
-        chatroom_css = (root / "chatroom.css").read_text(encoding="utf-8")
-        chat_css = (root / "chat.css").read_text(encoding="utf-8")
+        # 约会总结卡片样式两页共用，写在 chat-shared.css；两页都要先加载它。
+        shared_css = (root / "chat-shared.css").read_text(encoding="utf-8")
 
         self.assertIn("date_summary", chatroom_js)
         self.assertIn("date_summary", chat_js)
         self.assertIn("buildDateSummaryCard", chatroom_js)
         self.assertIn("buildDateSummaryCard", chat_js)
-        self.assertIn("date-summary-card", chatroom_css)
-        self.assertIn("date-summary-card", chat_css)
+        self.assertIn(".date-summary-card {", shared_css)
+        for page in ("chat.html", "chatroom.html"):
+            self.assertIn("/static/chat-shared.css?v=", (root / page).read_text(encoding="utf-8"))
 
     def test_legacy_system_date_summary_is_kept_in_chat_context(self):
         from context_builder import render_merged_timeline

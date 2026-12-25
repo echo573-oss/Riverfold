@@ -42,13 +42,16 @@ assert.ok(
 );
 
 const chatroomCss = fs.readFileSync(path.join(root, 'static', 'chatroom.css'), 'utf8');
-const chatCss = fs.readFileSync(path.join(root, 'static', 'chat.css'), 'utf8');
+const sharedCss = fs.readFileSync(path.join(root, 'static', 'chat-shared.css'), 'utf8');
 assert.match(
   chatroomCss,
   /\.msg-media:has\(\.lounge-report-card\)\s*\{[^}]*margin-left:\s*0/s,
   'group lounge cards should cancel the generic media indent',
 );
-assert.match(chatroomCss, /\.lounge-report-card small\s*\{[^}]*font-size:\s*10px/s);
-assert.match(chatCss, /\.lounge-report-card small\s*\{[^}]*font-size:\s*10px/s);
+// 卡片本体样式两页共用，写在 chat-shared.css，两页都要先加载它。
+assert.match(sharedCss, /\.lounge-report-card small\s*\{[^}]*font-size:\s*10px/s);
+for (const page of ['chat.html', 'chatroom.html']) {
+  assert.match(fs.readFileSync(path.join(root, 'static', page), 'utf8'), /\/static\/chat-shared\.css\?v=/, page);
+}
 
 console.log('lounge report card UI contract passed');

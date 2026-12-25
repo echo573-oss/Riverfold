@@ -20,7 +20,11 @@ test('report metadata includes the Chinese interruption reason', () => {
 test('private and chatroom surfaces render lounge visit report attachments as cards', () => {
   for (const name of ['chat', 'chatroom']) {
     const script = fs.readFileSync(path.join(ROOT, 'static', `${name}.js`), 'utf8');
-    const css = fs.readFileSync(path.join(ROOT, 'static', `${name}.css`), 'utf8');
+    const html = fs.readFileSync(path.join(ROOT, 'static', `${name}.html`), 'utf8');
+    // 页面实际生效的样式 = 两页共用层 chat-shared.css + 页面自己的样式。
+    assert.match(html, /\/static\/chat-shared\.css\?v=/);
+    const css = ['chat-shared.css', `${name}.css`]
+      .map(file => fs.readFileSync(path.join(ROOT, 'static', file), 'utf8')).join('\n');
 
     assert.match(script, /lounge_visit_report/);
     assert.match(script, /lounge-report-card/);
