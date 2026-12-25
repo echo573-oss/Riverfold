@@ -226,9 +226,21 @@ async function foldWatch(sceneName) {
     }
     closed = !closed;
     lastReport = null;
+    // 合上 Find N3 会锁外屏：等用户解锁（不改系统设置、不采集锁屏），再等页面回报新尺寸。
+    const lockStart = Date.now();
+    let prompted = false;
+    while (/\bshowing=true/.test(adb('shell', 'dumpsys', 'window', 'policy').toString())) {
+      if (!prompted) { console.log(`屏幕已锁，请在${closed ? '外屏' : '内屏'}解锁…`); prompted = true; }
+      if (Date.now() - lockStart > Number(opts.wait) * 1000) throw new Error('等待解锁超时');
+      await sleep(500);
+    }
     for (let i = 0; i < 40 && !lastReport; i++) await sleep(250);
     await sleep(1500);
-    ensureUnlocked();
+    if (!/mCurrentFocus=[^\n]*com\.aion\.chat/.test(adb('shell', 'dumpsys', 'window').toString())) {
+      log.push({ n, issues: ['切屏/解锁后小家不在前台'] });
+      console.log(`INVALID 第 ${n} 张：切屏/解锁后小家不在前台，未截图`);
+      continue;
+    }
     shot(n);
   }
   return log;
