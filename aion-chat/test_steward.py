@@ -166,6 +166,12 @@ class StewardTests(_DirectCase):
         self.assertIn("今天领到了优惠", path.read_text(encoding="utf8"))
         self.assertNotIn("保险", path.read_text(encoding="utf8"))
         with patch.object(life_diary, "_write_diary", AsyncMock()) as writer:
+            # 退避窗口内再次 daily 不提前重试。
+            await self.batch([])
+            self.assertEqual(len(await self.rows("SELECT id FROM schedules")), 0)
+            async with self.connect() as db:
+                await db.execute("UPDATE life_diary_jobs SET next_attempt_at=0")
+                await db.commit()
             await self.batch([])
             writer.assert_not_called()
         self.assertEqual(len(await self.rows("SELECT id FROM schedules")), 1)
@@ -469,3 +475,47 @@ class StewardTests(_DirectCase):
         with patch.dict(os.environ, AIONSHOME_STEWARD_ID="00000000-0000-4000-8000-000000000001"):
             self.assertEqual(await recent_steward_reminders(Response()), [])
         self.assertEqual(self.calls, [])
+
+    async def test_backoff_not_bypassed_under_backlog_and_replay_filters_before_limit(self):
+        import time as _time
+        from fastapi import Response
+        from routes.message_notifications import recent_steward_reminders
+
+        # 1) 积压超过 BATCH_LIMIT 时，已有模型结果但处于退避期的失败任务不能绕过退避，也不能阻塞新任务。
+        for text in ("积压甲", "积压乙", "积压丙"):
+            await self.send(self.man, text, record_only=True)
+        await life_diary._set_state("steward:" + MAN, "")
+        with patch.object(life_diary, "BATCH_LIMIT", 2):
+            with patch.object(life_diary, "_call_model", AsyncMock(return_value=dict(items=[
+                    dict(i=0, fact="积压甲"), dict(i=1, fact="积压乙")]))), \
+                 patch.object(life_diary, "_write_diary", side_effect=OSError):
+                await steward.daily()
+            self.assertEqual(
+                [tuple(r) for r in await self.rows(
+                    "SELECT content,status,attempts FROM life_diary_jobs ORDER BY source_ts")],
+                [("积压甲", "pending", 1), ("积压乙", "pending", 1), ("积压丙", "pending", 0)])
+            # 第二轮 daily 时 due 仍为真，但积压甲/乙仍在退避期，只能处理积压丙。
+            with patch.object(life_diary, "_call_model", AsyncMock(return_value=dict(items=[
+                    dict(i=0, fact="积压丙")]))) as second:
+                await steward.daily()
+                self.assertEqual(second.await_count, 1)
+            self.assertEqual(
+                [tuple(r) for r in await self.rows(
+                    "SELECT content,status,attempts FROM life_diary_jobs ORDER BY source_ts")],
+                [("积压甲", "pending", 1), ("积压乙", "pending", 1), ("积压丙", "done", 0)])
+
+        # 2) 其他房间有超过 64 条更新的到期卡时，先筛选有效管家房再 LIMIT 64，当前房不被挤掉。
+        now = _time.time()
+        async with self.connect() as db:
+            await db.execute(
+                "INSERT INTO chatroom_messages(id,room_id,sender,content,created_at,attachments,seq) "
+                "VALUES('cm_due_100',?,'system','提醒 · 当前房',?,'[]',900)",
+                (self.man, now - 100))
+            for i in range(65):
+                await db.execute(
+                    "INSERT INTO chatroom_messages(id,room_id,sender,content,created_at,attachments,seq) "
+                    "VALUES(?,?,'system','提醒 · 旧房',?,'[]',?)",
+                    (f"cm_due_{200 + i}", self.che, now - 65 + i, 1000 + i))
+            await db.commit()
+        replayed = await recent_steward_reminders(Response())
+        self.assertEqual(replayed, [dict(id="cm_due_100", room_id=self.man, sender="system")])

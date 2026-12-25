@@ -379,11 +379,11 @@ async def daily(*, startup=False):
                 "AND m.room_id=j.parent_id AND m.sender='user' AND m.content=j.content "
                 "JOIN chatroom_rooms r ON r.id=j.parent_id AND r.type='connor_1v1' "
                 f"WHERE j.scope=? AND j.status='pending' AND ("
-                f"(? AND (j.attempts=0 OR j.next_attempt_at<=? OR ({_HAS_ITEM}))) "
+                f"(? AND j.attempts=0) "
                 f"OR (j.attempts>0 AND j.next_attempt_at<=?) "
                 f"OR (? AND (j.attempts>0 OR ({_HAS_ITEM})))) "
                 "ORDER BY j.source_ts LIMIT ?",
-                (key, due, now_ts, now_ts, startup, diary.BATCH_LIMIT))).fetchall()
+                (key, due, now_ts, startup, diary.BATCH_LIMIT))).fetchall()
             reports = await (await db.execute(
                 f"SELECT DISTINCT parent_id FROM life_diary_jobs WHERE scope=? AND {_HAS_REPORT}",
                 (key,))).fetchall()
