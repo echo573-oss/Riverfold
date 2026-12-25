@@ -523,6 +523,29 @@ class RestoreTests(unittest.TestCase):
         self.assertTrue(result.ok, result.error)
         return result.path
 
+    def test_resident_registry_must_match_database_cut(self):
+        registry = self.root / "residents.json"
+        snapshot = backup_service._snapshot_database
+        data = {"residents": [{"id": "814ada32-2e3a-4bc2-9f13-bd9ea88d791e", "name": "小满"}]}
+
+        def register_before_snapshot(source, target):
+            registry.write_text(json.dumps(data), encoding="utf-8")
+            snapshot(source, target)
+
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            for initial in (None, '{"residents": []}'):
+                if initial is not None:
+                    registry.write_text(initial, encoding="utf-8")
+                with patch.object(backup_service, "_snapshot_database", register_before_snapshot):
+                    result = backup_service.create_snapshot(source_db=self.db, backup_dir=self.backup_dir)
+                self.assertFalse(result.ok)
+                self.assertIn("居民登记", result.error)
+                self.assertFalse(list(self.backup_dir.glob("*.zip")))
+            bundle = self._make_bundle()
+        target = self.root / "restored"
+        self.assertEqual(restore_backup.restore(bundle, target, do_backup_current=False), 0)
+        self.assertEqual(json.loads((target / "residents.json").read_text("utf-8")), data)
+
     def test_restore_roundtrip_preserves_messages(self):
         bundle = self._make_bundle()
         target = self.root / "restored"
