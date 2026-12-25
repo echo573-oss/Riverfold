@@ -322,7 +322,7 @@ class ScheduleManager:
         async with connect_db(DB_PATH) as db:
             db.row_factory = aiosqlite.Row
             cur = await db.execute(
-                "SELECT * FROM schedules WHERE status='active' AND type='alarm' AND trigger_at <= ?",
+                "SELECT * FROM schedules WHERE status='active' AND type IN ('alarm','steward') AND trigger_at <= ?",
                 (now_iso,),
             )
             due_alarms = [dict(r) for r in await cur.fetchall()]
@@ -338,7 +338,10 @@ class ScheduleManager:
             due_proactive = [dict(r) for r in await cur.fetchall()]
         for item in due_alarms + due_monitors + due_proactive:
             try:
-                if item["type"] == "alarm":
+                if item["type"] == "steward":
+                    import steward
+                    await steward.fire(item)
+                elif item["type"] == "alarm":
                     await self._fire_alarm(item)
                 else:
                     await self._fire_monitor(item)
@@ -1609,7 +1612,7 @@ async def _get_schedule_info(sid: str) -> dict | None:
     """查询日程详情（用于删除时生成系统消息）"""
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT type, trigger_at, content FROM schedules WHERE id=?", (sid,))
+        cur = await db.execute("SELECT type, trigger_at, content FROM schedules WHERE id=? AND type!='steward'", (sid,))
         row = await cur.fetchone()
         return dict(row) if row else None
 
@@ -1629,6 +1632,8 @@ async def _add_schedule(stype: str, trigger_at: str, content: str, origin: str =
 
 
 async def _del_schedule(sid: str):
+    if sid.startswith('steward:'):
+        return False
     async with get_db() as db:
         changed = await finish_schedule(db, sid, "cancelled")
         await db.commit()
@@ -1643,7 +1648,7 @@ async def get_active_schedules() -> list[dict]:
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
             "SELECT id, type, trigger_at, content, origin, origin_room_id FROM schedules "
-            "WHERE status='active' AND type!=? ORDER BY trigger_at",
+            "WHERE status='active' AND type NOT IN (?, 'steward') ORDER BY trigger_at",
             (PROACTIVE_TYPE,),
         )
         return [dict(r) for r in await cur.fetchall()]

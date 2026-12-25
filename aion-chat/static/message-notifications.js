@@ -44,6 +44,9 @@
   }
 
   function isIncoming(kind, message) {
+    if (kind === 'lumi' || kind === 'chatroom') {
+      if (message?.sender === 'system' && /^cm_due_\d+$/.test(message.id)) return true;
+    }
     return kind === 'chat' ? message?.role === 'assistant'
       : (kind === 'chatroom' || kind === 'lumi') && !!message?.sender && !['user', 'system'].includes(message.sender);
   }
@@ -193,6 +196,21 @@
     void work.catch(() => {}).finally(() => playing.delete(key));
   }
 
+  function roomVisible(scope) {
+    if (!pageVisible()) return false;
+    if (root.crGetCurrentRoom?.()?.id === scope) return true;
+    const frames = root.document?.querySelectorAll?.('iframe') || [];
+    for (const frame of frames) {
+      if (frame.dataset?.aionSubPageVisible === '0' || frame.offsetWidth === 0) continue;
+      if (frame.dataset?.aionSubPageVisible !== '1' && !frame.offsetWidth) continue;
+      try {
+        const win = frame.contentWindow;
+        if (win && !win.document?.hidden && win.crGetCurrentRoom?.()?.id === scope) return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
   function onLiveEvent(event) {
     if (event?.sync_event) return;
     if (['msg_deleted', 'chatroom_msg_deleted', 'conv_deleted', 'chatroom_room_deleted'].includes(event?.type)) {
@@ -200,12 +218,14 @@
       return;
     }
     const message = event?.data;
+    const due = message?.sender === 'system' && /^cm_due_\d+$/.test(message.id);
     const kind = event?.type === 'msg_created' ? 'chat'
-      : event?.type === 'chatroom_msg_created' ? (message?.room_type === 'connor_1v1' ? 'lumi' : 'chatroom') : null;
+      : event?.type === 'chatroom_msg_created' ? (due || message?.room_type === 'connor_1v1' ? 'lumi' : 'chatroom') : null;
     const scope = kind === 'chat' ? message?.conv_id : message?.room_id;
     if (!kind || !scope || !isIncoming(kind, message) || !cursor(message)) return;
     if (read(baselineKey) == null) earliestLive = Math.min(earliestLive, message.created_at);
     if (listeners.size || read(baselineKey) == null) queueRefresh();
+    if (due && roomVisible(scope)) return;
     ring(kind, message.id);
   }
 

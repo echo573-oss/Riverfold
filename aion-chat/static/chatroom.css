@@ -948,6 +948,18 @@ a.private-whisper-note:focus-visible {
   border-top: 1px solid var(--border);
   background: var(--surface);
 }
+#stewardMode {
+  align-self: center;
+  flex: none;
+  padding: 8px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--accent);
+  font-size: 13px;
+}
+#stewardMode[aria-pressed="true"] { background: var(--accent); color: var(--bg); }
+#stewardMode:not([hidden]) + textarea { min-width: 0; }
 .composer textarea {
   flex: 1;
   resize: none;

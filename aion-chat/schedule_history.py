@@ -90,7 +90,7 @@ async def fetch_schedule_history(db, limit: int = HISTORY_LIMIT) -> list[dict]:
         """
         SELECT *
         FROM schedules
-        WHERE status IN ('triggered', 'cancelled')
+        WHERE status IN ('triggered', 'cancelled') AND type!='steward'
         ORDER BY ended_at DESC, created_at DESC, id DESC
         LIMIT ?
         """,

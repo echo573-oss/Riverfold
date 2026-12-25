@@ -80,6 +80,19 @@ public class WebViewActivity extends AppCompatActivity
     private boolean activityResumed = false;
     private static java.lang.ref.WeakReference<WebViewActivity> visibleChat = new java.lang.ref.WeakReference<>(null);
 
+    static void checkVisibleRoom(String room, java.util.function.Consumer<Boolean> done) {
+        WebViewActivity activity = visibleChat.get();
+        if (activity == null || !activity.activityResumed || !activity.pageLoaded || activity.webView == null) {
+            done.accept(false);
+            return;
+        }
+        String script = "(()=>{const matches=w=>{try{return !w.document.hidden && w.crGetCurrentRoom?.()?.id==="
+                + org.json.JSONObject.quote(room) + "}catch{return false}};"
+                + "return matches(window)||[...document.querySelectorAll('iframe')].some(f=>"
+                + "f.dataset.aionSubPageVisible!=='0'&&f.offsetWidth&&matches(f.contentWindow))})()";
+        activity.webView.evaluateJavascript(script, value -> done.accept(activity.activityResumed && "true".equals(value)));
+    }
+
     static void notifyNativeMessages() {
         WebViewActivity activity = visibleChat.get();
         if (activity != null) activity.mainHandler.post(() -> {
@@ -967,6 +980,14 @@ public class WebViewActivity extends AppCompatActivity
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (openOfflineShortcut(intent.getAction())) return;
+        String destination = StewardReminder.destination(targetUrl, intent.getStringExtra(StewardReminder.EXTRA));
+        if (destination != null && webView != null) {
+            targetUrl = destination;
+            pageLoaded = false;
+            sharedAssetCache.freezeForPageLoad();
+            webView.loadUrl(targetUrl);
+            return;
+        }
         if (!intent.hasExtra(AttentionCall.EXTRA_MESSAGE)) return;
         setIntent(intent);
         String callUrl = intent.getStringExtra("url");
