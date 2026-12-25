@@ -3115,7 +3115,25 @@ async function loadRooms() {
 }
 
 // 当前窗口能用哪些功能：新居民单聊只开放聊天，原两人的专属功能按 data-full-access-only 收起。
+function crRecordOnly() {
+  return !!currentRoom?.steward && localStorage.getItem('steward:' + currentRoom.id) === 'record';
+}
+
+function crToggleStewardMode() {
+  if (!currentRoom?.steward || isSending) return;
+  localStorage.setItem('steward:' + currentRoom.id, crRecordOnly() ? 'ask' : 'record');
+  crApplyRoomAccess();
+  toast(crRecordOnly() ? '只保存，不回复' : '管家会回复');
+}
+
 function crApplyRoomAccess() {
+  const mode = document.getElementById('stewardMode');
+  if (mode) {
+    mode.hidden = !currentRoom?.steward;
+    mode.textContent = crRecordOnly() ? '记一笔' : '问管家';
+    mode.setAttribute('aria-pressed', String(crRecordOnly()));
+    mode.title = crRecordOnly() ? '切换到问管家' : '切换到记一笔';
+  }
   document.body.dataset.roomAccess = crRoomAccess(currentRoom);
 }
 
@@ -5004,6 +5022,8 @@ function editChatroomMsg(msgId) {
     </div>`;
   const ta = document.getElementById(`edit_${msgId}`);
   ta.value = msg.content || '';
+  ta.dataset.original = ta.value;
+  if (currentRoom?.steward) bubble.querySelector('.edit-save').textContent = '保存修改';
   ta.style.height = 'auto';
   ta.style.height = Math.min(ta.scrollHeight, 160) + 'px';
   ta.oninput = function() {
@@ -5018,13 +5038,31 @@ function cancelChatroomEdit() {
 }
 
 async function saveChatroomEdit(msgId) {
-  if (!crRequireModels()) return;
+  if (!currentRoom?.steward && !crRequireModels()) return;
   const ta = document.getElementById(`edit_${msgId}`);
   const msg = crMessagesById[msgId];
   if (!ta || ta.disabled || !msg || !crCanEditMessage()) return;
   const content = ta.value.trim();
   if (!content) { toast('内容不能为空'); return; }
   ta.disabled = true;
+  if (currentRoom?.steward) {
+    const roomId = currentRoom.id;
+    try {
+      const result = await api(`/messages/${encodeURIComponent(msgId)}`, {
+        method: 'PUT', body: JSON.stringify({ content, original: ta.dataset.original }),
+      });
+      if (currentRoom?.id !== roomId) return;
+      crMessagesById[msgId] = result.message;
+      crMessageRevision++;
+      const row = messagesEl.querySelector(`[data-msg-id="${msgId}"]`);
+      if (row) crPaintMessageRow(result.message, row);
+      toast(result.notice || '已修改');
+    } catch (err) {
+      ta.disabled = false;
+      toast(err.message);
+    }
+    return;
+  }
 
   if (_crControl.active || _crControl.retryStop) {
     await _crControl.stop();
@@ -5506,12 +5544,13 @@ function crShowMemoryRecordCard(msgId) {
 composer.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (_crControl.active) { _crControl.stop(); return; }
-  if (!crRequireModels()) return;
+  if (!crRecordOnly() && !crRequireModels()) return;
   const rpsRoundId = window.AionRps?.pendingRoundId() || '';
   const text = inputEl.value.trim() || (rpsRoundId ? '来猜拳吧' : '');
   if (pendingAttachments.some(a => a.uploading)) { toast('图片或附件还在上传，请稍等'); return; }
   if ((!text && !pendingAttachments.length) || !currentRoom || isSending) return;
-  const transferProblem = crTransferProblem(text);
+  const recordOnly = crRecordOnly();
+  const transferProblem = !recordOnly && crTransferProblem(text);
   if (transferProblem) { toast(transferProblem); return; }
   if (typeof crHistoryPager !== 'undefined' && crHistoryPager?.hasNewer) {
     const submittingRoomId = currentRoom.id;
@@ -5541,10 +5580,11 @@ composer.addEventListener('submit', async (e) => {
     const resp = await _crControl.fetch(generation, `${API}/rooms/${currentRoom.id}/send`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: text, rps_round_id: rpsRoundId, model: chatroomModel, connor_model: chatroomConnorModel, attachments, tts_enabled: crTtsEnabled, tts_aion_voice: crTtsAionVoice, tts_connor_voice: crTtsConnorVoice, whisper_mode: crWhisperMode }),
+      body: JSON.stringify({ content: text, record_only: recordOnly, rps_round_id: rpsRoundId, model: chatroomModel, connor_model: chatroomConnorModel, attachments, tts_enabled: crTtsEnabled, tts_aion_voice: crTtsAionVoice, tts_connor_voice: crTtsConnorVoice, whisper_mode: crWhisperMode }),
     });
 
     await consumeChatroomSSE(resp);
+    if (recordOnly && resp.ok && _crControl.isCurrent(generation)) toast('已保存');
   } catch (err) {
     if (generation.stopped || err.name === 'AbortError') return;
     toast('发送失败: ' + err.message);
@@ -8544,7 +8584,7 @@ function _crBuildWav(chunks) {
 }
 
 async function _crVoiceSend(audioBlob, duration, localTranscript = null, targetId = currentRoom?.id) {
-  if (!crRequireModels()) return;
+  if (!crRecordOnly() && !crRequireModels()) return;
   if (!currentRoom || isSending) return;
 
   // 1. 上传音频
@@ -8582,6 +8622,7 @@ async function _crVoiceSend(audioBlob, duration, localTranscript = null, targetI
   crShowGenerationStop();
 
   const attachments = [voiceAtt.url];
+  const recordOnly = crRecordOnly();
   const voiceAttachmentsFull = [voiceAtt];
   playSend();
   const localRow = appendMessage({ sender: 'user', content: '', created_at: Date.now()/1000, attachments: voiceAttachmentsFull });
@@ -8598,6 +8639,7 @@ async function _crVoiceSend(audioBlob, duration, localTranscript = null, targetI
         connor_model: chatroomConnorModel,
         attachments,
         voice_attachments: voiceAttachmentsFull,
+        record_only: recordOnly,
         tts_enabled: crTtsEnabled,
         tts_aion_voice: crTtsAionVoice,
         tts_connor_voice: crTtsConnorVoice
@@ -8605,6 +8647,7 @@ async function _crVoiceSend(audioBlob, duration, localTranscript = null, targetI
     });
 
     await consumeChatroomSSE(resp);
+    if (recordOnly && resp.ok && _crControl.isCurrent(generation)) toast('已保存');
   } catch (err) {
     if (generation.stopped || err.name === 'AbortError') return; toast('发送失败: ' + err.message); }
   finally {

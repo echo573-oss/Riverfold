@@ -114,7 +114,7 @@ CAPABILITY_DEFS: list[CapabilityDef] = [
     ),
     CapabilityDef(
         "mcp_chat_write", "日常聊天 MCP 写入审批", "life",
-        "用户明确请求 @服务器名 写入时，生成审批卡；用户确认前不会执行任何 MCP 写入。",
+        "通过 @服务器名 请求写入时需确认审批卡。另行指定的事务管家仅在单聊收到「归档」或「追加」指令时可直接写入事务目录。",
         default_enabled=False,
         runtime_note="需先在娱乐室为对应角色单独授权写入候选工具。",
     ),

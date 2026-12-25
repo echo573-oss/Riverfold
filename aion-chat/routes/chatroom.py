@@ -3,6 +3,7 @@ from collections import Counter
 import residents
 import resident_scenes as scenes
 import resident_runtime
+import steward
 import resident_memory
 import group_turns
 import group_room_options
@@ -3636,6 +3637,7 @@ class IntimacyToggle(BaseModel):
 
 
 class MsgSend(BaseModel):
+    record_only: bool = False
     content: str
     rps_event_id: str = ""
     rps_round_id: str = ""
@@ -3698,6 +3700,7 @@ class AmbientVoiceListenerRelease(BaseModel):
 
 class MsgUpdate(BaseModel):
     content: str
+    original: str | None = None
 
 
 class MsgEditResend(BaseModel):
@@ -4507,6 +4510,7 @@ async def _legacy_fields_or_blank(db, room_id: str) -> dict:
     seen = list(dict.fromkeys(s.member for s in sorted(current.stints, key=lambda s: (s.position, s.joined_seq))))
     labels = _member_labels(seen)
     return {**scenes.legacy_room_fields(current),
+            **({"steward": True} if steward.designated(current) else {}),
             "members": [{"id": key, "name": labels[key]} for key in seen]}
 
 
@@ -4938,7 +4942,8 @@ async def delete_message(msg_id: str):
 
 @router.put("/messages/{msg_id}")
 async def update_message(msg_id: str, body: MsgUpdate):
-    """Save an AI text correction without invoking reply/command processing."""
+    """原位改正 AI 回复或管家私聊记录，不重放命令或删除后续。"""
+    notice = ""
     if not body.content.strip():
         raise HTTPException(status_code=400, detail="内容不能为空")
     import window_toc
@@ -4951,7 +4956,14 @@ async def update_message(msg_id: str, body: MsgUpdate):
         if not msg:
             await db.rollback()
             raise HTTPException(status_code=404, detail="消息不存在")
-        if msg["sender"] not in ("aion", "connor"):
+        if msg["sender"] == "user" and steward.designated(await scenes.roster(db, msg["room_id"])):
+            await scenes.check_room(db, msg["room_id"], "user", expected=scenes.DIRECT)
+            if body.original != msg["content"]:
+                await db.rollback()
+                raise HTTPException(409, "记录已变化，请刷新后再修改")
+            if body.content != msg["content"]:
+                notice = await steward.edit(db, msg, body.content)
+        elif msg["sender"] not in ("aion", "connor"):
             await db.rollback()
             raise HTTPException(status_code=400, detail="这里只能编辑 AI 回复")
         data = _chatroom_message_dict(msg)
@@ -4965,7 +4977,7 @@ async def update_message(msg_id: str, body: MsgUpdate):
     await broadcast_synced(manager, event)
     if toc_changed:
         await window_toc.notify_toc_updated("chatroom", data["room_id"])
-    return {"ok": True, "message": _mask_message_for_room(data)}
+    return {"ok": True, **({"notice": notice} if notice else {}), "message": _mask_message_for_room(data)}
 
 
 # ── 星标消息 ─────────────────────────────────────
@@ -5061,6 +5073,7 @@ async def _save_msg(
     retry_inputs: bytes | None = None,
     expect_version: int | None = None,
     life: bool = False,
+    steward_entry: bool = False,
 ) -> dict:
     """保存消息到数据库；expect_version 是生成开始时的成员版本，期间成员变化则作废不落库。
 
@@ -5143,6 +5156,10 @@ async def _save_msg(
                     )
         if not duplicate_msg:
             event = await insert_room_message(db, msg)
+            if steward_entry:
+                if sender != "user" or not steward.designated(await scenes.roster(db, room_id)):
+                    raise scenes.RosterChanged()
+                await steward.enqueue(db, msg)
             if retry_inputs is not None:
                 await db.execute('INSERT INTO chatroom_image_retries(message_id,snapshot) VALUES (?,?)',
                                  (msg_id, retry_inputs))
@@ -5402,8 +5419,12 @@ async def send_message(room_id: str, body: MsgSend):
     """用户发消息，触发 AI 回复"""
     if body.sender != "user":
         raise residents.IdentityError()
-    _require_direct_partner(await _room_roster(room_id))
-    transfers = [] if body.rps_event_id else TRANSFER_CMD_PATTERN.findall(body.content)
+    current = await _room_roster(room_id)
+    _require_direct_partner(current)
+    managed = steward.designated(current)
+    if body.record_only and (not managed or body.rps_event_id or body.rps_round_id):
+        raise HTTPException(409, "仅管家私聊可记一笔")
+    transfers = [] if body.record_only or body.rps_event_id else TRANSFER_CMD_PATTERN.findall(body.content)
     if transfers:
         names = get_chatroom_names()
         audience = (await _room_roster(room_id)).ids
@@ -5435,12 +5456,15 @@ async def send_message(room_id: str, body: MsgSend):
             dedupe_key=dedupe_key,
             dedupe_target_type="chatroom",
             dedupe_target_id=room_id,
+            steward_entry=managed, expect_version=current.version if managed else None,
         )
     if user_msg.get("duplicate"):
         # 与私聊相同：只确认重发，带 duplicate 与空游标；既有消息不能再次推进任何设备的补读游标。
         await broadcast_synced(manager, attach_sync_seq({"type": "chatroom_msg_created", "data": user_msg}, None))
         return _done_streaming_response()
 
+    if body.record_only:
+        return _done_streaming_response()
     if not body.rps_event_id:
         user_msg, rps_actor = await attach_to_message('chatroom', room_id, user_msg, body.rps_round_id)
 
@@ -5509,6 +5533,7 @@ async def send_message(room_id: str, body: MsgSend):
             if room_type == scenes.DIRECT:
                 # 单聊：只请房里那位居民回复（按成员表取）
                 await _reply_direct(room_id, room, msgs, _q, context_limit,
+                                    steward_request=body.content if managed and not body.rps_event_id else "",
                                     connor_model_key=connor_model_key,
                                     tts_enabled=tts_enabled, tts_connor_voice=tts_connor_voice,
                                     whisper_mode=whisper_mode, voice_call=bool(body.voice_call),
@@ -5759,7 +5784,11 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
             return {"error": "only user messages can be edited"}
         room_id = orig["room_id"]
         await scenes.check_room(db, room_id, orig["sender"])
-        _require_direct_partner(await scenes.check_history(db, room_id))
+        current = await scenes.check_history(db, room_id)
+        _require_direct_partner(current)
+        if steward.designated(current):
+            await db.rollback()
+            raise HTTPException(409, "管家记录仅支持原位修改，请刷新页面")
         msg_created_at = orig["created_at"]
         resent_at = time.time()
         cur2 = await db.execute(
@@ -5983,7 +6012,7 @@ async def _reply_member(actor, room_id, msgs, context_limit, query_text, _q, *, 
     )
 
 
-async def _reply_direct(room_id, room, msgs, _q, context_limit, *, connor_model_key="Codex", tts_enabled=False,
+async def _reply_direct(room_id, room, msgs, _q, context_limit, *, steward_request="", connor_model_key="Codex", tts_enabled=False,
                         tts_connor_voice="", whisper_mode=False, voice_call=False, voice_runtime_text=""):
     """单聊房的回复入口（发送、编辑重发、重新生成）：按成员表取房里那位居民，进同一条回复核。
 
@@ -6000,7 +6029,7 @@ async def _reply_direct(room_id, room, msgs, _q, context_limit, *, connor_model_
         if partner == residents.COMPANION
         else _reply_resident(
             partner, room_id, msgs, context_limit, msgs[-1]["content"] if msgs else "", _q,
-            scene=scenes.DIRECT, whisper_mode=whisper_mode,
+            scene=scenes.DIRECT, whisper_mode=whisper_mode, steward_request=steward_request,
         )
     )
     return await _reply_or_skip(partner, _q, None, call)
@@ -6426,7 +6455,7 @@ def _full_context_builder(scene: str, actor: str):
 
 
 @_chatroom_reply_guard
-async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *, scene, model_key="",
+async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *, scene, model_key="", steward_request="",
                           tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False,
                           ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = "",
                           max_seq: int | None = None, independent_mode: bool = False,
@@ -6493,6 +6522,14 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
         )
     if ambient_context:
         history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
+    write_note = None
+    if steward_request and steward.designated(room_roster) and actor == steward.actor():
+        import steward_tools
+        try:
+            write_note = await steward_tools.prepare(room_id, steward_request, history)
+        except Exception:
+            await _chatroom_sys_msg(room_id, "查询未完成，未归档。请检查联网、Vault 连接或笔记标题。", _q)
+            return
     _process_voice_attachments(history)
     msg_id = residents.message_id(actor, time.time())
     turn_id = f"turn_{msg_id}"
@@ -6539,17 +6576,18 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
             paced_by_playback=voice_call,
         )
 
-    if full and not independent_mode:
-        with collect_turn_tools(turn_tools):
-            await _maybe_inject_room_mcp_context(
-                history, msgs, query_text, route.key, actor=actor, room_id=room_id,
-                ambient_context=ambient_context,
-            )
-    if codex_workspace and full and not independent_mode:
-        await _maybe_handle_connor_browser_context(
-            history, query_text, room_id,
-            scope_type="private" if await _get_room_type(room_id) == scenes.DIRECT else "chatroom",
-        )
+    if full:
+        if not independent_mode:
+            with collect_turn_tools(turn_tools):
+                await _maybe_inject_room_mcp_context(
+                    history, msgs, query_text, route.key, actor=actor, room_id=room_id,
+                    ambient_context=ambient_context,
+                )
+            if codex_workspace:
+                await _maybe_handle_connor_browser_context(
+                    history, query_text, room_id,
+                    scope_type="private" if await _get_room_type(room_id) == scenes.DIRECT else "chatroom",
+                )
 
     async def content_stream():
         from window_toc import stream_with_fresh_toc
@@ -6729,6 +6767,14 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
         raise
     if not has_error and saved_msg and not anon_active:
         native_working_memory.commit(usage_meta, saved_msg.get("content"))
+    if write_note and saved_msg and not has_error and not safety_notice:
+        await _require_roster_version(room_id, room_roster.version, actor)
+        try:
+            await steward_tools.archive(write_note, clean_text)
+            notice = "已保存至 " + write_note[1]
+        except Exception:
+            notice = "未确认保存，请先查笔记核对；同名笔记请用「追加」。"
+        await _chatroom_sys_msg(room_id, notice, _q, after_msg_id=msg_id)
     if scene_notes and saved_msg:
         await _write_scene_notes(actor, room_id, room_roster.version, msg_id, msgs, scene_notes, query_text)
     await _q.put({"type": f"{prefix}_done", "message": saved_msg, "sender": actor})

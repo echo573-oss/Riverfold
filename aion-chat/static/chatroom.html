@@ -12,7 +12,7 @@
 <meta name="theme-color" content="#261F1B">
 <link rel="stylesheet" href="/static/chat-shared.css?v=20261225-3300a4">
 <link rel="stylesheet" href="/static/chat-song.css?v=20261225-fd2d30">
-<link rel="stylesheet" href="/static/chatroom.css?v=20261225-1ed775">
+<link rel="stylesheet" href="/static/chatroom.css?v=20261225-80e6f8">
 <link rel="stylesheet" href="/static/group-chat-upgrade.css?v=20261225-bee369">
 <link rel="stylesheet" href="/static/xhs-share-card.css?v=20261203-a9d8d4">
 <link rel="stylesheet" href="/static/chat-quota.css?v=20261203-49e330">
@@ -204,6 +204,7 @@
             <div class="plus-menu-item" data-full-access-only onclick="crClosePlusMenu();crInsertFutureLetterPrompt()"><span class="pm-icon">✉️</span>写信</div>
           </div>
         </div>
+        <button type="button" id="stewardMode" hidden onclick="crToggleStewardMode()"></button>
         <textarea id="input" rows="1" maxlength="4000" placeholder="发消息..."></textarea>
         <button type="submit" class="send-btn" id="sendBtn">➤</button>
       </form>
@@ -692,7 +693,7 @@
 <script src="/static/offline-chat.js?v=20261219-9c4c81"></script>
 <link rel="stylesheet" href="/static/chat-history-pager.css?v=20261127-f25abb">
 <script src="/static/chat-history-pager.js?v=20261127-0816ec"></script>
-<script src="/static/message-notifications.js?v=20261129-18d1bb"></script>
+<script src="/static/message-notifications.js?v=20261225-0ca115"></script>
 <script src="/static/peer-dm.js?v=20261129-cc07aa" defer></script>
 <script src="/static/persona-evolution-panel.js?v=20261123-2e3319"></script>
 <script src="/static/recall-verdict.js?v=20261128-e8b7f6"></script>
@@ -766,7 +767,7 @@
   </div>
 
   <script src="/static/group-chat-upgrade.js?v=20261224-2dbecf"></script>
-  <script src="/static/chatroom.js?v=20261225-86987b"></script>
+  <script src="/static/chatroom.js?v=20261225-f942bc"></script>
 <link rel="stylesheet" href="/static/mcp-approval.css?v=20261108-15602e">
 <script src="/static/mcp-approval.js?v=20261108-e40ead"></script>
 <script>window.McpApprovalUI.start(() => ({scope_type:'chatroom', scope_id:currentRoom?.id || ''}));</script>
