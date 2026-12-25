@@ -42,14 +42,23 @@ function resolveStatic(arg, fallback = STATIC) {
   if (!arg) return fallback;
   if (fs.existsSync(arg) && fs.statSync(arg).isDirectory()) return path.resolve(arg);
   const sha = execFileSync('git', ['-C', ROOT, 'rev-parse', '--verify', `${arg}^{commit}`], { timeout: 30000 }).toString().trim();
-  const dir = path.join(os.tmpdir(), 'riverfold-visual-static', sha.slice(0, 12));
+  const base = path.join(os.tmpdir(), 'riverfold-visual-static');
+  const dir = path.join(base, sha.slice(0, 12));
+  const marker = path.join(dir, '.complete');
   const out = path.join(dir, 'aion-chat', 'static');
-  if (!fs.existsSync(path.join(out, 'chat.html'))) {
-    fs.mkdirSync(dir, { recursive: true });
-    const tar = path.join(dir, 'static.tar');
+  // 只复用带完成标记的目录；中断留下的残缺目录直接重导。先解压到临时目录，完整后再改名到位。
+  if (!fs.existsSync(marker) || fs.readFileSync(marker, 'utf8').trim() !== sha) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    const work = path.join(base, `${sha.slice(0, 12)}.partial-${process.pid}`);
+    fs.rmSync(work, { recursive: true, force: true });
+    fs.mkdirSync(work, { recursive: true });
+    const tar = path.join(work, 'static.tar');
     execFileSync('git', ['-C', ROOT, 'archive', '--format=tar', '-o', tar, sha, 'aion-chat/static'], { timeout: 120000 });
-    execFileSync('tar', ['-xf', tar, '-C', dir], { timeout: 120000 });
+    execFileSync('tar', ['-xf', tar, '-C', work], { timeout: 120000 });
     fs.rmSync(tar, { force: true });
+    if (!fs.existsSync(path.join(work, 'aion-chat', 'static', 'chat.html'))) throw new Error(`导出 ${arg} 的 static 不完整`);
+    fs.writeFileSync(path.join(work, '.complete'), sha);
+    fs.renameSync(work, dir);
   }
   return out;
 }
@@ -60,8 +69,12 @@ function parseArgs(argv, defaults) {
     const m = argv[i].match(/^--([\w-]+)(?:=(.*))?$/);
     if (!m) throw new Error(`无法识别的参数：${argv[i]}`);
     const key = m[1].replace(/-(\w)/g, (_, c) => c.toUpperCase());
+    if (!(key in defaults)) throw new Error(`未知参数：--${m[1]}（可用：${Object.keys(defaults).map(k => '--' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase())).join(' ')}）`);
     if (typeof defaults[key] === 'boolean') opts[key] = m[2] === undefined ? true : m[2] !== 'false';
-    else opts[key] = m[2] !== undefined ? m[2] : argv[++i];
+    else {
+      opts[key] = m[2] !== undefined ? m[2] : argv[++i];
+      if (opts[key] === undefined || String(opts[key]).startsWith('--')) throw new Error(`--${m[1]} 缺少取值`);
+    }
   }
   return opts;
 }

@@ -21,24 +21,29 @@ python scripts/device-visual/pixel-diff.py <输出目录>
 
 # 真机（先解锁并保持亮屏；adb 依次从 ADB、ANDROID_HOME、AionApp/local.properties 查找）
 node scripts/device-visual/chat-device-diff.js --before origin/main --only "^(lan-dark|lumi-light-keyboard)$"
-node scripts/device-visual/chat-device-diff.js --fold-watch lan-dark --changes 2      # 按提示展开/合上手机
+node scripts/device-visual/chat-device-diff.js --fold-watch lan-dark --changes 2 --wait 120   # 每次在 120 秒内展开/合上手机
 python scripts/device-visual/pixel-diff.py <输出目录> --device
 ```
 
-- `--before` / `--after` 可给 `static` 目录或 git 提交/分支（自动导出到系统临时目录）；`--after` 默认当前工作区。
+- `--before` / `--after` 可给 `static` 目录或 git 提交/分支（自动导出到系统临时目录，带完成标记，中断留下的残缺目录会重导）；`--after` 默认当前工作区。
+- `--expect` 匹配的是 `属性: 旧值 → 新值` 这样的文字。Windows PowerShell 5 可能把命令行或脚本里的非 ASCII 字符（如 `→`）传坏，正则里请用 `\S` 代替箭头，例如 `--expect "^animation-name: camDotBounce \S songGenDotBounce$"`。
 - 截图、`report.json`、`device-log.json` 默认写到系统临时目录 `riverfold-visual/`（随 `TEMP`，C 盘紧张时先 `$env:TEMP='D:\Temp'`），不进 Git。
 - 浏览器单个场景约 30 秒、全量约 25 分钟，请后台运行并把输出写进日志，不要与其它重负载测试同时跑。
 
 ## 判读与防假通过
 
-- **计算样式**：除 `--expect` 正则允许的差异外，任何属性或布局变化都会列为 `DIFF`，退出码 1。
+- **退出码**：三个工具都是 0 = 通过；非 0 = 有差异、证据无效或用法错误（未知参数、没匹配到场景、目录里没有截图对都会报错）。
+- **浏览器 `ERROR`**：任一侧页面脚本报错、样式或脚本 404、消息列表没渲染出来，该场景记 `ERROR`（不是 `same`），因为两边同样坏掉的页面会“互相一致”。
+- **计算样式**：除 `--expect` 正则允许的差异外，任何属性或布局变化都会列为 `DIFF`。
 - **时序噪声**：动画已暂停在第 0 帧、随机数和时间固定，但偶尔仍有入场动画没停稳（`opacity`/`transform` 停在中途）。遇到 `DIFF` 先单独重跑该场景，再用 `--self-check` 自比；自比也不一致就是噪声。`#securityAlertOverlay` 运行时注入，已固定排除。
-- **像素**：浏览器截图最大亮度差 ≤ 6 属正常抗锯齿；亮度差 > 18 才算明显变化。真机上 3px 宽的竖条是闪烁的光标。
-- **APK 本地缓存**：小家 APK 会按路径把 `/chat`、`/static/*` 换成手机上的现役版本。真机工具把页面挂在 `/visual/`、样式改走 `/vstatic/`，并在日志里打印每次实际加载的样式表；施工前后两列不同才说明真的比到了两份。
+- **像素**：按 R/G/B 三通道里最大的差算（纯蓝、暗红的变化也能抓到）。实测同一份样式自比最大通道差 ≤ 4，计算样式完全一致时浏览器毛玻璃边缘偶有 ≤ 12；默认门槛为通道差 > 18 才算明显变化。
+- **真机 `INVALID`**：以下任一不满足即为验证无效、退出码 1，不能当作通过——样式表全部来自本次测试目录 `/vstatic/`（没被 APK 缓存顶替）；施工前后加载的样式表确有不同；前后两张在同一块屏、同一尺寸；键盘场景两侧都能弹出并收起；`--fold-watch` 每次切屏后都收到页面的新回报、视口确实变化、没有横向溢出、页面铺满当前屏。
+- **APK 本地缓存**：小家 APK 按路径把 `/chat`、`/static/*` 换成手机上的现役版本。真机工具把页面挂在 `/visual/`、页面 HTML 里的 `/static/` 引用改走 `/vstatic/`。输入光标在测试页里设为透明，避免闪烁造成随机差异。
 - 真机只验证外观与交互，计算样式逐项对比以浏览器为准。
 
 ## 限制
 
 - 场景针对 `chat.html` / `chatroom.html`；其他页面要先在 `chat-fixtures.js` 里补页面与接口替身。
-- 内外屏判断按 `device_state` 的 `CLOSED` 与 SurfaceFlinger 的 HWC 编号，已在 OPPO Find N3 上验证；其他折叠屏需复核。
+- **JS 动态加载的资源不会绕过 APK 缓存**：只有页面 HTML 里写死的 `/static/` 引用改走 `/vstatic/`；页面脚本运行时再请求的 `/static/*.js`、`/static/*.html` 等仍可能被换成手机上的现役版本。所以真机对照只适合验证样式（CSS 来自 `<link>`），改动 JS 时以浏览器对照为准。
+- 内外屏判断按 `device_state` 是否为 `CLOSED` 与 SurfaceFlinger 的 HWC 编号，已在 OPPO Find N3 上验证；其他折叠屏需复核。
 - 不覆盖真实流式生成、语音播放与系统键盘以外的输入法联动；需要时请在真实环境手动走查。
