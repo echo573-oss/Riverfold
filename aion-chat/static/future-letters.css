@@ -580,24 +580,24 @@
 
 /* 拆信后的信纸阅读模态框 */
 .fl-reader-dialog {
-  width: min(820px, calc(100vw - 16px));
+  width: var(--modal-w-showcase, min(980px, calc(100vw - 24px)));
   max-width: none;
-  max-height: calc(100vh - 20px);
+  max-height: calc(100vh - 16px);
   padding: 0;
   margin: auto;
   border: none;
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--surface);
   color: var(--text);
   overflow: auto;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.32);
 }
 
 .fl-reader-dialog[open] {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  max-height: calc(100dvh - 20px);
+  max-height: calc(100dvh - 16px);
 }
 .fl-reader-dialog::backdrop {
   background: rgba(15, 18, 24, 0.56);
@@ -605,9 +605,17 @@
 }
 
 .fl-letter-paper {
-  padding: 26px 28px 24px;
+  padding: clamp(22px, 3dvh, 34px) clamp(20px, 5vw, 56px) 20px;
   isolation: isolate;
   position: relative;
+}
+.fl-letter-head,
+.fl-body-audio-bar,
+.fl-voice-note-card,
+.fl-letter-attachments,
+.fl-letter-foot {
+  max-width: 48rem;
+  margin-inline: auto;
 }
 
 .fl-letter-paper::before {
@@ -752,41 +760,43 @@
 .fl-audio-player { width: 100%; height: 38px; }
 
 .fl-letter-body {
-  font-size: 17px;
-  line-height: 1.95;
+  font-size: var(--modal-serif-size, 18.5px);
+  line-height: 2.02;
   letter-spacing: .025em;
   overflow-wrap: anywhere;
-  padding: 10px 0 22px;
+  padding: 10px 0 18px;
 }
 
 .fl-body-segment {
   white-space: pre-wrap;
+  max-width: 48rem;
+  margin-inline: auto;
 }
 
-/* 随信插画（融入信纸与手账风格） */
+/* 随信插画（融入信纸与手账风格，减少无效留白、充分释放画面面积） */
 .fl-illus-card {
   position: relative;
-  margin: 18px auto;
-  padding: 16px 14px 12px;
-  border-radius: 5px;
+  margin: 12px auto;
+  padding: 8px 8px 10px;
+  border-radius: 6px;
   border: 1px solid #ac80592b;
   background: #fffbf3;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.06);
-  max-width: 100%;
+  max-width: min(100%, 840px);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .fl-illus-card::before {
   content: "";
   position: absolute;
-  top: -7px;
+  top: -6px;
   left: 50%;
   transform: translateX(-50%) rotate(-1.2deg);
-  width: 58px;
-  height: 14px;
+  width: 54px;
+  height: 12px;
   border-radius: 3px;
   background: color-mix(in srgb, var(--accent, #c48b6c) 24%, var(--surface2));
   border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
@@ -801,7 +811,7 @@
   border: 0;
   background: transparent;
   cursor: zoom-in;
-  border-radius: 8px;
+  border-radius: 6px;
   overflow: hidden;
   touch-action: manipulation;
 }
@@ -814,11 +824,12 @@
 .fl-illus-img {
   display: block;
   max-width: 100%;
-  width: auto;
+  width: min(100%, 820px);
   height: auto;
-  max-height: 460px;
+  max-height: min(68dvh, 960px);
+  object-fit: contain;
   margin: 0 auto;
-  border-radius: 6px;
+  border-radius: 5px;
   transition: transform 0.2s ease;
 }
 
@@ -888,9 +899,10 @@
 .fl-lightbox-dialog {
   margin: auto;
   inset: 0;
-  width: min(920px, calc(100vw - 24px));
-  max-height: calc(100vh - 28px);
-  max-height: calc(100dvh - 28px);
+  max-width: none;
+  width: min(1280px, calc(100vw - 24px));
+  max-height: calc(100vh - 20px);
+  max-height: calc(100dvh - 20px);
   padding: 0;
   border: 1px solid var(--border);
   border-radius: 16px;
@@ -908,8 +920,8 @@
 .fl-lightbox-shell {
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 28px);
-  max-height: calc(100dvh - 28px);
+  max-height: calc(100vh - 20px);
+  max-height: calc(100dvh - 20px);
 }
 
 .fl-lightbox-stage {
@@ -919,16 +931,17 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 14px;
   background: color-mix(in srgb, var(--surface2) 65%, var(--bg));
 }
 
 .fl-lightbox-img {
   display: block;
   max-width: 100%;
-  max-height: calc(100vh - 160px);
+  max-height: calc(100dvh - 118px);
   width: auto;
   height: auto;
+  object-fit: contain;
   border-radius: 8px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14);
 }
@@ -1067,14 +1080,27 @@
     padding: 12px 8px calc(28px + env(safe-area-inset-bottom, 0px));
   }
 
+  .fl-reader-dialog {
+    width: calc(100vw - 10px);
+    max-height: calc(100dvh - 12px);
+  }
   .fl-letter-paper {
-    padding: 22px 18px 20px;
+    padding: 20px 16px 14px;
+  }
+  .fl-letter-body {
+    font-size: 17.5px;
+    line-height: 1.96;
   }
   .fl-illus-card {
-    padding: 14px 10px 10px;
+    margin: 10px auto;
+    padding: 6px 6px 8px;
   }
   .fl-illus-img {
-    max-height: 380px;
+    max-height: 54dvh;
+    width: 100%;
+  }
+  .fl-reader-tools button {
+    min-height: 44px;
   }
   .fl-lightbox-stage {
     padding: 12px;

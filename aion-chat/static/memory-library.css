@@ -104,14 +104,16 @@ h1{font-size:18px;letter-spacing:1px;font-weight:650;margin:0}
 .scrim{display:none}
 .toast{position:fixed;left:50%;bottom:30px;transform:translateX(-50%);background:#39312bf2;color:white;padding:10px 15px;border-radius:9px;font-size:12px;z-index:10;max-width:90%;width:max-content}
 .toast[hidden]{display:none}
-dialog{padding:0;border:1px solid var(--border);border-radius:15px;background:var(--surface);color:var(--text);width:min(430px,calc(100% - 28px));max-height:85dvh}
+dialog{padding:0;border:1px solid var(--border);border-radius:18px;background:var(--surface);color:var(--text);max-width:none;width:var(--modal-w-editor,min(760px,calc(100vw - 32px)));max-height:calc(100dvh - 24px);box-shadow:0 22px 64px #1d150e2e}
 dialog::backdrop{background:#30282066}
-.dialog-head{display:flex;align-items:center;justify-content:space-between;padding:9px 16px;border-bottom:1px solid var(--border)}
-.dialog-body{padding:14px 17px}
-.field{display:block;font-size:12px;margin-bottom:12px;color:var(--text2)}
-.field textarea,.field input,.field select{display:block;width:100%;margin-top:5px;border:1px solid var(--border);border-radius:7px;padding:8px;background:var(--bg);color:var(--text)}
-textarea{resize:vertical;min-height:105px}
-.dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding:10px 16px;border-top:1px solid var(--border)}
+.dialog-head{display:flex;align-items:center;justify-content:space-between;padding:14px 24px;border-bottom:1px solid var(--border)}
+.dialog-head strong{font-size:17.5px;font-weight:650}
+.dialog-body{padding:20px 24px}
+.field{display:block;font-size:13.5px;margin-bottom:16px;color:var(--text2)}
+.field textarea,.field input,.field select{display:block;width:100%;margin-top:6px;border:1px solid var(--border);border-radius:9px;padding:10px 12px;background:var(--bg);color:var(--text);font-size:15px;line-height:1.65}
+textarea{resize:vertical;min-height:160px}
+.dialog-actions{display:flex;justify-content:flex-end;gap:10px;padding:14px 24px;border-top:1px solid var(--border)}
+.dialog-actions button{min-height:42px;padding:8px 20px;font-size:14.5px}
 .tool-row{display:flex;align-items:center;gap:10px;width:100%;padding:12px 3px;border-bottom:1px solid var(--border);text-align:left;font-size:13px}
 .tool-row small{display:block;color:var(--text2);font-size:11px}
 .tool-row span:last-child{margin-left:auto;color:var(--text2)}
@@ -189,8 +191,8 @@ html[data-theme=dark] dialog::backdrop{background:#0008}
 .library-status:empty{display:none}
 .entry-actions button{min-height:34px}
 .entry-head .pill{white-space:nowrap}
-.field textarea{max-height:38dvh}
-dialog{max-height:90dvh;overflow:auto}
+.field textarea{max-height:56dvh}
+dialog{max-height:calc(100dvh - 24px);overflow:auto}
 body[data-theme=dark] .app{background:var(--bg)}
 body[data-theme=dark] .detail{background:linear-gradient(var(--surface),var(--surface)),var(--bg)}
 body[data-theme=dark] .search input{background:transparent}
@@ -206,16 +208,25 @@ body[data-theme=dark] .scrim.show{background:#0009}
 .primary{font-size:13px}
 }
 
-dialog[open]{display:flex;flex-direction:column;position:fixed;top:calc(var(--dialog-top,0px) + 8px);bottom:auto;margin:0 auto;max-height:calc(var(--dialog-height,100dvh) - 16px);transform:translateY(max(0px,calc((var(--dialog-height,100dvh) - 100%) / 2 - 8px)));overflow:hidden}
+dialog[open]{display:flex;flex-direction:column;position:fixed;top:calc(var(--dialog-top,0px) + 8px);bottom:auto;margin:0 auto;max-width:none;max-height:calc(var(--dialog-height,100dvh) - 16px);transform:translateY(max(0px,calc((var(--dialog-height,100dvh) - 100%) / 2 - 8px)));overflow:hidden}
 .dialog-head,.dialog-actions{flex-shrink:0}
-.dialog-body{min-height:0;overflow:auto}
+.dialog-body{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}
 .dialog-actions button{min-height:44px}
-.dialog-head .icon{min-width:40px;min-height:40px}
-.dialog-body textarea{width:100%;min-height:100px}
+.dialog-head .icon{min-width:var(--modal-close-size,40px);min-height:var(--modal-close-size,40px)}
+.dialog-body textarea{width:100%;min-height:clamp(180px,34dvh,420px);line-height:1.8}
 .dialog-body .field:last-child{margin-bottom:0}
-@media(max-width:749px){dialog{width:calc(100% - 16px)}
-.dialog-body{padding:12px}
-.dialog-head{padding:6px 12px}
+@media(max-width:749px){dialog{max-width:none;width:calc(100vw - 16px);border-radius:16px}
+.dialog-body{padding:14px 16px}
+.dialog-head{padding:10px 14px}
+.dialog-actions{padding:10px 14px max(10px,env(safe-area-inset-bottom))}
+.field textarea,.field input,.field select{font-size:16px}
+.dialog-body textarea{min-height:clamp(130px,26dvh,240px);max-height:40dvh}
+}
+@media(max-height:540px){.dialog-head{padding:8px 14px}
+.dialog-body{padding:10px 14px}
+.dialog-actions{padding:8px 14px}
+.field{margin-bottom:10px}
+.dialog-body textarea{min-height:96px;max-height:32dvh}
 }
 
 .source-jump{display:inline-block;font-size:11px;color:var(--accent);margin-top:7px;text-decoration:none;padding:3px 0}.source-jump:hover{text-decoration:underline}

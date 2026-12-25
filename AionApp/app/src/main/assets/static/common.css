@@ -11,6 +11,38 @@
   --user-bg: #ffe4eb;
   --ai-bg: #e8f5e9;
   --danger: #cf222e;
+  /* 弹窗分层尺寸与阅读排版基础变量（按用途分层，依据真实可用视口响应） */
+  --modal-gutter: clamp(12px, 2vw, 24px);
+  --modal-max-h: calc(100dvh - 2 * var(--modal-gutter));
+  --modal-w-confirm: min(440px, calc(100vw - 2 * var(--modal-gutter)));
+  --modal-w-form: min(560px, calc(100vw - 2 * var(--modal-gutter)));
+  --modal-w-editor: min(760px, calc(100vw - 2 * var(--modal-gutter)));
+  --modal-w-reader: min(920px, calc(100vw - 2 * var(--modal-gutter)));
+  --modal-w-showcase: min(920px, calc(100vw - 2 * var(--modal-gutter)));
+  --modal-measure: 44rem;
+  --modal-close-size: 40px;
+  --modal-text-size: 16.5px;
+  --modal-serif-size: 18px;
+}
+/* 外接大屏竖屏（如 1080×1920）：充分利用充裕纵深，不误判为手机端，且不因宽度 1080px 掉小字号 */
+@media (orientation: portrait) and (min-width: 769px) and (min-height: 1000px) {
+  :root {
+    --modal-gutter: 20px;
+    --modal-w-editor: min(820px, calc(100vw - 40px));
+    --modal-w-reader: min(980px, calc(100vw - 40px));
+    --modal-w-showcase: min(980px, calc(100vw - 40px));
+    --modal-text-size: 17.5px;
+    --modal-serif-size: 19px;
+  }
+}
+/* 手机窄屏：收窄外边距并确保主要关闭热区达到 44×44 */
+@media (max-width: 768px) {
+  :root {
+    --modal-gutter: 10px;
+    --modal-close-size: 44px;
+    --modal-text-size: 16px;
+    --modal-serif-size: 17.5px;
+  }
 }
 * { margin:0; padding:0; box-sizing:border-box; }
 html, body { height:100%; }
@@ -167,10 +199,12 @@ textarea.form-input { resize:vertical; min-height:120px; line-height:1.6; }
   display: none;
   position: fixed;
   inset: 0;
-  background: rgba(0,0,0,0.75);
+  background: rgba(0,0,0,0.78);
   z-index: 300;
   align-items: center;
   justify-content: center;
+  padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+  overflow-y: auto;
   opacity: 0;
   transition: opacity 0.4s;
 }
@@ -180,6 +214,8 @@ textarea.form-input { resize:vertical; min-height:120px; line-height:1.6; }
   display: flex;
   flex-direction: column;
   align-items: center;
+  width: 100%;
+  max-width: min(860px, calc(100vw - 32px));
   transition: all 0.6s cubic-bezier(.4,0,.2,1);
 }
 .gift-scene.fly-away {
@@ -242,32 +278,41 @@ textarea.form-input { resize:vertical; min-height:120px; line-height:1.6; }
 .gift-reveal {
   flex-direction: column;
   align-items: center;
-  gap: 16px;
-  max-width: 360px;
-  width: 90%;
+  gap: clamp(14px, 2.2dvh, 22px);
+  width: min(860px, calc(100vw - 32px));
+  max-width: 100%;
 }
 .gift-image-wrap {
   opacity: 0;
   transform: scale(0.3);
   transition: all 0.6s cubic-bezier(.34,1.56,.64,1);
   cursor: pointer;
-  border-radius: 16px;
+  max-width: 100%;
+  display: flex;
+  justify-content: center;
+  border-radius: 18px;
   overflow: hidden;
-  box-shadow: 0 8px 32px rgba(255,131,89,0.3);
+  box-shadow: 0 12px 42px rgba(255,131,89,0.34);
 }
 .gift-image-wrap.show { opacity: 1; transform: scale(1); }
 .gift-image {
-  width: 100%;
-  max-width: 320px;
+  width: auto;
+  max-width: min(820px, calc(100vw - 32px));
+  max-height: min(64dvh, 1080px);
+  height: auto;
+  object-fit: contain;
   display: block;
-  border-radius: 16px;
+  border-radius: 18px;
 }
 
 .gift-message-wrap {
-  background: rgba(255,255,255,0.12);
-  backdrop-filter: blur(12px);
-  border-radius: 12px;
-  padding: 16px 20px;
+  width: min(680px, 100%);
+  background: rgba(255,255,255,0.13);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 16px;
+  padding: 18px 24px;
   opacity: 0;
   transform: translateY(16px);
   transition: all 0.4s ease-out;
@@ -275,22 +320,25 @@ textarea.form-input { resize:vertical; min-height:120px; line-height:1.6; }
 .gift-message-wrap.show { opacity: 1; transform: translateY(0); }
 .gift-message-text {
   color: #fff;
-  font-size: 15px;
-  line-height: 1.7;
+  font-size: var(--modal-text-size, 17px);
+  line-height: 1.82;
   text-align: center;
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .gift-receive-btn {
   display: none;
-  padding: 12px 36px;
+  min-height: 46px;
+  padding: 12px 40px;
   border: none;
-  border-radius: 24px;
+  border-radius: 26px;
   background: linear-gradient(135deg, #ff8359, #ff6b9d);
   color: #fff;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
   cursor: pointer;
+  touch-action: manipulation;
   opacity: 0;
   transform: translateY(12px);
   transition: all 0.4s ease-out;
@@ -298,3 +346,15 @@ textarea.form-input { resize:vertical; min-height:120px; line-height:1.6; }
 }
 .gift-receive-btn.show { opacity: 1; transform: translateY(0); }
 .gift-receive-btn:hover { transform: translateY(-2px); box-shadow: 0 6px 20px rgba(255,107,157,0.5); }
+@media (max-height: 760px) and (min-width: 769px) {
+  .gift-image { max-height: 50dvh; }
+  .gift-message-wrap { padding: 14px 20px; }
+}
+@media (max-width: 600px) {
+  .gift-overlay { padding: max(12px, env(safe-area-inset-top)) 12px max(14px, env(safe-area-inset-bottom)); }
+  .gift-scene, .gift-reveal { width: calc(100vw - 24px); max-width: 100%; }
+  .gift-image { max-width: 100%; max-height: 52dvh; border-radius: 14px; }
+  .gift-image-wrap { border-radius: 14px; }
+  .gift-message-wrap { padding: 14px 18px; }
+  .gift-message-text { font-size: 15.5px; line-height: 1.78; }
+}

@@ -4,7 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
 <title>爱的印记</title>
-<link rel="stylesheet" href="/static/common.css?v=20260514-f64b63">
+<link rel="stylesheet" href="/static/common.css?v=20261225-89061f">
+<link rel="stylesheet" href="/static/image-viewer.css?v=20261223-8792bf">
+<script src="/static/image-viewer.js?v=20261217-ce0435"></script>
 <style>
 body { background: #1a1412; color: #e8ddd4; overflow: hidden; }
 
@@ -117,7 +119,10 @@ body { background: #1a1412; color: #e8ddd4; overflow: hidden; }
   display: none;
   position: fixed;
   inset: 0;
-  background: rgba(0,0,0,0.8);
+  padding: var(--modal-gutter, 16px);
+  background: rgba(0,0,0,0.82);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   z-index: 50;
   align-items: center;
   justify-content: center;
@@ -127,60 +132,140 @@ body { background: #1a1412; color: #e8ddd4; overflow: hidden; }
 .gift-detail-overlay.show { display: flex; opacity: 1; }
 
 .gift-detail-box {
-  max-width: 380px;
-  width: 90%;
-  max-height: 85vh;
-  overflow-y: auto;
-  border-radius: 16px;
+  position: relative;
+  width: var(--modal-w-showcase, min(920px, calc(100vw - 32px)));
+  max-width: 100%;
+  max-height: var(--modal-max-h, calc(100dvh - 32px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 20px;
   background: #2a2220;
-  border: 1px solid rgba(255,131,89,0.15);
-  animation: detailSlideIn 0.35s ease-out;
+  border: 1px solid rgba(255,131,89,0.18);
+  box-shadow: 0 24px 72px rgba(0,0,0,0.52);
+  animation: detailSlideIn 0.3s ease-out;
 }
-@keyframes detailSlideIn { from { transform: scale(0.85) translateY(20px); opacity: 0; } to { transform: scale(1) translateY(0); opacity: 1; } }
+@keyframes detailSlideIn { from { transform: scale(0.92) translateY(16px); opacity: 0; } to { transform: scale(1) translateY(0); opacity: 1; } }
 
+.gift-detail-media {
+  position: relative;
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(14,10,9,0.55);
+  overflow: hidden;
+}
 .gift-detail-img {
-  width: 100%;
   display: block;
-  border-radius: 16px 16px 0 0;
+  width: 100%;
+  max-width: 100%;
+  max-height: min(64dvh, 1080px);
+  height: auto;
+  object-fit: contain;
+  cursor: zoom-in;
 }
 .gift-detail-body {
-  padding: 16px 18px 18px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: clamp(18px, 2.6dvh, 28px) clamp(20px, 3.2vw, 34px) clamp(18px, 2.4dvh, 26px);
+  display: flex;
+  flex-direction: column;
 }
 .gift-detail-date {
-  font-size: 12px;
-  color: rgba(255,203,164,0.5);
-  margin-bottom: 10px;
+  font-size: 13px;
+  color: rgba(255,203,164,0.6);
+  margin-bottom: 12px;
   letter-spacing: 1px;
 }
 .gift-detail-date::before {
   content: '✦ ';
-  color: rgba(255,131,89,0.3);
+  color: rgba(255,131,89,0.45);
 }
 .gift-detail-msg {
-  font-size: 14px;
-  line-height: 1.8;
-  color: rgba(232,221,212,0.85);
+  font-size: var(--modal-text-size, 17px);
+  line-height: 1.9;
+  color: rgba(236,226,218,0.92);
+  max-width: var(--modal-measure, 44rem);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .gift-detail-actions {
   display: flex;
-  gap: 10px;
-  margin-top: 16px;
-  justify-content: center;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255,203,164,0.08);
 }
 .gift-detail-actions button {
-  padding: 8px 20px;
+  min-height: 42px;
   border: none;
-  border-radius: 8px;
-  font-size: 13px;
+  border-radius: 10px;
+  font-size: 14.5px;
   cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.16s, color 0.16s;
 }
 .btn-detail-close {
-  background: rgba(255,255,255,0.1);
-  color: #e8ddd4;
+  padding: 0 28px;
+  background: rgba(255,255,255,0.12);
+  color: #f3eae2;
+  font-weight: 500;
+  margin-left: auto;
 }
+.btn-detail-close:hover { background: rgba(255,255,255,0.2); }
 .btn-detail-delete {
-  background: rgba(207,34,46,0.2);
-  color: #ff6b6b;
+  padding: 0 12px;
+  background: transparent;
+  color: rgba(255,150,150,0.58);
+  font-size: 13px;
+}
+.btn-detail-delete:hover {
+  background: rgba(207,34,46,0.16);
+  color: #ff8080;
+}
+
+/* 笔记本横屏（较矮高度）：左右画廊布局，插画与赠言同屏完整呈现 */
+@media (min-width: 820px) and (max-height: 760px) {
+  .gift-detail-box {
+    flex-direction: row;
+    width: min(1040px, calc(100vw - 40px));
+    max-height: calc(100dvh - 32px);
+  }
+  .gift-detail-media {
+    flex: 1.35 1 0;
+    max-height: calc(100dvh - 32px);
+  }
+  .gift-detail-img {
+    max-height: calc(100dvh - 36px);
+  }
+  .gift-detail-body {
+    flex: 0.9 1 320px;
+    max-width: 420px;
+    padding: 22px 24px 20px;
+  }
+  .gift-detail-actions {
+    margin-top: auto;
+  }
+}
+
+/* 手机窄屏 */
+@media (max-width: 600px) {
+  .gift-detail-overlay { padding: 10px; }
+  .gift-detail-box {
+    width: calc(100vw - 20px);
+    max-height: calc(100dvh - 20px);
+    border-radius: 18px;
+  }
+  .gift-detail-img { max-height: 52dvh; }
+  .gift-detail-body { padding: 16px 18px calc(18px + env(safe-area-inset-bottom, 0px)); }
+  .gift-detail-msg { font-size: 16px; line-height: 1.85; }
+  .gift-detail-actions button { min-height: 44px; }
+  .btn-detail-close { min-width: 112px; }
 }
 
 /* 删除确认弹窗 */
@@ -188,7 +273,9 @@ body { background: #1a1412; color: #e8ddd4; overflow: hidden; }
   display: none;
   position: fixed;
   inset: 0;
-  background: rgba(0,0,0,0.7);
+  padding: 16px;
+  background: rgba(0,0,0,0.72);
+  backdrop-filter: blur(4px);
   z-index: 100;
   align-items: center;
   justify-content: center;
@@ -196,24 +283,30 @@ body { background: #1a1412; color: #e8ddd4; overflow: hidden; }
 .confirm-overlay.show { display: flex; }
 .confirm-box {
   background: #2a2220;
-  border: 1px solid rgba(255,131,89,0.2);
-  border-radius: 16px;
-  padding: 24px 28px;
-  max-width: 320px;
-  width: 85%;
+  border: 1px solid rgba(255,131,89,0.22);
+  border-radius: 18px;
+  padding: 24px 26px 20px;
+  width: var(--modal-w-confirm, min(420px, calc(100vw - 32px)));
+  max-width: 100%;
   text-align: center;
+  box-shadow: 0 20px 56px rgba(0,0,0,0.45);
 }
-.confirm-box p { font-size: 15px; margin-bottom: 20px; color: #e8ddd4; }
+.confirm-box p { font-size: 15.5px; line-height: 1.65; margin-bottom: 22px; color: #f0e6de; }
 .confirm-btns { display: flex; gap: 12px; justify-content: center; }
 .confirm-btns button {
-  padding: 8px 24px;
+  min-height: 42px;
+  padding: 0 26px;
   border: none;
-  border-radius: 8px;
-  font-size: 14px;
+  border-radius: 10px;
+  font-size: 14.5px;
   cursor: pointer;
+  touch-action: manipulation;
 }
 .btn-confirm-del { background: #cf222e; color: #fff; }
-.btn-confirm-cancel { background: rgba(255,255,255,0.1); color: #e8ddd4; }
+.btn-confirm-cancel { background: rgba(255,255,255,0.12); color: #e8ddd4; }
+@media (max-width: 600px) {
+  .confirm-btns button { min-height: 44px; flex: 1; }
+}
 </style>
 </head>
 <body class="gift-page" data-theme="dark">
@@ -327,13 +420,15 @@ function openDetail(idx) {
   const dateStr = `${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日`;
   const box = document.getElementById('detailBox');
   box.innerHTML = `
-    <img class="gift-detail-img" src="/uploads/${escHtml(g.image_path)}" alt="礼物" />
+    <div class="gift-detail-media">
+      <img class="gift-detail-img" src="/uploads/${escHtml(g.image_path)}" alt="礼物" title="点击查看大图" onclick="window.AionImageViewer && AionImageViewer.openFromElement(this)" />
+    </div>
     <div class="gift-detail-body">
       <div class="gift-detail-date">${dateStr}${g.sender ? ' · from ' + escHtml(g.sender === 'connor' ? 'Connor' : 'Aion') : ''}</div>
       <div class="gift-detail-msg">${escHtml(g.message)}</div>
       <div class="gift-detail-actions">
+        <button class="btn-detail-delete" onclick="askDelete('${g.id}')">删除礼物</button>
         <button class="btn-detail-close" onclick="closeDetail()">关闭</button>
-        <button class="btn-detail-delete" onclick="askDelete('${g.id}')">删除</button>
       </div>
     </div>`;
   const overlay = document.getElementById('detailOverlay');
@@ -346,6 +441,12 @@ function closeDetail() {
   overlay.classList.remove('show');
   setTimeout(() => overlay.style.display = 'none', 300);
 }
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (document.querySelector('.aion-image-viewer')) return;
+  if (document.getElementById('confirmOverlay').classList.contains('show')) cancelDelete();
+  else if (document.getElementById('detailOverlay').classList.contains('show')) closeDetail();
+});
 
 function askDelete(id) {
   _deleteId = id;

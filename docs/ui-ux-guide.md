@@ -16,6 +16,7 @@
   - 子页骨架与基础控件（`common.css` / `common.js`）：`.sub-page`、`.top-bar`（含 `.back-btn`，iframe 中自动接管 `navigateSubPageBack()`）、`.page-content`、`.list-container`、`.list-empty`、`.form-label`、`.form-input`、`.form-hint`、`.toggle-switch`、`.btn-row` / `.btn-save` / `.btn-cancel`。
   - 轻量提示：`showToast(msg)`（`.toast-msg`）。
   - 统一模态弹窗：`aion-dialog.js` + `aion-dialog.css` 提供的 `aionAlert` / `aionConfirm` / `aionPrompt`（`<dialog class="aion-modal-dialog">`），**禁止**新增浏览器原生 `alert()` / `confirm()` / `prompt()`。
+  - 弹窗分层尺寸变量（`common.css` `:root`）：按用途选用 `--modal-w-confirm`（简单确认保持紧凑）、`--modal-w-form`（普通设置表单）、`--modal-w-editor`（长文本编辑）、`--modal-w-reader` / `--modal-w-showcase`（图文阅读与沉浸展示），并用 `--modal-max-h`、`--modal-measure`（约 `44rem` 中文舒适行宽，与弹窗/图片宽度分离控制）与 `--modal-close-size`（桌面 `40px` / 手机 `44px`）统一响应横屏笔记本、外接大屏竖屏（`@media (orientation: portrait) and (min-width: 769px) and (min-height: 1000px)`）与手机窄屏；原生 `<dialog>` 须声明 `max-width: none` 防窄屏白白缩宽，单图展示与多图网格须区分，长内容优先单层内容区滚动且避免低矮的固定像素高度上限。
   - 聊天交互参考样本：消息更多菜单 `.msg-menu`、语音长按/右键浮层 `voice-favorite-action.js`（`.voice-favorite-menu`）、底部操作表 `.image-save-menu-overlay` / `.image-save-menu`、底部抽屉 `.toy-edit-sheet`、输入区加号菜单 `.plus-menu`。
 
 ---

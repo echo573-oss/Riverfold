@@ -865,9 +865,9 @@ body[data-theme="light"] .monitor-camera-snapshot summary { background:transpare
 @keyframes alarmPulse { from { box-shadow:0 0 20px rgba(245,158,11,0.3); } to { box-shadow:0 0 40px rgba(245,158,11,0.6); } }
 
 /* ── 礼物弹窗 ── */
-.gift-overlay { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.75); z-index:300; align-items:center; justify-content:center; opacity:0; transition:opacity 0.4s; }
+.gift-overlay { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.78); z-index:300; align-items:center; justify-content:center; padding:max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); overflow-y:auto; opacity:0; transition:opacity 0.4s; }
 .gift-overlay.show { display:flex; opacity:1; }
-.gift-scene { display:flex; flex-direction:column; align-items:center; transition:all 0.6s cubic-bezier(.4,0,.2,1); }
+.gift-scene { display:flex; flex-direction:column; align-items:center; width:100%; max-width:min(860px, calc(100vw - 32px)); transition:all 0.6s cubic-bezier(.4,0,.2,1); }
 .gift-scene.fly-away { transform:scale(0.1) translate(200px,-400px); opacity:0; }
 .gift-box-wrap { cursor:pointer; animation:giftBounceIn 0.8s cubic-bezier(.34,1.56,.64,1) both; display:flex; flex-direction:column; align-items:center; gap:12px; }
 .gift-box-wrap:hover .gift-box-svg { transform:scale(1.05); }
@@ -885,16 +885,28 @@ body[data-theme="light"] .monitor-camera-snapshot summary { background:transpare
 .confetti-circle { width:8px; height:8px; border-radius:50%; }
 .confetti-ribbon { width:4px; height:16px; border-radius:2px; }
 @keyframes confettiFall { 0%{transform:translate(0,0) rotate(0deg);opacity:1;} 30%{transform:translate(var(--x),var(--y)) rotate(var(--r));opacity:1;} 100%{transform:translate(var(--x),calc(var(--y) + 500px)) rotate(var(--r));opacity:0;} }
-.gift-reveal { flex-direction:column; align-items:center; gap:16px; max-width:360px; width:90%; }
-.gift-image-wrap { opacity:0; transform:scale(0.3); transition:all 0.6s cubic-bezier(.34,1.56,.64,1); cursor:pointer; border-radius:16px; overflow:hidden; box-shadow:0 8px 32px rgba(255,131,89,0.3); }
+.gift-reveal { flex-direction:column; align-items:center; gap:clamp(14px, 2.2dvh, 22px); width:min(860px, calc(100vw - 32px)); max-width:100%; }
+.gift-image-wrap { opacity:0; transform:scale(0.3); transition:all 0.6s cubic-bezier(.34,1.56,.64,1); cursor:pointer; max-width:100%; display:flex; justify-content:center; border-radius:18px; overflow:hidden; box-shadow:0 12px 42px rgba(255,131,89,0.34); }
 .gift-image-wrap.show { opacity:1; transform:scale(1); }
-.gift-image { width:100%; max-width:320px; display:block; border-radius:16px; }
-.gift-message-wrap { background:rgba(255,255,255,0.12); backdrop-filter:blur(12px); border-radius:12px; padding:16px 20px; opacity:0; transform:translateY(16px); transition:all 0.4s ease-out; }
+.gift-image { width:auto; max-width:min(820px, calc(100vw - 32px)); max-height:min(64dvh, 1080px); height:auto; object-fit:contain; display:block; border-radius:18px; }
+.gift-message-wrap { width:min(680px, 100%); background:rgba(255,255,255,0.13); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); border:1px solid rgba(255,255,255,0.12); border-radius:16px; padding:18px 24px; opacity:0; transform:translateY(16px); transition:all 0.4s ease-out; }
 .gift-message-wrap.show { opacity:1; transform:translateY(0); }
-.gift-message-text { color:#fff; font-size:15px; line-height:1.7; text-align:center; margin:0; }
-.gift-receive-btn { display:none; padding:12px 36px; border:none; border-radius:24px; background:linear-gradient(135deg,#ff8359,#ff6b9d); color:#fff; font-size:15px; font-weight:600; cursor:pointer; opacity:0; transform:translateY(12px); transition:all 0.4s ease-out; box-shadow:0 4px 16px rgba(255,107,157,0.4); }
+.gift-message-text { color:#fff; font-size:var(--modal-text-size, 17px); line-height:1.82; text-align:center; margin:0; overflow-wrap:anywhere; }
+.gift-receive-btn { display:none; min-height:46px; padding:12px 40px; border:none; border-radius:26px; background:linear-gradient(135deg,#ff8359,#ff6b9d); color:#fff; font-size:16px; font-weight:600; cursor:pointer; touch-action:manipulation; opacity:0; transform:translateY(12px); transition:all 0.4s ease-out; box-shadow:0 4px 16px rgba(255,107,157,0.4); }
 .gift-receive-btn.show { opacity:1; transform:translateY(0); }
 .gift-receive-btn:hover { transform:translateY(-2px); box-shadow:0 6px 20px rgba(255,107,157,0.5); }
+@media (max-height: 760px) and (min-width: 769px) {
+  .gift-image { max-height:50dvh; }
+  .gift-message-wrap { padding:14px 20px; }
+}
+@media (max-width: 600px) {
+  .gift-overlay { padding:max(12px, env(safe-area-inset-top)) 12px max(14px, env(safe-area-inset-bottom)); }
+  .gift-scene, .gift-reveal { width:calc(100vw - 24px); max-width:100%; }
+  .gift-image { max-width:100%; max-height:52dvh; border-radius:14px; }
+  .gift-image-wrap { border-radius:14px; }
+  .gift-message-wrap { padding:14px 18px; }
+  .gift-message-text { font-size:15.5px; line-height:1.78; }
+}
 
 /* ── 密语时刻面板 ── */
 .whisper-modal { max-width:400px; max-height:85vh; overflow-y:auto; }

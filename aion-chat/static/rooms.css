@@ -690,60 +690,74 @@ body[data-theme="light"] .rooms-topbar {
   position: fixed;
   inset: 0;
   z-index: 40;
-  background: rgba(5, 8, 22, 0.62);
+  background: rgba(5, 8, 22, 0.64);
   display: none;
   align-items: flex-end;
   justify-content: center;
   backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
 .rooms-overlay.show { display: flex; }
 @media (min-width: 680px) {
-  .rooms-overlay { align-items: center; padding: 18px; }
+  .rooms-overlay { align-items: center; padding: var(--modal-gutter, 20px); }
 }
 .rooms-modal {
   width: 100%;
-  max-width: 660px;
-  max-height: 90dvh;
+  max-width: 100%;
+  max-height: 94dvh;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 18px 18px 0 0;
+  border-radius: 20px 20px 0 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.36);
+  box-shadow: 0 22px 58px rgba(0, 0, 0, 0.38);
 }
 @media (min-width: 680px) {
-  .rooms-modal { border-radius: 18px; }
+  .rooms-modal {
+    width: min(820px, calc(100vw - 2 * var(--modal-gutter, 20px)));
+    max-width: 100%;
+    max-height: var(--modal-max-h, calc(100dvh - 36px));
+    border-radius: 20px;
+  }
 }
 .rooms-modal-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 14px 18px;
+  gap: 12px;
+  padding: 16px clamp(18px, 3.2vw, 32px);
   border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
 .rooms-modal-head h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: clamp(18px, 1.6vw, 22px);
+  line-height: 1.35;
   color: var(--text);
 }
 .rooms-modal-close {
   border: none;
   background: var(--surface2);
   color: var(--text2);
-  width: 30px;
-  height: 30px;
+  width: var(--modal-close-size, 40px);
+  height: var(--modal-close-size, 40px);
   border-radius: 50%;
-  font-size: 18px;
+  font-size: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   cursor: pointer;
+  touch-action: manipulation;
 }
 .rooms-modal-body {
-  padding: 16px 18px calc(20px + env(safe-area-inset-bottom));
+  padding: clamp(18px, 2.6dvh, 26px) clamp(18px, 3.6vw, 38px) calc(24px + env(safe-area-inset-bottom));
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .detail-meta-bar {
@@ -753,20 +767,20 @@ body[data-theme="light"] .rooms-topbar {
   flex-wrap: wrap;
 }
 .detail-expect-banner {
-  padding: 8px 12px;
+  padding: 10px 14px;
   border-radius: 10px;
   background: var(--surface2);
   color: var(--text2);
-  font-size: 12px;
+  font-size: 13px;
 }
 .detail-freeze-banner {
-  padding: 9px 12px;
+  padding: 10px 14px;
   border-radius: 10px;
   background: rgba(114, 157, 255, 0.14);
   border: 1px solid rgba(114, 157, 255, 0.34);
   color: var(--text);
-  font-size: 12px;
-  line-height: 1.55;
+  font-size: 13px;
+  line-height: 1.6;
 }
 .detail-freeze-banner.mutable {
   background: rgba(66, 184, 131, 0.12);
@@ -776,68 +790,69 @@ body[data-theme="light"] .rooms-topbar {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 7px 12px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface2);
   color: var(--accent);
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
   align-self: flex-start;
 }
 .detail-content {
-  font-size: 14px;
-  line-height: 1.82;
+  font-size: var(--modal-text-size, 16.5px);
+  line-height: 1.92;
   color: var(--text);
   word-break: break-word;
 }
 .detail-owner-actions {
   display: flex;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
 /* ── 留言板 ── */
 .comments-section {
   border-top: 1px solid var(--border);
-  padding-top: 12px;
+  padding-top: 16px;
+  width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 .comments-section h4 {
   margin: 0;
-  font-size: 13px;
+  font-size: 15px;
   color: var(--text);
 }
 .comment-item {
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--surface2);
-  padding: 9px 11px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 .comment-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text3);
 }
-.comment-author { font-weight: 700; color: var(--accent); font-size: 12px; }
+.comment-author { font-weight: 700; color: var(--accent); font-size: 13px; }
 .comment-edited { color: var(--text3); margin-left: 4px; }
 .comment-quote {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text3);
   padding-left: 8px;
   border-left: 2px solid var(--accent);
 }
 .comment-text {
-  font-size: 13px;
+  font-size: 15px;
   color: var(--text);
-  line-height: 1.6;
+  line-height: 1.74;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -850,8 +865,8 @@ body[data-theme="light"] .rooms-topbar {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
-  padding: 5px 10px;
+  font-size: 13px;
+  padding: 6px 12px;
   border-radius: 8px;
   background: rgba(107, 92, 255, 0.14);
   color: var(--text2);
@@ -860,17 +875,18 @@ body[data-theme="light"] .rooms-topbar {
 .comment-compose {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 .comment-compose textarea {
   width: 100%;
-  min-height: 68px;
+  min-height: 84px;
   border: 1px solid var(--border);
   background: var(--surface2);
   color: var(--text);
   border-radius: 10px;
-  padding: 8px 11px;
-  font-size: 13px;
+  padding: 10px 13px;
+  font-size: 15px;
+  line-height: 1.65;
   resize: vertical;
 }
 
@@ -878,10 +894,10 @@ body[data-theme="light"] .rooms-topbar {
 .form-row {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 .form-row label {
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--text2);
 }
@@ -893,11 +909,11 @@ body[data-theme="light"] .rooms-topbar {
   background: var(--surface2);
   color: var(--text);
   border-radius: 10px;
-  padding: 8px 11px;
-  font-size: 13px;
+  padding: 10px 13px;
+  font-size: 15px;
   font-family: inherit;
 }
-.form-row textarea { min-height: 150px; line-height: 1.68; resize: vertical; }
+.form-row textarea { min-height: clamp(180px, 34dvh, 420px); line-height: 1.8; resize: vertical; }
 .status-segment {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -953,25 +969,38 @@ body[data-theme="light"] .rooms-topbar {
 .modal-footer-btns {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
-  padding-top: 4px;
+  gap: 10px;
+  padding-top: 6px;
 }
 .btn-secondary {
+  min-height: 42px;
   border: 1px solid var(--border);
   background: var(--surface2);
   color: var(--text2);
   border-radius: 10px;
-  padding: 8px 15px;
-  font-size: 13px;
+  padding: 8px 18px;
+  font-size: 14px;
   cursor: pointer;
+  touch-action: manipulation;
 }
 .btn-primary {
+  min-height: 42px;
   border: none;
   background: var(--accent);
   color: #fff;
   border-radius: 10px;
-  padding: 8px 16px;
-  font-size: 13px;
+  padding: 8px 20px;
+  font-size: 14px;
   font-weight: 600;
   cursor: pointer;
+  touch-action: manipulation;
+}
+@media (max-width: 679px) {
+  .comment-compose textarea,
+  .form-row input[type="text"],
+  .form-row textarea,
+  .form-row select {
+    font-size: 16px;
+  }
+  .btn-secondary, .btn-primary { min-height: 44px; }
 }

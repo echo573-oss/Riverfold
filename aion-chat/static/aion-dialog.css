@@ -1,11 +1,11 @@
 /* ── 小家统一轻量弹窗（替代原生 alert / confirm / prompt） ── */
 .aion-modal-dialog {
   box-sizing: border-box;
-  width: min(400px, calc(100vw - 32px));
+  width: var(--modal-w-confirm, min(440px, calc(100vw - 32px)));
   max-width: none;
   max-height: calc(100dvh - 32px);
   margin: auto;
-  padding: 22px 22px 18px;
+  padding: 24px 26px 20px;
   border: 1px solid var(--border-strong, var(--border, rgba(160, 140, 150, 0.32)));
   border-radius: 20px;
   background: var(--surface, #fffaf6);
@@ -43,16 +43,16 @@ body[data-theme="dark"] .aion-modal-dialog,
 }
 
 .aion-modal-title {
-  margin: 0 0 8px;
-  font-size: 16px;
+  margin: 0 0 10px;
+  font-size: 17px;
   font-weight: 650;
   line-height: 1.4;
 }
 
 .aion-modal-message {
   margin: 0;
-  font-size: 14px;
-  line-height: 1.65;
+  font-size: 15px;
+  line-height: 1.72;
   color: var(--text2, inherit);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -69,7 +69,7 @@ body[data-theme="dark"] .aion-modal-dialog,
   background: var(--surface2, rgba(128, 128, 128, 0.08));
   color: var(--text, inherit);
   font: inherit;
-  font-size: 14px;
+  font-size: 15px;
   outline: none;
 }
 
@@ -82,18 +82,19 @@ body[data-theme="dark"] .aion-modal-dialog,
   display: flex;
   justify-content: flex-end;
   gap: 10px;
-  margin-top: 18px;
+  margin-top: 22px;
 }
 
 .aion-modal-actions button {
-  min-height: 38px;
-  padding: 0 18px;
+  min-height: 40px;
+  padding: 0 20px;
   border-radius: 10px;
   border: 1px solid var(--border, rgba(140, 140, 160, 0.32));
   font: inherit;
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 500;
   cursor: pointer;
+  touch-action: manipulation;
   transition: opacity 0.16s ease, background 0.16s ease, border-color 0.16s ease;
 }
 
@@ -118,4 +119,17 @@ body[data-theme="dark"] .aion-modal-dialog,
 
 .aion-modal-btn-confirm.is-danger {
   background: var(--danger, #cf222e);
+}
+
+@media (max-width: 600px) {
+  .aion-modal-dialog {
+    width: min(440px, calc(100vw - 24px));
+    padding: 22px 20px 18px;
+  }
+  .aion-modal-input {
+    font-size: 16px;
+  }
+  .aion-modal-actions button {
+    min-height: 44px;
+  }
 }

@@ -152,8 +152,8 @@
 }
 
 .doc-viewer-dialog {
-  width: min(760px, 100%);
-  max-height: min(84vh, 760px);
+  width: var(--modal-w-reader, min(920px, calc(100vw - 32px)));
+  max-height: var(--modal-max-h, calc(100dvh - 32px));
   display: flex;
   flex-direction: column;
   border-radius: 18px;
@@ -168,7 +168,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 14px 16px;
+  padding: 16px 22px;
   border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
 }
 
@@ -179,7 +179,7 @@
 
 .doc-viewer-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 16.5px;
   font-weight: 600;
   color: var(--text, inherit);
   white-space: nowrap;
@@ -202,14 +202,14 @@
 
 .doc-viewer-download,
 .doc-viewer-close {
-  min-height: 36px;
-  min-width: 36px;
-  padding: 0 12px;
+  min-height: 40px;
+  min-width: 40px;
+  padding: 0 14px;
   border-radius: 10px;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
   background: var(--surface2, rgba(255, 255, 255, 0.06));
   color: var(--text, inherit);
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 500;
   text-decoration: none;
   display: inline-flex;
@@ -221,7 +221,7 @@
 
 .doc-viewer-close {
   padding: 0;
-  font-size: 18px;
+  font-size: 20px;
 }
 
 .doc-viewer-download:hover,
@@ -232,7 +232,7 @@
 .doc-viewer-body {
   flex: 1 1 auto;
   overflow: auto;
-  padding: 16px 18px calc(18px + env(safe-area-inset-bottom, 0px));
+  padding: 20px 24px calc(22px + env(safe-area-inset-bottom, 0px));
   -webkit-overflow-scrolling: touch;
 }
 
@@ -241,8 +241,8 @@
   white-space: pre-wrap;
   word-break: break-word;
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  font-size: 13.5px;
-  line-height: 1.65;
+  font-size: 14.5px;
+  line-height: 1.72;
   color: var(--text, inherit);
 }
 

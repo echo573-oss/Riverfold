@@ -93,19 +93,19 @@ dialog.photo-dialog {
 #favoriteButton[aria-pressed="true"] { color:#ffb2c5; }
 #viewerMessage { text-align:center; font-size:12px; margin-bottom:12px; }
 #viewerMessage:empty { display:none; }
-.small-dialog { width:min(460px,92vw); max-height:88dvh; overflow:auto; overscroll-behavior:contain; padding:28px; border-radius:16px; }
+.small-dialog { max-width:none; width:var(--modal-w-form,min(560px,calc(100vw - 32px))); max-height:calc(100dvh - 32px); overflow:auto; overscroll-behavior:contain; padding:26px 28px; border-radius:18px; }
 .small-dialog h2 { font-size:21px; margin-bottom:14px; }
 .detail-heading-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; margin-bottom:14px; }
 .detail-heading-row h2 { margin:0; flex-shrink:0; }
-.photo-view-status { min-width:0; padding:4px 9px; border-radius:12px; background:var(--surface2); color:var(--text2); font-size:11px; line-height:1.5; overflow-wrap:anywhere; }
+.photo-view-status { min-width:0; padding:4px 9px; border-radius:12px; background:var(--surface2); color:var(--text2); font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
 .photo-view-status:empty { display:none; }
-.small-dialog p { font-size:13px; line-height:1.8; color:var(--text2); margin:12px 0 20px; }
+.small-dialog p { font-size:14.5px; line-height:1.82; color:var(--text2); margin:12px 0 20px; }
 .small-dialog label { margin-top:20px; }
-.small-dialog .hint { font-size:11px; }
+.small-dialog .hint { font-size:12px; }
 .small-dialog #detailMessage:empty { display:none; }
 .prompt-section { margin-top:22px; padding-top:18px; border-top:1px solid var(--border); }
-.prompt-section h3 { margin:0 0 10px; font-size:13px; font-weight:500; color:var(--text2); }
-.prompt-section pre { margin:0; max-height:32dvh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-size:13px; line-height:1.8; color:var(--text); user-select:text; -webkit-user-select:text; }
+.prompt-section h3 { margin:0 0 10px; font-size:13.5px; font-weight:500; color:var(--text2); }
+.prompt-section pre { margin:0; max-height:46dvh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-size:14px; line-height:1.82; color:var(--text); user-select:text; -webkit-user-select:text; }
 .dialog-actions { display:flex; justify-content:flex-end; gap:10px; margin-top:24px; }
 .file-picker { padding:18px; border:1px dashed var(--border); border-radius:12px; }
 .file-picker input { padding:0; border:0; font-size:12px; }
