@@ -3700,6 +3700,7 @@ class AmbientVoiceListenerRelease(BaseModel):
 
 class MsgUpdate(BaseModel):
     content: str
+    original: str | None = None
 
 
 class MsgEditResend(BaseModel):
@@ -4941,7 +4942,8 @@ async def delete_message(msg_id: str):
 
 @router.put("/messages/{msg_id}")
 async def update_message(msg_id: str, body: MsgUpdate):
-    """Save an AI text correction without invoking reply/command processing."""
+    """原位改正 AI 回复或管家私聊记录，不重放命令或删除后续。"""
+    notice = ""
     if not body.content.strip():
         raise HTTPException(status_code=400, detail="内容不能为空")
     import window_toc
@@ -4954,7 +4956,14 @@ async def update_message(msg_id: str, body: MsgUpdate):
         if not msg:
             await db.rollback()
             raise HTTPException(status_code=404, detail="消息不存在")
-        if msg["sender"] not in ("aion", "connor"):
+        if msg["sender"] == "user" and steward.designated(await scenes.roster(db, msg["room_id"])):
+            await scenes.check_room(db, msg["room_id"], "user", expected=scenes.DIRECT)
+            if body.original != msg["content"]:
+                await db.rollback()
+                raise HTTPException(409, "记录已变化，请刷新后再修改")
+            if body.content != msg["content"]:
+                notice = await steward.edit(db, msg, body.content)
+        elif msg["sender"] not in ("aion", "connor"):
             await db.rollback()
             raise HTTPException(status_code=400, detail="这里只能编辑 AI 回复")
         data = _chatroom_message_dict(msg)
@@ -4968,7 +4977,7 @@ async def update_message(msg_id: str, body: MsgUpdate):
     await broadcast_synced(manager, event)
     if toc_changed:
         await window_toc.notify_toc_updated("chatroom", data["room_id"])
-    return {"ok": True, "message": _mask_message_for_room(data)}
+    return {"ok": True, **({"notice": notice} if notice else {}), "message": _mask_message_for_room(data)}
 
 
 # ── 星标消息 ─────────────────────────────────────
@@ -5775,7 +5784,11 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
             return {"error": "only user messages can be edited"}
         room_id = orig["room_id"]
         await scenes.check_room(db, room_id, orig["sender"])
-        _require_direct_partner(await scenes.check_history(db, room_id))
+        current = await scenes.check_history(db, room_id)
+        _require_direct_partner(current)
+        if steward.designated(current):
+            await db.rollback()
+            raise HTTPException(409, "管家记录仅支持原位修改，请刷新页面")
         msg_created_at = orig["created_at"]
         resent_at = time.time()
         cur2 = await db.execute(

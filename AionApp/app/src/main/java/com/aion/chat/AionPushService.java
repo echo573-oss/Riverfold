@@ -2477,6 +2477,7 @@ public class AionPushService extends Service {
                     }
                     updateKeepAlive("在线 ✨");
                     fetchPendingMiBandCommands();
+                    fetchStewardReminders(gen);
                     syncAppSupervisionRuntimeConfig();
                     fetchPendingAppSupervisionCommands();
                     WidgetStateSyncClient.sync(AionPushService.this);
@@ -2951,6 +2952,10 @@ public class AionPushService extends Service {
                     break;
                 }
                 case "chatroom_msg_created": {
+                    if (StewardReminder.parse(data) != null) {
+                        offerStewardReminder(data, getHttpBase());
+                        break;
+                    }
                     FloatingChatService.deliver("chatroom_msg_created", data);
                     if (data != null) {
                         String sender = optNonNullString(data, "sender");
@@ -3374,6 +3379,59 @@ public class AionPushService extends Service {
         return data.optString(key, "");
     }
 
+    private void fetchStewardReminders(int generation) {
+        String base = getHttpBase();
+        if (base == null || base.isEmpty()) return;
+        new Thread(() -> {
+            try {
+                Request request = new Request.Builder().url(base + "/api/message-notifications/steward").build();
+                try (Response response = client.newCall(request).execute()) {
+                    if (!response.isSuccessful() || response.body() == null) return;
+                    JSONArray items = new JSONArray(response.body().string());
+                    for (int i = 0; i < items.length() && generation == wsGeneration.get(); i++) {
+                        offerStewardReminder(items.optJSONObject(i), base);
+                    }
+                }
+            } catch (Exception error) {
+                Log.w(TAG, "事务提醒补读未完成", error);
+            }
+        }, "steward-replay").start();
+    }
+
+    private void offerStewardReminder(JSONObject data, String base) {
+        StewardReminder reminder = StewardReminder.parse(data);
+        if (reminder == null || base == null || base.isEmpty()) return;
+        mainHandler.post(() -> WebViewActivity.checkVisibleRoom(reminder.room, visible -> {
+            if (!base.equals(getHttpBase())) return;
+            SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            String key = "seen_due:" + base;
+            String seen = reminder.mark(prefs.getString(key, ""));
+            if (seen == null) return;
+            if (!visible) {
+                NotificationManager nm = getSystemService(NotificationManager.class);
+                if (nm == null) return;
+                boolean channelEnabled = true;
+                if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    NotificationChannel channel = new NotificationChannel("steward", "事务提醒",
+                            NotificationManager.IMPORTANCE_DEFAULT);
+                    channel.setSound(null, null);
+                    channel.enableVibration(false);
+                    nm.createNotificationChannel(channel);
+                    NotificationChannel existing = nm.getNotificationChannel("steward");
+                    channelEnabled = existing == null || existing.getImportance() != NotificationManager.IMPORTANCE_NONE;
+                }
+                if (!StewardReminder.shouldPost(false, nm.areNotificationsEnabled(), channelEnabled)) return;
+                try {
+                    showNotif("steward", "事务提醒", "有一件事到时间了，点开查看", false, true, reminder.path());
+                } catch (SecurityException denied) {
+                    Log.w(TAG, "事务提醒通知权限未开启", denied);
+                    return;
+                }
+            }
+            prefs.edit().putString(key, seen).apply();
+        }));
+    }
+
     private void showIncomingAiMessageNotif(JSONObject data, String fallbackSender) {
         String title = PushServiceStartPolicy.messageNotificationTitle(
                 optNonNullString(data, "sender_name"),
@@ -3412,9 +3470,14 @@ public class AionPushService extends Service {
 
         Log.i(TAG, "NOTIFY " + title + ": " + text);
 
-        Intent i = new Intent(this, LauncherActivity.class);
+        boolean steward = "steward".equals(ch);
+        Intent i = new Intent(this, steward ? WebViewActivity.class : LauncherActivity.class);
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if (!path.isEmpty()) i.putExtra("url", getHttpBase() + path);
+        if (steward) {
+            i.putExtra(StewardReminder.EXTRA, path);
+            i.setData(android.net.Uri.parse("riverfold:" + path));
+        }
         PendingIntent pi = PendingIntent.getActivity(this, notifCounter, i,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
@@ -3437,7 +3500,8 @@ public class AionPushService extends Service {
             b.setFullScreenIntent(pi, true);  // 锁屏时亮屏弹出
         }
 
-        nm.notify(NOTIF_MSG_BASE + (notifCounter++ % 50), b.build());
+        if (steward) nm.notify(path, NOTIF_MSG_BASE, b.build());
+        else nm.notify(NOTIF_MSG_BASE + (notifCounter++ % 50), b.build());
     }
 
     // ══════════════════════════════════════════════════════════

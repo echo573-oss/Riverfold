@@ -176,3 +176,41 @@ test('Lumi 私聊沿用旧已读位置，红点和群聊分开，原群聊静音
   await flush();
   assert.deepEqual(page.sounds, ['/public/ringbell1.mp3']);
 });
+
+test('管家回执静默，到期卡仅在其他窗口提示一次，顶层 /chat 通过 iframe 判断可见，安卓交给原生通知', async () => {
+  const due = id => ({type: 'chatroom_msg_created', data: {sender: 'system', id, room_id: 'cr_7', created_at: 110}});
+  const page = fakePage();
+  page.window.crGetCurrentRoom = () => ({id: 'cr_7'});
+  page.api.onLiveEvent(due('cm_due_1'));
+  page.window.crGetCurrentRoom = () => ({id: 'other'});
+  page.api.onLiveEvent(due('cm_receipt_2'));
+  page.api.onLiveEvent(due('cm_99_sys'));
+  await flush();
+  assert.deepEqual(page.sounds, []);
+  page.api.onLiveEvent(due('cm_due_3'));
+  page.api.onLiveEvent(due('cm_due_3'));
+  await flush();
+  assert.equal(page.sounds.length, 1);
+
+  // 顶层 /chat 页本身没有 crGetCurrentRoom，子页面 /chatroom 嵌在可见 iframe 里。
+  const shell = fakePage();
+  const subFrame = {
+    dataset: { aionSubPageVisible: '1' },
+    offsetWidth: 390,
+    contentWindow: { document: { hidden: false }, crGetCurrentRoom: () => ({ id: 'cr_7' }) },
+  };
+  shell.window.document.querySelectorAll = sel => (sel === 'iframe' ? [subFrame] : []);
+  shell.api.onLiveEvent(due('cm_due_10'));
+  await flush();
+  assert.deepEqual(shell.sounds, []);
+  // 切出子页（aionSubPageVisible = '0'）后，到期卡应提示一次。
+  subFrame.dataset.aionSubPageVisible = '0';
+  shell.api.onLiveEvent(due('cm_due_11'));
+  await flush();
+  assert.equal(shell.sounds.length, 1);
+
+  const phone = fakePage({native:true});
+  phone.api.onLiveEvent(due('cm_due_4'));
+  await flush();
+  assert.deepEqual(phone.sounds, []);
+});

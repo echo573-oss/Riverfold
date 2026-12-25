@@ -29,7 +29,10 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       const page = await browser.newPage({ viewport: { width, height: 844 } });
       page.setDefaultTimeout(6000);
       const posted = [];
+      const puts = [];
       let managed = false;
+      let stewardMessages = [];
+      let conflictOnce = false;
       await page.routeWebSocket('**/*', () => {});
       await page.route('**/*', route => {
         const request = route.request();
@@ -41,6 +44,19 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
           if (fs.existsSync(file)) return route.fulfill({ path: file });
         }
         if (request.method() === 'POST') posted.push([key, request.postDataJSON?.() || null]);
+        if (request.method() === 'PUT' && key.startsWith('/api/chatroom/messages/')) {
+          const payload = request.postDataJSON();
+          puts.push([key, payload]);
+          if (conflictOnce) {
+            conflictOnce = false;
+            return route.fulfill({ status: 409, json: { detail: '记录已变化，请刷新后再修改' } });
+          }
+          const msgId = decodeURIComponent(key.split('/').pop());
+          const updated = { id: msgId, room_id: 'm', sender: 'user', content: payload.content,
+            created_at: 1700000001, attachments: [], starred: 0 };
+          stewardMessages = stewardMessages.map(item => item.id === msgId ? updated : item);
+          return route.fulfill({ json: { ok: true, notice: '已修改，待重新整理', message: updated } });
+        }
         if (key === '/api/chatroom/rooms/m/send') {
           if (request.postDataJSON().record_only) return route.fulfill({ contentType: 'text/event-stream', body: '' });
           const message = { id: 'cm_1_rabcdefabcdef', room_id: 'm', sender: MAN, content: '纸船漂远了。',
@@ -56,6 +72,7 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
         const json = key === '/api/chatroom/rooms' ? ROOMS.map(r => managed && r.id === 'm' ? { ...r, steward: true } : r)
           : key === '/api/chatroom/residents' ? [{ id: 'connor', name: '乙' }, { id: MAN, name: '小满' }]
           : key === '/api/chatroom/config' ? { ai_name: '甲', connor_name: '乙', user_name: '读者' }
+          : key === '/api/chatroom/rooms/m/messages' ? stewardMessages
           : key.endsWith('/messages') || ['/api/models', '/api/conversations'].includes(key) ? [] : {};
         return route.fulfill({ json });
       });
@@ -138,6 +155,30 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       await page.locator('#sendBtn').click();
       await page.getByText('已保存', { exact: true }).first().waitFor();
       assert.ok(posted.some(([key, body]) => key.endsWith('/m/send') && body?.record_only && body.content === '今天收到了卡'));
+
+      // 管家原位编辑：加载两条记录，编辑前一条走 PUT 并带 original，保留后续消息且不走 edit-resend。
+      stewardMessages = [
+        { id: 'cm_steward_1', room_id: 'm', sender: 'user', content: '今天收到了卡', created_at: 1700000001, attachments: [], starred: 0 },
+        { id: 'cm_steward_2', room_id: 'm', sender: 'user', content: '后续一条记录', created_at: 1700000002, attachments: [], starred: 0 },
+      ];
+      await page.goto('http://resident.test/chatroom?room=m');
+      await page.locator('[data-msg-id="cm_steward_1"]').waitFor();
+      await page.evaluate(() => editChatroomMsg('cm_steward_1'));
+      const saveBtn = page.locator('[data-msg-id="cm_steward_1"] .edit-save');
+      assert.equal(await saveBtn.innerText(), '保存修改');
+      await page.locator('#edit_cm_steward_1').fill('今天收到了新卡');
+      conflictOnce = true;
+      await saveBtn.click();
+      await page.getByText('记录已变化，请刷新后再修改').first().waitFor();
+      assert.equal(await page.locator('#edit_cm_steward_1').isDisabled(), false);
+      await saveBtn.click();
+      await page.getByText('已修改，待重新整理').first().waitFor();
+      assert.ok(puts.some(([key, body]) => key === '/api/chatroom/messages/cm_steward_1'
+        && body.content === '今天收到了新卡' && body.original === '今天收到了卡'));
+      assert.equal(posted.some(([key]) => key.includes('edit-resend')), false);
+      assert.match(await page.locator('[data-msg-id="cm_steward_1"]').innerText(), /今天收到了新卡/);
+      assert.match(await page.locator('[data-msg-id="cm_steward_2"]').innerText(), /后续一条记录/);
+
       await page.evaluate(() => selectRoom('d'));
       assert.equal(await mode.isVisible(), false);
       await page.close();
