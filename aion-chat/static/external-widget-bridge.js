@@ -32,7 +32,7 @@
       return `
         <div class="ext-widget-target" data-idx="${idx}">
           <div class="ext-widget-row">
-            <input class="form-input" type="text" data-field="label" value="${escapeText(t.label)}" placeholder="显示名称（如 我的手机）">
+            <input class="form-input" type="text" data-field="label" value="${escapeText(t.label)}" placeholder="显示名称（如 知的手机 / 敏的手机）">
             <input class="form-input" type="text" data-field="channel_id" value="${escapeText(t.channel_id || 'widget:aion')}" placeholder="频道（如 widget:aion）">
           </div>
           <div class="ext-widget-row">

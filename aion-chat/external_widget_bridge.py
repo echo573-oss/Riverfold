@@ -39,14 +39,14 @@ def _default_config() -> dict[str, Any]:
         "targets": [
             {
                 "id": "zhi",
-                "label": "我的手机",
+                "label": "知的手机",
                 "device_id": "",
                 "channel_id": "widget:aion",
                 "ai_auto_enabled": True,
             },
             {
                 "id": "husband",
-                "label": "老公的手机",
+                "label": "敏的手机",
                 "device_id": "",
                 "channel_id": "widget:aion",
                 "ai_auto_enabled": False,
@@ -210,7 +210,7 @@ def build_external_widget_prompt(actor_id: str) -> str:
         "[外部手机桌面小纸条]",
         f"当前允许自动推送的手机：{labels}。",
         "想把一句温暖或有趣的短话送到对方外屏桌面小纸条时，可在回复末尾输出【桌面小纸条:内容】"
-        "（仅一句话，自然不滥用；多台手机均开启自动推送时可用【桌面小纸条:目标名|内容】指定对象）。",
+        "（中文尽量控制在 60 字以内、英文 120 字符以内，自然不滥用；多台手机均开启自动推送时可用【桌面小纸条:目标名|内容】指定对象）。",
         "系统会自动拦截并发送，不会在聊天正文显示该标记。",
     ])
 

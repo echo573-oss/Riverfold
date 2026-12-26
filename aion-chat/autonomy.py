@@ -563,6 +563,19 @@ async def _resolve_actor_timeline_kwargs(actor: str) -> dict:
     return {"room_id": await _latest_group_room_id(actor)}
 
 
+def _append_external_widget_ability(messages: list[dict], actor: str) -> None:
+    try:
+        from capabilities import is_capability_enabled
+        if not is_capability_enabled("external_widget_bridge"):
+            return
+        from external_widget_bridge import build_external_widget_prompt
+        prompt = build_external_widget_prompt(actor)
+        if prompt:
+            messages.append({"role": "system", "content": prompt})
+    except Exception:
+        pass
+
+
 async def _actor_context(actor: str, limit: int = 30, *, include_history: bool = True) -> list[dict]:
     residents.require_actor(actor)
     wb = load_worldbook()
@@ -578,6 +591,7 @@ async def _actor_context(actor: str, limit: int = 30, *, include_history: bool =
         )
         if not include_history:
             return messages
+        _append_external_widget_ability(messages, actor)
         timeline_kwargs = await _resolve_actor_timeline_kwargs("aion")
         timeline = await fetch_merged_timeline("aion", limit, **timeline_kwargs)
         messages.extend(render_merged_timeline(
@@ -602,6 +616,7 @@ async def _actor_context(actor: str, limit: int = 30, *, include_history: bool =
     )
     if not include_history:
         return messages
+    _append_external_widget_ability(messages, actor)
     timeline_kwargs = await _resolve_actor_timeline_kwargs("connor")
     timeline = await fetch_merged_timeline("connor", limit, **timeline_kwargs)
     messages.extend(render_merged_timeline(

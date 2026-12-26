@@ -72,8 +72,8 @@ class ExternalWidgetBridgeTests(unittest.IsolatedAsyncioTestCase):
             "server_url": "http://127.0.0.1:8765",
             "token": "tok_abc",
             "targets": [
-                {"id": "zhi", "label": "我的手机", "device_id": "dev_zhi", "channel_id": "widget:aion", "ai_auto_enabled": True},
-                {"id": "husband", "label": "老公的手机", "device_id": "dev_husb", "channel_id": "widget:aion", "ai_auto_enabled": False},
+                {"id": "zhi", "label": "知的手机", "device_id": "dev_zhi", "channel_id": "widget:aion", "ai_auto_enabled": True},
+                {"id": "husband", "label": "敏的手机", "device_id": "dev_husb", "channel_id": "widget:aion", "ai_auto_enabled": False},
             ],
         })
 
@@ -93,9 +93,9 @@ class ExternalWidgetBridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sent_deliveries[0]["target_device_id"], "dev_zhi")
             self.assertEqual(sent_deliveries[0]["channel_id"], "widget:aion")
 
-            # 3) 即使 AI 显式写老公手机，只要 ai_auto_enabled=False 就拒绝发送
+            # 3) 即使 AI 显式写敏的手机，只要 ai_auto_enabled=False 就拒绝发送
             sent_deliveries.clear()
-            cleaned3 = await bridge.process_external_widget_commands("【桌面小纸条:老公的手机|不该发出去】你好", "connor", http_client=client)
+            cleaned3 = await bridge.process_external_widget_commands("【桌面小纸条:敏的手机|不该发出去】你好", "connor", http_client=client)
             self.assertEqual(cleaned3, "你好")
             self.assertEqual(len(sent_deliveries), 0)
 
@@ -120,8 +120,8 @@ class ExternalWidgetBridgeTests(unittest.IsolatedAsyncioTestCase):
             "server_url": "http://127.0.0.1:8765",
             "token": "tok_dual",
             "targets": [
-                {"id": "zhi", "label": "我的手机", "device_id": "dev_zhi", "channel_id": "widget:aion", "ai_auto_enabled": True},
-                {"id": "husband", "label": "老公的手机", "device_id": "dev_husb", "channel_id": "widget:couple", "ai_auto_enabled": False},
+                {"id": "zhi", "label": "知的手机", "device_id": "dev_zhi", "channel_id": "widget:aion", "ai_auto_enabled": True},
+                {"id": "husband", "label": "敏的手机", "device_id": "dev_husb", "channel_id": "widget:couple", "ai_auto_enabled": False},
             ],
         })
 
@@ -158,8 +158,8 @@ class ExternalWidgetBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "server_url": "http://192.168.3.162:8765",
                 "token": "tok_secret_1234",
                 "targets": [
-                    {"id": "zhi", "label": "我的手机", "device_id": "dev_1", "channel_id": "widget:aion", "ai_auto_enabled": True},
-                    {"id": "husband", "label": "老公的手机", "device_id": "dev_2", "channel_id": "widget:aion", "ai_auto_enabled": True},
+                    {"id": "zhi", "label": "知的手机", "device_id": "dev_1", "channel_id": "widget:aion", "ai_auto_enabled": True},
+                    {"id": "husband", "label": "敏的手机", "device_id": "dev_2", "channel_id": "widget:aion", "ai_auto_enabled": True},
                 ],
             },
         )
@@ -174,6 +174,36 @@ class ExternalWidgetBridgeTests(unittest.IsolatedAsyncioTestCase):
             "嗯嗯好的【桌面小纸条:测试剥离】", "aion"
         )
         self.assertEqual(out, "嗯嗯好的")
+
+    def test_default_labels_prompt_length_and_autonomy_injection(self) -> None:
+        default_cfg = bridge.public_bridge_config()
+        self.assertEqual([t["label"] for t in default_cfg["targets"]], ["知的手机", "敏的手机"])
+
+        bridge.save_bridge_config({
+            "enabled": True,
+            "server_url": "http://127.0.0.1:8765",
+            "token": "tok_auto",
+            "targets": [
+                {"id": "zhi", "label": "知的手机", "device_id": "dev_zhi", "channel_id": "widget:aion", "ai_auto_enabled": True},
+                {"id": "husband", "label": "敏的手机", "device_id": "dev_min", "channel_id": "widget:aion", "ai_auto_enabled": False},
+            ],
+        })
+        import autonomy
+
+        capabilities.set_capability_enabled("external_widget_bridge", False)
+        msgs_off: list[dict] = []
+        autonomy._append_external_widget_ability(msgs_off, "aion")
+        self.assertEqual(msgs_off, [])
+
+        capabilities.set_capability_enabled("external_widget_bridge", True)
+        msgs_on: list[dict] = []
+        autonomy._append_external_widget_ability(msgs_on, "aion")
+        self.assertEqual(len(msgs_on), 1)
+        self.assertEqual(msgs_on[0]["role"], "system")
+        self.assertIn("60 字以内", msgs_on[0]["content"])
+        self.assertIn("120 字符以内", msgs_on[0]["content"])
+        self.assertIn("知的手机", msgs_on[0]["content"])
+        self.assertNotIn("敏的手机", msgs_on[0]["content"])
 
 
 if __name__ == "__main__":
