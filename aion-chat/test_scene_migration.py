@@ -244,6 +244,29 @@ class SwitchedSourceTests(IsolatedDb):
         self.assertEqual([("新线",)], self.rows(
             "SELECT model FROM chatroom_members WHERE room_id='g1' AND member_id=?", (r.COMPANION,)))
 
+    def test_resident_effort_routes_uses_override_and_skips_legacy(self):
+        from types import SimpleNamespace
+        from routes import chatroom as routes
+        new_id = "6f1f6b1e-2d1c-4a5e-9b3c-1e2f3a4b5c6d"
+        other_id = "7f1f6b1e-2d1c-4a5e-9b3c-1e2f3a4b5c6d"
+        missing_id = "8f1f6b1e-2d1c-4a5e-9b3c-1e2f3a4b5c6d"
+        roster = SimpleNamespace(current=(
+            SimpleNamespace(member=scenes.OWNER, model=""),
+            SimpleNamespace(member=r.PRIMARY, model="aion-line"),
+            SimpleNamespace(member=r.COMPANION, model="connor-line"),
+            SimpleNamespace(member=new_id, model="override-line"),
+            SimpleNamespace(member=other_id, model=""),
+            SimpleNamespace(member=missing_id, model=""),
+        ))
+        def fake_history(member_id):
+            if member_id == missing_id:
+                raise r.IdentityError()
+            return SimpleNamespace(route="default-line" if member_id == other_id else "ignored-line")
+        fake_dir = SimpleNamespace(history=fake_history)
+        with patch.object(r, "DIRECTORY", fake_dir):
+            self.assertEqual(routes._resident_effort_routes(roster), ["override-line", "default-line"])
+            self.assertEqual(routes._resident_effort_routes(None), [])
+
     async def test_old_version_slot_writes_are_translated_into_members(self):
         con = sqlite3.connect(self.db_path)
         con.execute("UPDATE chatroom_rooms SET connor_model='旧版写入' WHERE id='g2'")

@@ -4524,6 +4524,24 @@ async def _legacy_fields_or_blank(db, room_id: str) -> dict:
             "members": [{"id": key, "name": labels[key]} for key in seen]}
 
 
+def _resident_effort_routes(current_roster: scenes.Roster | None) -> list[str]:
+    """当前在场新居民的实际线路键（房间覆盖优先），供房间设置判断推理强度档位；不因无效线路报错。"""
+    if current_roster is None:
+        return []
+    keys: list[str] = []
+    for stint in current_roster.current:
+        if stint.member == scenes.OWNER or stint.member in residents.LEGACY_IDS:
+            continue
+        try:
+            rec = residents.DIRECTORY.history(stint.member)
+        except residents.IdentityError:
+            rec = None
+        key = (stint.model or (rec.route if rec else "") or "").strip()
+        if key and key not in keys:
+            keys.append(key)
+    return keys
+
+
 @router.get("/rooms/{room_id}/settings")
 async def get_room_settings(room_id: str):
     """One RTT for the setting panel's authoritative room and global values."""
@@ -4542,6 +4560,7 @@ async def get_room_settings(room_id: str):
     room = _room_with_model_defaults({**dict(row), **fields}, cfg)
     room["context_limit"] = room.get("context_minutes", 30)
     room = _attach_group_metadata(room, cur_roster)
+    room["resident_effort_routes"] = _resident_effort_routes(cur_roster)
     public_cfg = _public_chatroom_config({
         **cfg,
         "aion_model": room["aion_model"],
@@ -4613,6 +4632,7 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
             {**dict(row_after), **await _legacy_fields_or_blank(db, room_id)}, cfg)
         room["context_limit"] = room.get("context_minutes", 30)
         room = _attach_group_metadata(room, cur_roster)
+        room["resident_effort_routes"] = _resident_effort_routes(cur_roster)
         public_cfg = _public_chatroom_config({
             **cfg,
             "aion_model": room["aion_model"],

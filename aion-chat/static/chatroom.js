@@ -5979,18 +5979,25 @@ function crCurrentSettingsConfig() {
   };
 }
 
-function crModelEffort(reset = false) {
+function crModelEffort(reset = false, room = typeof currentRoom !== 'undefined' ? currentRoom : null) {
   const field = document.getElementById('fieldAi302Effort');
   if (!field) return;
-  const ids = document.getElementById('fieldAionModel').style.display === 'none'
-    ? ['setConnorModel'] : ['setAionModel', 'setConnorModel'];
-  const rows = ids.map(id => chatroomModels.find(m => m.key === document.getElementById(id).value));
+  const chatOnly = typeof crRoomAccess === 'function' && crRoomAccess(room) === 'chat';
+  const speakers = Array.isArray(room?.current_speakers) ? room.current_speakers.map(m => m?.id) : null;
+  const ids = chatOnly ? [] : (
+    document.getElementById('fieldAionModel')?.style.display === 'none'
+      ? ['setConnorModel']
+      : ['setAionModel', 'setConnorModel'].filter(id => !speakers || speakers.includes(id === 'setAionModel' ? 'aion' : 'connor'))
+  );
+  const residentRoutes = Array.isArray(room?.resident_effort_routes) ? room.resident_effort_routes : [];
+  const modelKeys = [...ids.map(id => document.getElementById(id)?.value), ...residentRoutes].filter(Boolean);
+  const rows = modelKeys.map(key => chatroomModels.find(m => m.key === key));
   const native = rows.find(m => m?.provider === '302.ai');
   const mixed = native && rows.some(m => m && m.provider !== '302.ai');
   document.getElementById('fieldReasoningEffort').style.display = native && !mixed ? 'none' : '';
   field.style.display = native ? '' : 'none';
   const cache = document.getElementById('setFableCache');
-  const fable = rows.find(m => m?.fable_cache);
+  const fable = !chatOnly && rows.find(m => m?.fable_cache);
   document.getElementById('fieldFableCache').style.display = fable ? '' : 'none';
   if (reset || !cache.dataset.initial) cache.value = cache.dataset.initial = fable?.fable_cache || '';
   const el = document.getElementById('setAi302Effort');
@@ -6037,8 +6044,11 @@ function crPopulateSettings(room, cfg = {}) {
   document.getElementById('fieldAiRounds').style.display = isConnor1v1 ? 'none' : '';
   document.getElementById('fieldReplyOrder').style.display = isConnor1v1 ? 'none' : '';
   document.getElementById('fieldAionModel').style.display = isConnor1v1 ? 'none' : '';
+  if (typeof currentRoom !== 'undefined' && currentRoom?.id === room.id && Array.isArray(room.resident_effort_routes)) {
+    currentRoom.resident_effort_routes = room.resident_effort_routes;
+  }
   document.getElementById('setAi302Effort').dataset.windowEffort = cfg.ai302_effort || '';
-  crModelEffort(true);
+  crModelEffort(true, room);
   document.getElementById('fieldAionVoice').style.display = isConnor1v1 ? 'none' : '';
   const crossToggle = document.getElementById('setIncludeCrossMessages');
   if (crossToggle) crossToggle.checked = room?.include_cross_messages !== false;
@@ -6079,6 +6089,9 @@ async function openSettings() {
     const result = await api(`/rooms/${roomId}/settings`, { timeoutMs: 10000 });
     if (crSettingsLoadingRoomId !== roomId || currentRoom?.id !== roomId) return;
     crSaveSettingsSnapshot(result.room, result.config);
+    if (Array.isArray(result.room?.resident_effort_routes)) {
+      currentRoom.resident_effort_routes = result.room.resident_effort_routes;
+    }
     if (!crSettingsDirtyAt || crSettingsDirtyAt <= openStartedAt) {
       crPopulateSettings(result.room, result.config);
     }
@@ -6457,6 +6470,17 @@ async function saveSettings() {
       result = { ok: true, ...checked };
     }
 
+    for (const [field, value] of [['reasoning_effort', nextReasoningEffort], ['ai302_effort', next302.ai302_effort]]) {
+      if (!value || (field === 'reasoning_effort' && value === initialEffort)) continue;
+      const response = await fetch('/api/settings/siwc_reasoning_effort', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: 'room', window_id: roomId, native: field === 'ai302_effort', reasoning_effort: value }),
+      });
+      if (!response.ok) throw new Error('推理强度未保存');
+      if (result.config) result.config[field] = value;
+      if (result.room) result.room[field] = value;
+    }
+
     if (!chatOnly) {
       chatroomModel = result.config?.aion_model || nextAionModel;
       chatroomConnorModel = result.config?.connor_model || nextConnorModel;
@@ -6469,16 +6493,6 @@ async function saveSettings() {
         for (const row of chatroomModels) {
           if (row.fable_cache && next302.fable_cache) row.fable_cache = next302.fable_cache;
         }
-      }
-      for (const [field, value] of [['reasoning_effort', nextReasoningEffort], ['ai302_effort', next302.ai302_effort]]) {
-        if (!value || (field === 'reasoning_effort' && value === initialEffort)) continue;
-        const response = await fetch('/api/settings/siwc_reasoning_effort', {
-          method: 'PUT', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ scope: 'room', window_id: roomId, native: field === 'ai302_effort', reasoning_effort: value }),
-        });
-        if (!response.ok) throw new Error('推理强度未保存');
-        if (result.config) result.config[field] = value;
-        if (result.room) result.room[field] = value;
       }
       if (nextCodexVerbosity && ['low', 'medium', 'high'].includes(nextCodexVerbosity)) {
         localStorage.setItem('aion_codex_verbosity', nextCodexVerbosity);

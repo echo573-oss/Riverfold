@@ -12,7 +12,7 @@
 <meta name="theme-color" content="#261F1B">
 <link rel="stylesheet" href="/static/chat-shared.css?v=20261225-3300a4">
 <link rel="stylesheet" href="/static/chat-song.css?v=20261225-fd2d30">
-<link rel="stylesheet" href="/static/chatroom.css?v=20261225-80e6f8">
+<link rel="stylesheet" href="/static/chatroom.css?v=20261226-d034f1">
 <link rel="stylesheet" href="/static/group-chat-upgrade.css?v=20261225-bee369">
 <link rel="stylesheet" href="/static/xhs-share-card.css?v=20261203-a9d8d4">
 <link rel="stylesheet" href="/static/chat-quota.css?v=20261203-49e330">
@@ -297,7 +297,7 @@
           <select id="setConnorModel" onchange="crModelEffort()"></select>
         </div>
         </div>
-        <div class="settings-inline-row" data-full-access-only>
+        <div class="settings-inline-row" id="rowReasoningEffort">
           <div class="field" id="fieldReasoningEffort">
             <label for="setReasoningEffort">推理强度</label>
             <select id="setReasoningEffort">
@@ -317,6 +317,8 @@
               <option value="max">最高</option>
             </select>
           </div>
+        </div>
+        <div class="settings-inline-row" data-full-access-only>
           <div class="field" id="fieldFableCache" style="display:none">
             <label for="setFableCache">提示缓存</label>
             <select id="setFableCache">
@@ -768,7 +770,7 @@
   </div>
 
   <script src="/static/group-chat-upgrade.js?v=20261224-2dbecf"></script>
-  <script src="/static/chatroom.js?v=20261226-c51df4"></script>
+  <script src="/static/chatroom.js?v=20261226-b630a8"></script>
 <link rel="stylesheet" href="/static/mcp-approval.css?v=20261108-15602e">
 <script src="/static/mcp-approval.js?v=20261108-e40ead"></script>
 <script>window.McpApprovalUI.start(() => ({scope_type:'chatroom', scope_id:currentRoom?.id || ''}));</script>

@@ -231,6 +231,9 @@ test('residents share the companion styles and Lumi-only entries fold with one r
     assert.match(tag, /data-full-access-only/, entry);
   }
   assert.match(html, /id="chatroomLabPane"[^>]*data-full-access-only/);
+  assert.match(html, /<div class="settings-inline-row" id="rowReasoningEffort">/);
+  assert.doesNotMatch(html.match(/<div class="settings-inline-row" id="rowReasoningEffort">/)[0], /data-full-access-only/);
+  assert.match(html, /<div class="settings-inline-row" data-full-access-only>\s*<div class="field" id="fieldFableCache"/);
   for (const section of ['settings-model-row', 'ambient-voice-settings']) {
     assert.match(html, new RegExp(`class="settings-inline-row ${section}"[^>]*data-full-access-only|class="settings-section-compact ${section}"[^>]*data-full-access-only`));
   }
@@ -244,7 +247,7 @@ test('offline cache skips resident direct rooms and expanded rooms', () => {
   assert.equal(ctx.crSupportsOfflineCache({ id: 'g', type: 'group', members: [{ id: 'user' }, { id: 'aion' }, { id: 'connor' }] }), true);
 });
 
-test('saving settings in a resident direct room only patches context_limit', async () => {
+test('saving settings in a resident direct room only patches context_limit and per-window effort', async () => {
   const apiCalls = [];
   const fetchCalls = [];
   const nodes = {
@@ -289,8 +292,72 @@ test('saving settings in a resident direct room only patches context_limit', asy
   );
   await ctx.saveSettings();
   assert.deepEqual(apiCalls, [['/rooms/man/settings', { context_limit: 50 }]]);
-  assert.deepEqual(fetchCalls, []);
+  assert.deepEqual(
+    fetchCalls.map(([url, opts]) => [url, JSON.parse(opts.body)]),
+    [
+      ['/api/settings/siwc_reasoning_effort', { scope: 'room', window_id: 'man', native: false, reasoning_effort: 'high' }],
+      ['/api/settings/siwc_reasoning_effort', { scope: 'room', window_id: 'man', native: true, reasoning_effort: 'high' }],
+    ],
+  );
   assert.equal(ctx.currentRoom.context_limit, 50);
+  assert.equal(ctx.currentRoom.reasoning_effort, 'high');
+  assert.equal(ctx.currentRoom.ai302_effort, 'high');
+});
+
+test('crModelEffort follows resident_effort_routes for direct and expanded rooms without exposing fable cache', () => {
+  const nodes = {
+    fieldAionModel: { style: { display: '' } },
+    setAionModel: { value: 'std' },
+    setConnorModel: { value: 'std' },
+    fieldReasoningEffort: { style: { display: '' } },
+    fieldAi302Effort: { style: { display: 'none' } },
+    fieldFableCache: { style: { display: 'none' } },
+    setFableCache: { value: '', dataset: {} },
+    setAi302Effort: { value: '', dataset: { windowEffort: 'max' } },
+  };
+  const ctx = {
+    currentRoom: null,
+    chatroomModels: [
+      { key: 'std', provider: 'siwc' },
+      { key: 'native', provider: '302.ai', ai302_effort: 'high', fable_cache: '5m' },
+    ],
+    document: { getElementById: id => nodes[id] || null },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    block('function crIsResident', 'function crCanRateAiMsg')
+    + block('function crModelEffort(', 'function crPopulateSettings('),
+    ctx,
+  );
+  // 新居民单聊绑定 302.ai：仅显示 302.AI 推理强度，不露出提示缓存。
+  ctx.crModelEffort(true, { ...DIRECT, resident_effort_routes: ['native'] });
+  assert.equal(nodes.fieldReasoningEffort.style.display, 'none');
+  assert.equal(nodes.fieldAi302Effort.style.display, '');
+  assert.equal(nodes.fieldFableCache.style.display, 'none');
+  assert.equal(nodes.setAi302Effort.value, 'max');
+  // 新居民单聊绑定普通线路：仅显示常规推理强度。
+  ctx.crModelEffort(true, { ...DIRECT, resident_effort_routes: ['std'] });
+  assert.equal(nodes.fieldReasoningEffort.style.display, '');
+  assert.equal(nodes.fieldAi302Effort.style.display, 'none');
+  // 扩员群聊（原成员普通线路 + 新居民 302.ai）：两组都显示。
+  ctx.crModelEffort(true, {
+    id: 'exp', type: 'group',
+    current_speakers: [{ id: 'aion' }, { id: MAN }],
+    resident_effort_routes: ['native'],
+  });
+  assert.equal(nodes.fieldReasoningEffort.style.display, '');
+  assert.equal(nodes.fieldAi302Effort.style.display, '');
+  assert.equal(nodes.fieldFableCache.style.display, '');
+  // 纯新居民群聊：忽略未在场原成员下拉框的值。
+  nodes.setAionModel.value = 'native';
+  nodes.setConnorModel.value = 'native';
+  ctx.crModelEffort(true, {
+    id: 'only-new', type: 'group',
+    current_speakers: [{ id: MAN }],
+    resident_effort_routes: ['std'],
+  });
+  assert.equal(nodes.fieldReasoningEffort.style.display, '');
+  assert.equal(nodes.fieldAi302Effort.style.display, 'none');
 });
 
 test('reading companion skips resident direct and expanded rooms when selecting Lumi/group targets', async () => {
