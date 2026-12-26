@@ -110,6 +110,7 @@
     - `scripts/guard-baseline.json` 残留 1 条已删除的旧 `_generate_connor_reply` 副本对应的失效 `identity_branch` 欠账记录（实测命中欠账已从 589 降至 588），后续整理基线时顺手清理；
     - `test_room_direct_reply.py::SingleReplyCoreTests` 当前运行于 `-Profile fast` 并检查 5 个高层管线辅助函数，未在 `guard-check.py --staged` 中拦截新增函数直接调用 `stream_ai`/`_stream_connor_model`，后续按需补强；`test_chat_stream_safety.py` 夹具 `env` 中残留未用的 `'room'` 与 `'connor_messages'` 键可顺手清理。
   - **剩余已知基线失败与存量 JS 测试格式待迁（未改断言，待对应业务域核实）**：
+    - **聊天室回复失败专项夹具维护**（独立事项，不并入居民 C2）：`test_chatroom_reply_failure_ui.js` 的「失败保留原文并允许编辑」「原生最终回复接替卡住的流」「编辑失败轮次先等停止」三例在主线与 C 批同样失败，分别缺少文本域 `dataset`、`crSupportsOfflineCache` 替身、`currentRoom` 上下文。后续单独补齐夹具并原样复跑行为断言，不以放宽断言消绿。
     - `test_idle_autonomy_actions.py`（3 例既有基线失败，在干净 `f4dc5ba` 与 `9e0ce61` 均原样复现，本次独立复审补登）：`test_aion_private_idle_message_saves_link_preview_attachments`（`_FakeCursor` 缺 `rowcount`，`insert_private_message` 校验写入行数报 `AttributeError`）、`test_action_selection_returns_complete_chat_text_without_clipping`（提示词文案断言漂移）、`test_selecting_peer_chat_requires_no_opening_text`（返回值新增 `outcome`/`available_actions` 等字段）。
     - `test_prompt_optimizations.py::test_private_memory_search_uses_transcript_note_and_labeled_timeline`（断言 `transcript_notes` 数为 1，实测 0，疑为私聊记忆检索上下文构造变更）。
     - `test_relay_provider_errors.py::test_custom_openai_sends_standard_chat_completions_payload`（实际载荷含 `stream_options: {'include_usage': True}`，需确认是否更新契约期望）。
