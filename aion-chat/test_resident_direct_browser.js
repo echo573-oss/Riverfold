@@ -34,6 +34,8 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       const projectDirect = () => ({ ...ROOMS[1], steward: managed, legacy_scene: false, member_version: 1,
         resident_direct: residentLine, resident_effort_routes: [residentLine.model || residentLine.default_route] });
       let rejectRoute = false;
+      let digestResult;
+      let unblockDigest;
       let managed = false;
       let stewardMessages = [];
       let conflictOnce = false;
@@ -72,6 +74,12 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
             { type: 'resident_done', message, sender: MAN },
             { type: 'done' },
           ]) });
+        }
+        if (key === '/api/chatroom/rooms/m/digest' && request.method() === 'POST') {
+          if (unblockDigest) return new Promise(resolve => {
+            unblockDigest = () => resolve(route.fulfill({ json: digestResult }));
+          });
+          return route.fulfill({ json: digestResult });
         }
         if (key === '/api/chatroom/rooms/m/members/' + MAN && request.method() === 'PATCH') {
           if (rejectRoute) return route.fulfill({ status: 400, json: { detail: '线路不可用' } });
@@ -167,7 +175,35 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       assert.equal(await page.locator('#fieldReasoningEffort').isVisible(), true);
       await page.evaluate(() => { closeSettings(); return openSettings(); });
       assert.equal(await line.inputValue(), '');
-      await page.evaluate(() => closeSettings());
+
+      const digest = page.locator('#residentDigestBtn');
+      await page.evaluate(() => { window.digestNotices = []; toast = msg => digestNotices.push(msg); });
+      for (const [outcome, notice] of [
+        [{ ok: true, processed: 0, created: 0 }, '暂无需要整理的新消息'],
+        [{ ok: true, processed: 2, created: 0 }, '整理完成，没有新增记忆'],
+        [{ ok: true, processed: 2, created: 1 }, '整理完成，新增 1 条记忆'],
+        [{ ok: false, message: '整理失败：测试错误' }, '整理失败：测试错误'],
+        [undefined, '未收到整理结果'],
+      ]) {
+        digestResult = { residents: { [MAN]: outcome } };
+        await digest.click();
+        await page.waitForFunction(text => window.digestNotices.at(-1) === text, notice);
+      }
+
+      unblockDigest = true;
+      digestResult = { residents: { [MAN]: { ok: true, processed: 3, created: 2 } } };
+      const digestRequests = () => posted.filter(([key]) => key.endsWith('/digest')).length;
+      const before = digestRequests();
+      await digest.click();
+      assert.equal(await digest.isDisabled(), true);
+      await page.evaluate(() => { triggerDigest(); closeSettings(); });
+      await page.evaluate(() => selectRoom('d'));
+      await page.waitForFunction(() => currentRoom?.id === 'd');
+      assert.equal(typeof unblockDigest, 'function');
+      await unblockDigest();
+      await page.waitForFunction(id => !crPendingResidentDigests.has(id), MAN);
+      assert.equal(digestRequests(), before + 1);
+      assert.equal(await page.evaluate(() => digestNotices.at(-1)), '未收到整理结果');
 
       // 切回 Lumi 单聊：入口与样式照旧。
       await page.evaluate(() => selectRoom('d'));

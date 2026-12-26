@@ -301,6 +301,9 @@
           <label for="setResidentRoute">本窗口线路</label>
           <select id="setResidentRoute" onchange="window.GroupChatUpgrade.updateMemberRoute(this.dataset.memberId, this.value, this)"></select>
         </div>
+        <div class="field" id="fieldResidentDigest" hidden>
+          <button type="button" class="gc-inline-btn" id="residentDigestBtn" onclick="triggerDigest()">整理居民记忆</button>
+        </div>
         <div class="settings-inline-row" id="rowReasoningEffort">
           <div class="field" id="fieldReasoningEffort">
             <label for="setReasoningEffort">推理强度</label>
@@ -774,7 +777,7 @@
   </div>
 
   <script src="/static/group-chat-upgrade.js?v=20261227-1ea293"></script>
-  <script src="/static/chatroom.js?v=20261227-ace10d"></script>
+  <script src="/static/chatroom.js?v=20261227-06b8a1"></script>
 <link rel="stylesheet" href="/static/mcp-approval.css?v=20261108-15602e">
 <script src="/static/mcp-approval.js?v=20261108-e40ead"></script>
 <script>window.McpApprovalUI.start(() => ({scope_type:'chatroom', scope_id:currentRoom?.id || ''}));</script>

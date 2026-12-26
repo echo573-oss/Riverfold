@@ -37,6 +37,7 @@ const CR_TTS_VOICES_CACHE_KEY = 'chatroom_tts_voices_v1';
 const CR_SETTINGS_SNAPSHOT_PREFIX = 'chatroom_settings_snapshot_v2_';
 const CR_SYNC_SEQ_KEY = 'aion_sync_seq_v1:chatroom';
 let crSettingsDirtyAt = 0;
+const crPendingResidentDigests = new Set();
 let crSettingsLoadingRoomId = null;
 let crSyncReplayPromise = null;
 let crRoomMessageLoad = null;
@@ -3309,6 +3310,14 @@ function crApplyRoomAccess(room = currentRoom) {
     mode.title = crRecordOnly() ? '切换到问管家' : '切换到记一笔';
   }
   document.body.dataset.roomAccess = crRoomAccess(room);
+  const digestField = document.getElementById('fieldResidentDigest');
+  if (digestField) {
+    const actor = room?.resident_direct?.id;
+    digestField.hidden = !actor;
+    const button = document.getElementById('residentDigestBtn');
+    button.disabled = crPendingResidentDigests.has(actor);
+    button.textContent = button.disabled ? '正在整理居民记忆…' : '整理居民记忆';
+  }
 }
 
 let activeTab = 'group';
@@ -6798,6 +6807,32 @@ async function saveSettings() {
 
 async function triggerDigest() {
   if (!currentRoom) return;
+  const { id: roomId, resident_direct: resident } = currentRoom;
+  if (resident?.id) {
+    const actor = resident.id;
+    if (crPendingResidentDigests.has(actor)) return;
+    crPendingResidentDigests.add(actor);
+    crApplyRoomAccess();
+    try {
+      const result = await api('/rooms/' + encodeURIComponent(roomId) + '/digest', {
+        method: 'POST', timeoutMs: 120000,
+      });
+      if (currentRoom?.id !== roomId) return;
+      const outcome = result?.residents?.[actor];
+      if (outcome?.ok !== true) throw new Error(outcome?.message || '未收到整理结果');
+      if (!Number.isInteger(outcome.processed) || outcome.processed < 0
+          || !Number.isInteger(outcome.created) || outcome.created < 0
+          || (!outcome.processed && outcome.created)) throw new Error('整理结果不完整');
+      toast(!outcome.processed ? '暂无需要整理的新消息'
+        : outcome.created ? '整理完成，新增 ' + outcome.created + ' 条记忆' : '整理完成，没有新增记忆');
+    } catch (err) {
+      if (currentRoom?.id === roomId) toast(err.message || '整理失败');
+    } finally {
+      crPendingResidentDigests.delete(actor);
+      crApplyRoomAccess();
+    }
+    return;
+  }
   toast('正在总结记忆...');
   const result = await api(`/rooms/${currentRoom.id}/digest`, {
     method: 'POST',
