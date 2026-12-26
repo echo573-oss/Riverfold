@@ -108,6 +108,7 @@ class DirectorRuleAndFallbackTests(unittest.TestCase):
             "gemini_free_key": "gem-test",
         })
         self.assertEqual(cfg_gemini["provider"], "gemini")
+        self.assertEqual(cfg_gemini["timeout"], 8.0)
 
         cfg_codex = director.resolve_director_llm_config({
             "sentinel_route": "codex_luna_6",
@@ -211,6 +212,75 @@ class DirectorAsyncAdaptTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIn("轻哼，带笑意", raw)
         self.assertFalse(codex_call.await_args.kwargs["use_chat_slot"])
+
+    async def test_gemini_uses_header_auth_and_logs_model_and_prompt(self):
+        import system_logs
+
+        captured_post = {}
+        captured_entries = []
+
+        class _FakeResp:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "modelVersion": "gemini-3.1-flash-lite",
+                    "responseId": "resp-123",
+                    "candidates": [
+                        {"content": {"parts": [{"text": '{"items":[{"id":0,"tag":"低沉温柔，慵懒宠溺"}]}'}]}}
+                    ],
+                }
+
+        class _FakeClient:
+            async def post(self, url, *, json=None, headers=None):
+                captured_post["url"] = url
+                captured_post["json"] = json
+                captured_post["headers"] = headers
+                return _FakeResp()
+
+        @asynccontextmanager
+        async def _fake_acquire(*args, **kwargs):
+            captured_post["timeout"] = kwargs.get("timeout")
+            yield _FakeClient()
+
+        async def _fake_publish(entry):
+            captured_entries.append(entry)
+
+        cfg = {
+            "provider": "gemini",
+            "api_key": "secret-gemini-key",
+            "model": "gemini-3.1-flash-lite",
+            "timeout": director.HTTP_TIMEOUT_SECONDS,
+        }
+        items = [(0, LONG_LITERARY_TAG)]
+        with patch.object(director, "acquire_http_client", _fake_acquire), \
+             patch.object(system_logs, "_publish", side_effect=_fake_publish):
+            raw = await director._call_director_llm(
+                cfg,
+                items,
+                messages=director._build_director_messages(items),
+            )
+
+        self.assertIn("低沉温柔，慵懒宠溺", raw)
+        self.assertEqual(captured_post["timeout"], 8.0)
+        self.assertEqual(
+            captured_post["url"],
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent",
+        )
+        self.assertNotIn("secret-gemini-key", captured_post["url"])
+        self.assertEqual(captured_post["headers"]["x-goog-api-key"], "secret-gemini-key")
+
+        self.assertGreaterEqual(len(captured_entries), 1)
+        entry = captured_entries[-1]
+        self.assertEqual(entry["status"], "success")
+        self.assertEqual(entry["model"], "gemini-3.1-flash-lite")
+        self.assertEqual(entry["prompt_count"], 2)
+        self.assertIn("刚睡醒的慵懒", entry["prompt_messages"][1]["content"])
+        self.assertNotIn("secret-gemini-key", entry["runtime_info"]["endpoint"])
+        sanitized = dict(entry)
+        system_logs.sanitize_entry_for_storage(sanitized)
+        self.assertFalse(sanitized.get("redacted"))
 
 
 class DirectorIntegrationTests(unittest.IsolatedAsyncioTestCase):

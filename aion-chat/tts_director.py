@@ -40,7 +40,7 @@ MODE_CLEAN = "clean"
 MODES = (MODE_SMART, MODE_ORIGINAL, MODE_CLEAN)
 MODE_FIELD = "elevenlabs_directive_mode"
 
-HTTP_TIMEOUT_SECONDS = 4.0
+HTTP_TIMEOUT_SECONDS = 8.0
 CLI_TIMEOUT_SECONDS = 8.0
 _CACHE_MAX_SIZE = 256
 _MAX_VALID_TAG_CHARS = 14
@@ -406,6 +406,13 @@ def _build_batch_user_payload(items: list[tuple[int, str]]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _build_director_messages(items: list[tuple[int, str]]) -> list[dict[str, str]]:
+    return [
+        {"role": "system", "content": DIRECTOR_SYSTEM_PROMPT},
+        {"role": "user", "content": _build_batch_user_payload(items)},
+    ]
+
+
 def _parse_batch_response(raw: str | None, expected_ids: list[int]) -> dict[int, Any]:
     parsed = extract_json_object(str(raw or ""))
     if not isinstance(parsed, dict):
@@ -434,31 +441,34 @@ def _parse_batch_response(raw: str | None, expected_ids: list[int]) -> dict[int,
 
 
 @logged_ai_call("tts_director")
-async def _call_director_llm(llm_cfg: dict, items: list[tuple[int, str]]) -> str:
+async def _call_director_llm(
+    model_cfg: dict,
+    items: list[tuple[int, str]],
+    *,
+    messages: list[dict[str, str]] | None = None,
+) -> str:
     """批量调用轻量模型精简待处理标签；独立超时与参数，不占主聊天槽位。"""
-    user_payload = _build_batch_user_payload(items)
-    provider = llm_cfg.get("provider")
-    timeout = float(llm_cfg.get("timeout") or HTTP_TIMEOUT_SECONDS)
+    director_messages = messages if messages is not None else _build_director_messages(items)
+    user_payload = director_messages[-1]["content"] if director_messages else _build_batch_user_payload(items)
+    provider = model_cfg.get("provider")
+    timeout = float(model_cfg.get("timeout") or HTTP_TIMEOUT_SECONDS)
 
     if provider == "openai_compatible":
-        url = f"{llm_cfg['base_url']}/v1/chat/completions"
+        url = f"{model_cfg['base_url']}/v1/chat/completions"
         headers = {
-            "Authorization": f"Bearer {llm_cfg['api_key']}",
+            "Authorization": f"Bearer {model_cfg['api_key']}",
             "Content-Type": "application/json",
         }
         payload = {
-            "model": llm_cfg["model"],
-            "messages": [
-                {"role": "system", "content": DIRECTOR_SYSTEM_PROMPT},
-                {"role": "user", "content": user_payload},
-            ],
+            "model": model_cfg["model"],
+            "messages": director_messages,
             "temperature": 0.1,
             "max_tokens": 256,
             "enable_thinking": False,
         }
         record_runtime_info(
             provider="tts_director_openai",
-            model_id=llm_cfg["model"],
+            model_id=model_cfg["model"],
             endpoint=url,
             api_interface="openai_chat_completions",
         )
@@ -483,8 +493,12 @@ async def _call_director_llm(llm_cfg: dict, items: list[tuple[int, str]]) -> str
             return str(data["choices"][0]["message"]["content"] or "").strip()
 
     if provider == "gemini":
-        model = llm_cfg["model"]
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={llm_cfg['api_key']}"
+        model = model_cfg["model"]
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        headers = {
+            "x-goog-api-key": model_cfg["api_key"],
+            "Content-Type": "application/json",
+        }
         payload = {
             "systemInstruction": {"parts": [{"text": DIRECTOR_SYSTEM_PROMPT}]},
             "contents": [{"role": "user", "parts": [{"text": user_payload}]}],
@@ -507,7 +521,7 @@ async def _call_director_llm(llm_cfg: dict, items: list[tuple[int, str]]) -> str
             unsupported=("reasoning_effort",),
         )
         async with acquire_http_client(httpx, timeout=timeout, proxy=_native_gemini_proxy()) as client:
-            resp = await client.post(url, json=payload)
+            resp = await client.post(url, json=payload, headers=headers)
             resp.raise_for_status()
             data = resp.json()
             update_runtime_info({
@@ -521,7 +535,7 @@ async def _call_director_llm(llm_cfg: dict, items: list[tuple[int, str]]) -> str
         combined_prompt = f"{DIRECTOR_SYSTEM_PROMPT}\n\n待处理标签 JSON：\n{user_payload}"
         return await call_codex_sentinel(
             combined_prompt,
-            model=llm_cfg.get("model") or "gpt-5.6-luna",
+            model=model_cfg.get("model") or "gpt-5.6-luna",
             timeout=int(max(1, round(timeout))),
             use_chat_slot=False,
         )
@@ -612,7 +626,11 @@ async def adapt_elevenlabs_script(
         else:
             used_llm = True
             try:
-                raw_reply = await _call_director_llm(llm_cfg, pending_items)
+                raw_reply = await _call_director_llm(
+                    llm_cfg,
+                    pending_items,
+                    messages=_build_director_messages(pending_items),
+                )
                 llm_outputs = _parse_batch_response(raw_reply, [uid for uid, _ in pending_items])
                 if not llm_outputs:
                     llm_error_reason = "invalid_json"
