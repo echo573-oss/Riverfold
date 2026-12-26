@@ -1,15 +1,17 @@
-"""外部手机桌面小纸条服务桥接（路径 3：松耦合 REST 转发，支持双机与独立开关）。"""
+"""外部手机桌面小纸条与锁屏壁纸服务桥接（路径 3：松耦合 REST 转发，支持双机与独立开关）。"""
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 import logging
+import mimetypes
 import re
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
 
 import httpx
@@ -19,11 +21,16 @@ import config
 logger = logging.getLogger("external_widget_bridge")
 
 BRIDGE_COMMAND_PATTERN = re.compile(r"[【\[]桌面小纸条[:：]([^】\]]*)[】\]]")
+LOCK_WALLPAPER_COMMAND_PATTERN = re.compile(r"[【\[](换锁屏自拍|换锁屏)[:：]([^】\]]*)[】\]]")
 WIDGET_CHANNEL_RE = re.compile(r"^widget(:[a-zA-Z0-9_-]+)?$")
 ALL_CHANNEL_RE = re.compile(r"^(widget(:[a-zA-Z0-9_-]+)?|lock_wallpaper)$")
 ALLOWED_BG_MODES = {"translucent", "transparent", "solid"}
+ALLOWED_FIT_MODES = {"cover", "fit"}
+ALLOWED_IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp"}
+MAX_LOCK_UPLOAD_BYTES = 10 * 1024 * 1024
 
 _RECENT_LOGS: deque[dict[str, Any]] = deque(maxlen=30)
+_BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 
 
 def _config_path() -> Path:
@@ -43,6 +50,7 @@ def _default_config() -> dict[str, Any]:
                 "device_id": "",
                 "channel_id": "widget:aion",
                 "ai_auto_enabled": True,
+                "ai_lock_enabled": False,
             },
             {
                 "id": "husband",
@@ -50,6 +58,7 @@ def _default_config() -> dict[str, Any]:
                 "device_id": "",
                 "channel_id": "widget:aion",
                 "ai_auto_enabled": False,
+                "ai_lock_enabled": False,
             },
         ],
     }
@@ -92,6 +101,7 @@ def _normalize_target(item: Any, fallback_id: str) -> dict[str, Any]:
         "device_id": device_id,
         "channel_id": channel_id,
         "ai_auto_enabled": bool(item.get("ai_auto_enabled", False)),
+        "ai_lock_enabled": bool(item.get("ai_lock_enabled", False)),
     }
 
 
@@ -180,11 +190,24 @@ def _ready_ai_targets(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _ready_ai_lock_targets(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        t for t in cfg.get("targets") or []
+        if t.get("ai_lock_enabled") and str(t.get("device_id") or "").strip()
+    ]
+
+
+def _is_image_gen_enabled() -> bool:
+    return bool(config.SETTINGS.get("image_gen_enabled", False))
+
+
 def is_bridge_available() -> bool:
     cfg = load_bridge_config()
     if not cfg.get("enabled") or not cfg.get("server_url") or not cfg.get("token"):
         return False
-    return bool(_ready_ai_targets(cfg))
+    if _ready_ai_targets(cfg):
+        return True
+    return _is_image_gen_enabled() and bool(_ready_ai_lock_targets(cfg))
 
 
 def _is_active_resident(actor_id: str) -> bool:
@@ -202,17 +225,31 @@ def build_external_widget_prompt(actor_id: str) -> str:
     cfg = load_bridge_config()
     if not cfg.get("enabled") or not cfg.get("server_url") or not cfg.get("token"):
         return ""
-    targets = _ready_ai_targets(cfg)
-    if not targets:
-        return ""
-    labels = "、".join(t["label"] for t in targets)
-    return "\n".join([
-        "[外部手机桌面小纸条]",
-        f"当前允许自动推送的手机：{labels}。",
-        "想把一句温暖或有趣的短话送到对方外屏桌面小纸条时，可在回复末尾输出【桌面小纸条:内容】"
-        "（中文尽量控制在 60 字以内、英文 120 字符以内，自然不滥用；多台手机均开启自动推送时可用【桌面小纸条:目标名|内容】指定对象）。",
-        "系统会自动拦截并发送，不会在聊天正文显示该标记。",
-    ])
+    sections: list[str] = []
+
+    text_targets = _ready_ai_targets(cfg)
+    if text_targets:
+        labels = "、".join(t["label"] for t in text_targets)
+        sections.append("\n".join([
+            "[外部手机桌面小纸条]",
+            f"当前允许自动推送的手机：{labels}。",
+            "想把一句温暖或有趣的短话送到对方外屏桌面小纸条时，可在回复末尾输出【桌面小纸条:内容】"
+            "（中文尽量控制在 60 字以内、英文 120 字符以内，自然不滥用；多台手机均开启自动推送时可用【桌面小纸条:目标名|内容】指定对象）。",
+            "系统会自动拦截并发送，不会在聊天正文显示该标记。",
+        ]))
+
+    lock_targets = _ready_ai_lock_targets(cfg) if _is_image_gen_enabled() else []
+    if lock_targets:
+        lock_labels = "、".join(t["label"] for t in lock_targets)
+        sections.append("\n".join([
+            "[外部手机锁屏壁纸]",
+            f"当前允许你生成图片并更换锁屏的手机：{lock_labels}。",
+            "想为对方专门画一张竖屏图片换上手机锁屏时，可在回复末尾输出【换锁屏:画面描述】"
+            "（想带自己形象出镜可写【换锁屏自拍:画面描述】；多台手机均开启时可用【换锁屏:目标名|画面描述】指定对象）。",
+            "请描述健康得体、适合 9:20 竖屏外屏且画面上方留出清爽空间（避开锁屏时钟）的构图，不要滥用；系统会异步生图并悄悄换上锁屏，不会改动主桌面。",
+        ]))
+
+    return "\n\n".join(sections)
 
 
 def extract_external_widget_command(text: str) -> tuple[str, tuple[str | None, str] | None]:
@@ -235,18 +272,38 @@ def extract_external_widget_command(text: str) -> tuple[str, tuple[str | None, s
     return cleaned, (None, raw_last[:500])
 
 
-def _resolve_ai_targets(cfg: dict[str, Any], requested: str | None) -> list[dict[str, Any]]:
-    allowed = _ready_ai_targets(cfg)
+def extract_lock_wallpaper_command(text: str) -> tuple[str, tuple[str | None, str, bool] | None]:
+    """剥离全部【换锁屏:...】/【换锁屏自拍:...】标记，返回 (清理后正文, (可选目标名, 画面描述, is_selfie) 或 None)。"""
+    source = str(text or "")
+    matches = LOCK_WALLPAPER_COMMAND_PATTERN.findall(source)
+    if not matches:
+        return source, None
+    cleaned = LOCK_WALLPAPER_COMMAND_PATTERN.sub("", source).strip()
+    kind, raw_last = matches[-1]
+    is_selfie = kind == "换锁屏自拍"
+    raw_last = raw_last.strip()
+    if not raw_last:
+        return cleaned, None
+    if "|" in raw_last:
+        maybe_target, prompt = raw_last.split("|", 1)
+        prompt = prompt.strip()
+        maybe_target = maybe_target.strip()
+        if prompt:
+            return cleaned, (maybe_target or None, prompt[:500], is_selfie)
+        return cleaned, None
+    return cleaned, (None, raw_last[:500], is_selfie)
+
+
+def _match_targets(allowed: list[dict[str, Any]], requested: str | None) -> list[dict[str, Any]]:
     if not allowed:
         return []
     if not requested or requested.lower() in ("all", "both", "全部", "两台", "双方"):
         return allowed
     req_low = requested.lower()
-    matched = [
+    return [
         t for t in allowed
         if t["id"].lower() == req_low or t["label"].lower() == req_low
     ]
-    return matched
 
 
 async def _deliver_to_device(
@@ -257,12 +314,22 @@ async def _deliver_to_device(
     channel_id: str,
     text_body: str,
     bg_mode: str,
+    *,
+    asset_id: str | None = None,
+    fit_mode: str = "cover",
 ) -> dict[str, Any]:
     headers = {"Authorization": f"Bearer {token}"}
+    card_payload: dict[str, Any] = {
+        "text_body": text_body,
+        "bg_mode": bg_mode,
+        "fit_mode": fit_mode,
+    }
+    if asset_id:
+        card_payload["asset_id"] = asset_id
     card_resp = await client.post(
         f"{server_url}/v1/cards",
         headers=headers,
-        json={"text_body": text_body, "bg_mode": bg_mode},
+        json=card_payload,
     )
     if card_resp.status_code >= 400:
         raise RuntimeError(f"create_card HTTP {card_resp.status_code}")
@@ -391,6 +458,193 @@ async def push_note(
     }
 
 
+def _resolve_album_image_bytes(saved_ref: str) -> tuple[bytes, str, str]:
+    """从相册安全读取刚生成的图片字节，防范路径遍历与非支持格式。"""
+    from album import get_album_store
+
+    ref = str(saved_ref or "").strip()
+    if not ref:
+        raise ValueError("生图结果为空")
+    filename = ref.removeprefix("album/").strip()
+    if not filename or "/" in filename or "\\" in filename or ".." in filename:
+        raise ValueError("无效的相册图片路径")
+    store = get_album_store()
+    images_dir = store.images_dir.resolve()
+    candidate = (images_dir / filename).resolve()
+    if not candidate.is_relative_to(images_dir) or not candidate.is_file():
+        raise ValueError("生成的图片文件不存在")
+    raw = candidate.read_bytes()
+    if not raw or len(raw) > MAX_LOCK_UPLOAD_BYTES:
+        raise ValueError("生成图片大小超出 10MB 限制或为空")
+    mime = mimetypes.guess_type(candidate.name)[0] or "image/jpeg"
+    if mime not in ALLOWED_IMAGE_MIMES:
+        raise ValueError(f"锁屏壁纸不支持该图片格式：{mime}")
+    return raw, candidate.name, mime
+
+
+async def push_lock_wallpaper_bytes(
+    image_bytes: bytes,
+    *,
+    filename: str = "lock_wallpaper.jpg",
+    mime: str = "image/jpeg",
+    target_ids: list[str] | None = None,
+    fit_mode: str = "cover",
+    source: str = "manual_lock",
+    ai_lock_only: bool = False,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """将图片上传到外部小组件服务并投递到指定手机的 lock_wallpaper 渠道。"""
+    if not image_bytes or len(image_bytes) > MAX_LOCK_UPLOAD_BYTES:
+        raise ValueError("图片为空或超过 10MB 限制")
+    if mime not in ALLOWED_IMAGE_MIMES:
+        raise ValueError(f"不支持的图片类型：{mime}")
+    fit = fit_mode.strip().lower() if fit_mode else "cover"
+    if fit not in ALLOWED_FIT_MODES:
+        fit = "cover"
+
+    cfg = load_bridge_config()
+    server_url = validate_server_url(cfg.get("server_url") or "")
+    token = str(cfg.get("token") or "").strip()
+    if not server_url or not token:
+        raise ValueError("请先配置外部桌面小组件服务地址和设备 Token")
+
+    all_targets = cfg.get("targets") or []
+    if target_ids:
+        want = set(target_ids)
+        selected = [t for t in all_targets if t["id"] in want]
+    else:
+        selected = _ready_ai_lock_targets(cfg) if ai_lock_only else [
+            t for t in all_targets if str(t.get("device_id") or "").strip()
+        ]
+    if ai_lock_only:
+        selected = [t for t in selected if t.get("ai_lock_enabled")]
+    selected = [t for t in selected if str(t.get("device_id") or "").strip()]
+    if not selected:
+        raise ValueError("未找到已绑定 device_id 且允许换锁屏的目标手机")
+
+    owns_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=20.0)
+    results: list[dict[str, Any]] = []
+    try:
+        headers = {"Authorization": f"Bearer {token}"}
+        up_resp = await client.post(
+            f"{server_url}/v1/assets",
+            headers=headers,
+            files={"file": (filename, image_bytes, mime)},
+        )
+        if up_resp.status_code >= 400:
+            raise RuntimeError(f"upload_asset HTTP {up_resp.status_code}")
+        asset_id = up_resp.json()["asset_id"]
+
+        for target in selected:
+            try:
+                dlv = await _deliver_to_device(
+                    client,
+                    server_url,
+                    token,
+                    target["device_id"],
+                    "lock_wallpaper",
+                    "",
+                    "solid",
+                    asset_id=asset_id,
+                    fit_mode=fit,
+                )
+                item = {
+                    "target_id": target["id"],
+                    "label": target["label"],
+                    "device_id": target["device_id"],
+                    "channel_id": "lock_wallpaper",
+                    "asset_id": asset_id,
+                    "ok": True,
+                    "delivery_id": dlv.get("delivery_id", ""),
+                    "revision": dlv.get("revision", 0),
+                    "status": dlv.get("status", "server_accepted"),
+                }
+            except Exception as exc:
+                item = {
+                    "target_id": target["id"],
+                    "label": target["label"],
+                    "device_id": target["device_id"],
+                    "channel_id": "lock_wallpaper",
+                    "ok": False,
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            results.append(item)
+            _RECENT_LOGS.appendleft({
+                "ts": int(time.time()),
+                "source": source,
+                "label": target["label"],
+                "channel_id": "lock_wallpaper",
+                "ok": item["ok"],
+                "delivery_id": item.get("delivery_id", ""),
+                "error": item.get("error", ""),
+            })
+    finally:
+        if owns_client:
+            await client.aclose()
+
+    return {
+        "ok": any(r["ok"] for r in results),
+        "asset_id": asset_id,
+        "results": results,
+    }
+
+
+async def generate_and_push_lock_wallpaper(
+    prompt: str,
+    *,
+    actor: str = "aion",
+    target_ids: list[str] | None = None,
+    is_selfie: bool = False,
+    fit_mode: str = "cover",
+    source: str = "ai_lock",
+    ai_lock_only: bool = True,
+    image_generator: Callable[..., Awaitable[str | None]] | None = None,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """调用小家生图能力生成竖屏壁纸并投递到目标手机锁屏（FLAG_LOCK）。"""
+    clean_prompt = str(prompt or "").strip()[:500]
+    if not clean_prompt:
+        raise ValueError("锁屏壁纸画面描述不能为空")
+    if ai_lock_only and not _is_image_gen_enabled():
+        raise ValueError("小家生图功能未开启，无法自动生成锁屏壁纸")
+
+    framed_prompt = (
+        f"{clean_prompt}\n"
+        "构图要求：竖屏 9:20 手机锁屏壁纸，主体清晰居中偏下，画面顶部保留清爽留白避免被锁屏时间遮挡，无文字水印。"
+    )
+    if image_generator is None:
+        from image_gen import generate_image
+        saved_ref = await generate_image(
+            framed_prompt,
+            is_selfie=is_selfie,
+            source_identity=actor,
+            kind="selfie" if is_selfie else "draw",
+        )
+    else:
+        saved_ref = await image_generator(
+            framed_prompt,
+            is_selfie=is_selfie,
+            source_identity=actor,
+        )
+    if not saved_ref:
+        raise RuntimeError("生图模型未返回可用图片")
+
+    raw_bytes, filename, mime = _resolve_album_image_bytes(saved_ref)
+    result = await push_lock_wallpaper_bytes(
+        raw_bytes,
+        filename=filename,
+        mime=mime,
+        target_ids=target_ids,
+        fit_mode=fit_mode,
+        source=source,
+        ai_lock_only=ai_lock_only,
+        http_client=http_client,
+    )
+    result["album_ref"] = saved_ref
+    return result
+
+
 async def fetch_remote_devices(*, http_client: httpx.AsyncClient | None = None) -> list[dict[str, Any]]:
     cfg = load_bridge_config()
     server_url = validate_server_url(cfg.get("server_url") or "")
@@ -413,15 +667,31 @@ async def fetch_remote_devices(*, http_client: httpx.AsyncClient | None = None) 
             await client.aclose()
 
 
+def _spawn_background_lock_task(coro: Awaitable[Any]) -> asyncio.Task[Any]:
+    task = asyncio.create_task(coro)
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    return task
+
+
+async def drain_background_tasks(*, timeout: float = 10.0) -> None:
+    """供测试等待后台异步生图/换锁屏任务完成，防止任务泄漏。"""
+    if not _BACKGROUND_TASKS:
+        return
+    await asyncio.wait_for(asyncio.gather(*list(_BACKGROUND_TASKS), return_exceptions=True), timeout=timeout)
+
+
 async def process_external_widget_commands(
     text: str,
     actor_id: str,
     *,
     http_client: httpx.AsyncClient | None = None,
+    image_generator: Callable[..., Awaitable[str | None]] | None = None,
 ) -> str:
-    """拦截居民回复中的【桌面小纸条:...】并按开关安全转发；无论是否开启都会剥离标记避免泄露。"""
-    cleaned, parsed = extract_external_widget_command(text)
-    if not parsed:
+    """拦截居民回复中的【桌面小纸条:...】与【换锁屏:...】并按独立开关安全转发；无论是否开启都会剥离标记避免泄露。"""
+    cleaned, note_parsed = extract_external_widget_command(text)
+    cleaned, lock_parsed = extract_lock_wallpaper_command(cleaned)
+    if not note_parsed and not lock_parsed:
         return cleaned
     if not _is_active_resident(actor_id):
         return cleaned
@@ -436,19 +706,51 @@ async def process_external_widget_commands(
     if not cfg.get("enabled") or not cfg.get("server_url") or not cfg.get("token"):
         return cleaned
 
-    requested_target, note_body = parsed
-    matched_targets = _resolve_ai_targets(cfg, requested_target)
-    if not matched_targets:
-        return cleaned
+    if note_parsed:
+        requested_target, note_body = note_parsed
+        matched_targets = _match_targets(_ready_ai_targets(cfg), requested_target)
+        if matched_targets:
+            try:
+                await push_note(
+                    note_body,
+                    target_ids=[t["id"] for t in matched_targets],
+                    source=f"ai:{actor_id}",
+                    ai_auto_only=True,
+                    http_client=http_client,
+                )
+            except Exception as exc:
+                logger.warning("external_widget_bridge AI 文本推送失败（已忽略不阻断聊天）: %s", type(exc).__name__)
 
-    try:
-        await push_note(
-            note_body,
-            target_ids=[t["id"] for t in matched_targets],
-            source=f"ai:{actor_id}",
-            ai_auto_only=True,
-            http_client=http_client,
-        )
-    except Exception as exc:
-        logger.warning("external_widget_bridge AI 推送失败（已忽略不阻断聊天）: %s", type(exc).__name__)
+    if lock_parsed and _is_image_gen_enabled():
+        requested_lock_target, lock_prompt, is_selfie = lock_parsed
+        matched_lock = _match_targets(_ready_ai_lock_targets(cfg), requested_lock_target)
+        if matched_lock:
+            target_id_list = [t["id"] for t in matched_lock]
+
+            async def _run_lock_job() -> None:
+                try:
+                    await generate_and_push_lock_wallpaper(
+                        lock_prompt,
+                        actor=actor_id,
+                        target_ids=target_id_list,
+                        is_selfie=is_selfie,
+                        source=f"ai_lock:{actor_id}",
+                        ai_lock_only=True,
+                        image_generator=image_generator,
+                        http_client=http_client,
+                    )
+                except Exception as exc:
+                    logger.warning("external_widget_bridge AI 生图换锁屏失败（已忽略不阻断聊天）: %s", type(exc).__name__)
+                    _RECENT_LOGS.appendleft({
+                        "ts": int(time.time()),
+                        "source": f"ai_lock:{actor_id}",
+                        "label": ",".join(t["label"] for t in matched_lock),
+                        "channel_id": "lock_wallpaper",
+                        "ok": False,
+                        "delivery_id": "",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    })
+
+            _spawn_background_lock_task(_run_lock_job())
+
     return cleaned

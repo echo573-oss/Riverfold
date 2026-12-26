@@ -25,13 +25,18 @@ class ExternalWidgetBridgeTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix="ext-widget-case-")
         self.orig_data_dir = config.DATA_DIR
+        self.orig_album_dir = config.ALBUM_DIR
         config.DATA_DIR = Path(self.tmp.name)
+        config.ALBUM_DIR = Path(self.tmp.name) / "album"
         bridge._RECENT_LOGS.clear()
         self.orig_cap = capabilities.is_capability_enabled("external_widget_bridge")
+        self.orig_image_gen = config.SETTINGS.get("image_gen_enabled", False)
 
     def tearDown(self) -> None:
         capabilities.set_capability_enabled("external_widget_bridge", self.orig_cap)
+        config.SETTINGS["image_gen_enabled"] = self.orig_image_gen
         config.DATA_DIR = self.orig_data_dir
+        config.ALBUM_DIR = self.orig_album_dir
         self.tmp.cleanup()
 
     def test_url_security_and_token_masking(self) -> None:
@@ -204,6 +209,115 @@ class ExternalWidgetBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("120 字符以内", msgs_on[0]["content"])
         self.assertIn("知的手机", msgs_on[0]["content"])
         self.assertNotIn("敏的手机", msgs_on[0]["content"])
+
+    async def test_ai_lock_wallpaper_generation_and_strict_gates(self) -> None:
+        import io
+        import json
+        from PIL import Image
+        import album
+
+        img_buf = io.BytesIO()
+        Image.new("RGB", (120, 260), (90, 140, 200)).save(img_buf, format="JPEG")
+        fake_jpeg = img_buf.getvalue()
+
+        generated_calls: list[tuple[str, bool, str]] = []
+
+        async def fake_generator(prompt: str, *, is_selfie: bool = False, source_identity: str = "") -> str:
+            generated_calls.append((prompt, is_selfie, source_identity))
+            return await album.save_generated_image(
+                fake_jpeg,
+                prompt=prompt,
+                model="test-img",
+                actor=source_identity,
+                kind="selfie" if is_selfie else "draw",
+            )
+
+        uploaded_files: list[bytes] = []
+        sent_deliveries: list[dict] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/assets":
+                uploaded_files.append(request.read())
+                return httpx.Response(201, json={"asset_id": "ast_lock_1"})
+            if request.url.path == "/v1/cards":
+                payload = json.loads(request.read().decode("utf-8"))
+                self.assertEqual(payload["asset_id"], "ast_lock_1")
+                self.assertEqual(payload["fit_mode"], "cover")
+                return httpx.Response(201, json={"card_id": "crd_lock_1"})
+            if request.url.path == "/v1/deliveries":
+                payload = json.loads(request.read().decode("utf-8"))
+                sent_deliveries.append(payload)
+                return httpx.Response(201, json={"delivery_id": "dlv_lock_1", "revision": 1, "status": "server_accepted"})
+            return httpx.Response(404)
+
+        capabilities.set_capability_enabled("external_widget_bridge", True)
+        bridge.save_bridge_config({
+            "enabled": True,
+            "server_url": "http://127.0.0.1:8765",
+            "token": "tok_lock",
+            "targets": [
+                {"id": "zhi", "label": "知的手机", "device_id": "dev_zhi", "channel_id": "widget:aion", "ai_auto_enabled": True, "ai_lock_enabled": False},
+                {"id": "husband", "label": "敏的手机", "device_id": "dev_min", "channel_id": "widget:aion", "ai_auto_enabled": False, "ai_lock_enabled": False},
+            ],
+        })
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport) as client:
+            # 1) image_gen_enabled=False 时剥离标记且不生图不推送
+            config.SETTINGS["image_gen_enabled"] = False
+            out1 = await bridge.process_external_widget_commands(
+                "给你画张新壁纸【换锁屏:清晨窗台的小猫】", "aion",
+                http_client=client, image_generator=fake_generator,
+            )
+            await bridge.drain_background_tasks()
+            self.assertEqual(out1, "给你画张新壁纸")
+            self.assertEqual(len(generated_calls), 0)
+
+            # 2) image_gen_enabled=True 但 ai_lock_enabled=False 时仍不生图不推送
+            config.SETTINGS["image_gen_enabled"] = True
+            self.assertNotIn("[外部手机锁屏壁纸]", bridge.build_external_widget_prompt("aion"))
+            out2 = await bridge.process_external_widget_commands(
+                "试试看【换锁屏:晚霞海面】", "aion",
+                http_client=client, image_generator=fake_generator,
+            )
+            await bridge.drain_background_tasks()
+            self.assertEqual(out2, "试试看")
+            self.assertEqual(len(generated_calls), 0)
+
+            # 3) 只给知的手机开启 ai_lock_enabled=True -> 提示词出现锁屏能力、敏的手机不被列出且不能被投递
+            bridge.save_bridge_config({
+                "targets": [
+                    {"id": "zhi", "label": "知的手机", "device_id": "dev_zhi", "channel_id": "widget:aion", "ai_auto_enabled": True, "ai_lock_enabled": True},
+                    {"id": "husband", "label": "敏的手机", "device_id": "dev_min", "channel_id": "widget:aion", "ai_auto_enabled": False, "ai_lock_enabled": False},
+                ],
+            })
+            prompt_text = bridge.build_external_widget_prompt("aion")
+            self.assertIn("[外部手机锁屏壁纸]", prompt_text)
+            self.assertIn("【换锁屏:画面描述】", prompt_text)
+
+            # 试图推敏的手机 -> 被拦
+            out3 = await bridge.process_external_widget_commands(
+                "【换锁屏:敏的手机|海边】好呀", "aion",
+                http_client=client, image_generator=fake_generator,
+            )
+            await bridge.drain_background_tasks()
+            self.assertEqual(out3, "好呀")
+            self.assertEqual(len(generated_calls), 0)
+
+            # 正常触发【换锁屏自拍:...】 -> 异步生图、上传资产、仅推给知的手机 lock_wallpaper
+            out4 = await bridge.process_external_widget_commands(
+                "换好啦【换锁屏自拍:阳光下的微笑自拍】", "aion",
+                http_client=client, image_generator=fake_generator,
+            )
+            await bridge.drain_background_tasks()
+            self.assertEqual(out4, "换好啦")
+            self.assertEqual(len(generated_calls), 1)
+            self.assertTrue(generated_calls[0][1])  # is_selfie=True
+            self.assertIn("竖屏 9:20", generated_calls[0][0])
+            self.assertEqual(len(uploaded_files), 1)
+            self.assertEqual(len(sent_deliveries), 1)
+            self.assertEqual(sent_deliveries[0]["target_device_id"], "dev_zhi")
+            self.assertEqual(sent_deliveries[0]["channel_id"], "lock_wallpaper")
 
 
 if __name__ == "__main__":

@@ -41,7 +41,11 @@
           </div>
           <label class="ext-widget-check">
             <input type="checkbox" data-field="ai_auto_enabled" ${t.ai_auto_enabled ? 'checked' : ''}>
-            允许小家居民主动推短句到这台手机
+            允许小家居民主动推桌面短句到这台手机
+          </label>
+          <label class="ext-widget-check">
+            <input type="checkbox" data-field="ai_lock_enabled" ${t.ai_lock_enabled ? 'checked' : ''}>
+            允许小家居民 AI 生图并更换这台手机的锁屏（需手机端也开启锁屏渠道）
           </label>
         </div>
       `;
@@ -80,6 +84,7 @@
         device_id: (row.querySelector('input[data-field="device_id"]')?.value || '').trim(),
         channel_id: (row.querySelector('input[data-field="channel_id"]')?.value || 'widget:aion').trim() || 'widget:aion',
         ai_auto_enabled: Boolean(row.querySelector('input[data-field="ai_auto_enabled"]')?.checked),
+        ai_lock_enabled: Boolean(row.querySelector('input[data-field="ai_lock_enabled"]')?.checked),
       };
     });
   }
@@ -179,12 +184,49 @@
     }
   }
 
+  async function pushAiLockWallpaper() {
+    const prompt = (byId('extWidgetLockPrompt')?.value || '').trim();
+    const checked = Array.from(document.querySelectorAll('#extWidgetPushTargets input[name="push_target"]:checked'))
+      .map(el => el.value);
+    const isSelfie = Boolean(byId('extWidgetLockSelfie')?.checked);
+    if (!prompt) {
+      setStatus('请先写锁屏画面描述');
+      return;
+    }
+    if (!checked.length) {
+      setStatus('请至少勾选一台已绑定的目标手机');
+      return;
+    }
+    setStatus('正在让 AI 生成竖屏锁屏图并推送（约 15–40 秒）...');
+    try {
+      const res = await fetch('/api/external-widget/push-lock-ai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt,
+          target_ids: checked,
+          is_selfie: isSelfie,
+          fit_mode: 'cover',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || '锁屏生成推送失败');
+      const summary = (data.results || []).map(r =>
+        r.ok ? `${r.label}锁屏: 已送达(r${r.revision})` : `${r.label}锁屏: 失败(${r.error})`
+      ).join('；');
+      setStatus(summary || '锁屏推送完成');
+    } catch (err) {
+      setStatus(err.message || '锁屏生成推送失败');
+    }
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     const form = byId('extWidgetForm');
     if (!form) return;
     form.addEventListener('submit', saveConfig);
     byId('extWidgetLoadDevices')?.addEventListener('click', fetchDevices);
     byId('extWidgetPushBtn')?.addEventListener('click', pushEditedNote);
+    byId('extWidgetLockPushBtn')?.addEventListener('click', pushAiLockWallpaper);
     loadConfig();
   });
 })();
