@@ -7970,7 +7970,8 @@ function renderAttachments(atts, options = {}) {
       html += window.ChatDocumentAttachments.renderMessageCard(item);
     } else if (url) {
       if (/\.(mp4|webm|mov)(?:[?#].*)?$/i.test(url)) {
-        html += `<video src="${esc(url)}" controls preload="metadata" playsinline></video>`;
+        html += window.renderDelegationVideoPreview?.(url, esc) ||
+          `<video src="${esc(url)}" controls preload="metadata" playsinline></video>`;
       } else if (/\.(mp3|wav|m4a|aac|ogg)(?:[?#].*)?$/i.test(url)) {
         html += `<audio src="${esc(url)}" controls preload="metadata"></audio>`;
       } else {

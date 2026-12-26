@@ -6045,7 +6045,10 @@ function renderAttachments(atts) {
       mediaHtml += window.ChatDocumentAttachments.renderMessageCard(item);
     } else {
       const url = typeof item === 'string' ? item : (item && item.url ? item.url : '');
-      if (/\.(mp4|webm|mov)$/i.test(url)) mediaHtml += `<video src="${escHtml(url)}" controls preload="metadata"></video>`;
+      if (/\.(mp4|webm|mov)$/i.test(url)) {
+        mediaHtml += window.renderDelegationVideoPreview?.(url, escHtml) ||
+          `<video src="${escHtml(url)}" controls preload="metadata"></video>`;
+      }
       else if (/\.(mp3|wav|m4a|aac|ogg)$/i.test(url)) mediaHtml += `<audio src="${escHtml(url)}" controls preload="metadata"></audio>`;
       else if (url) {
         if (!images.length) mediaHtml += '<!--chat-images-->';
