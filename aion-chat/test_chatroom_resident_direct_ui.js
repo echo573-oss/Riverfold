@@ -67,7 +67,9 @@ test('a resident message reuses the companion look under its own name and avatar
   assert.match(decodeURIComponent(html.match(/data:image\/svg\+xml;charset=utf-8,([^"]+)"/)[1]), />小</);
   // 稳定 ID 只出现在内部属性里，不当名字显示；新居民没有语音重听、拍一拍和改 AI 回复。
   assert.doesNotMatch(html.replace(/data-pat-target="[^"]*"|crOpenResidentDirect\('[^']*'\)/g, ''), new RegExp(MAN));
-  assert.doesNotMatch(html, /crReplayTTS|双击拍拍|editChatroomAiMsg|分支聊天/);
+  assert.doesNotMatch(html, /crReplayTTS|双击拍拍|分支聊天/);
+  assert.match(html, /editChatroomAiMsg/);
+  assert.doesNotMatch(ctx.crMsgMenuHtml('anon:甲', 'hidden', { starred: 0 }), /editChatroomAiMsg/);
   assert.match(html, /regenerateChatroomMsg\('r1'\)/);
 });
 

@@ -372,7 +372,6 @@ class DirectBoundaryTests(_DirectCase):
         for call in (
             lambda: room_routes.update_message_feedback(reply_id, room_routes.MessageFeedbackUpdate(
                 rating="like", reason="好")),
-            lambda: room_routes.update_message(reply_id, room_routes.MsgUpdate(content="改一下")),
         ):
             with self.assertRaises(HTTPException):
                 await call()

@@ -4216,7 +4216,7 @@ function crMsgMenuHtml(sender, msgId, opts = {}) {
   // 只有消息本身带 starred 字段时才给星标入口（流式中的消息还没落库）
   const starHtml = opts.starred === undefined ? ''
     : `<button onclick="toggleCrStar('${msgId}');closeMsgMenus()">${opts.starred ? '取消星标' : '⭐ 星标'}</button>`;
-  const editHtml = sender === 'aion' || sender === 'connor'
+  const editHtml = crCanEditAiSender(sender)
     ? `<button onclick="editChatroomAiMsg('${msgId}');closeMsgMenus()">编辑</button>` : '';
   const actionHtml = opts.deleteOnly || sender === 'system'
     ? ''
@@ -4246,6 +4246,10 @@ function crMsgMenuHtml(sender, msgId, opts = {}) {
 
 // ── 居民身份展示（与消息菜单放在一起，渲染消息的各处共用） ──
 // 新居民的稳定 ID 是规范 UUID；页面只显示名字和头像，样式沿用伴侣那一档（resident 类）。
+function crCanEditAiSender(sender) {
+  return sender === 'aion' || sender === 'connor' || crIsResident(sender);
+}
+
 function crIsResident(sender) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(sender || ''));
 }
@@ -5159,7 +5163,7 @@ function crCanEditMessage() {
 function editChatroomAiMsg(msgId) {
   closeMsgMenus();
   const msg = crMessagesById[msgId];
-  if (!msg || !crIsAiSender(msg.sender)) return;
+  if (!msg || !crCanEditAiSender(msg.sender)) return;
   if (isSending || isAiChatting) { toast('请等当前回复结束，或先停止回复后再编辑'); return; }
   const roomId = currentRoom.id;
   const row = messagesEl.querySelector(`[data-msg-id="${msgId}"]`);
