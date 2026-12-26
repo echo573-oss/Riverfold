@@ -49,6 +49,10 @@ DEFAULT_EXECUTOR_ID = "antigravity_desktop"
 FLOW_KINDS = {"flow_video": "Google Flow 视频", "flow_music": "Google Flow Music 音乐"}
 FLOW_MEDIA = {"flow_video": {".mp4"}, "flow_music": {".mp3", ".wav", ".m4a"}}
 MAX_FLOW_FILE_BYTES = 128 * 1024 * 1024
+FLOW_SERVICE_MENTION = re.compile(
+    r"google\s*flow|flow\s*music|flow\.google\.com|flowmusic\.app",
+    re.IGNORECASE,
+)
 SHARE_WORK_RE = re.compile(r"\[分享作品[：:]\s*(dlg_\d+_[a-f0-9]{6})\s*\]")
 BRIDGE_HEARTBEAT_TTL = 60.0
 DISPATCH_LEASE_SECONDS = 60.0
@@ -429,7 +433,8 @@ class AntigravityDesktopAdapter(ExecutorAdapter):
                 f"标题：{title}\n"
                 f"任务目录：`{task_dir}`\n"
                 f"返工意见：\n{notes or '请按原意图继续打磨并补充清晰预览。'}\n\n"
-                f"权限与安全要求：\n{policy_lines}\n\n"
+                f"权限与安全要求：\n{policy_lines}\n"
+                "普通委托及返工不得在外部服务提交消耗积分的生成；Flow 创作须走专门的创作委托。\n\n"
                 f"完成后请务必执行回传命令（有预览图请加 `--image \"图片路径\"`，有网址请加 `--url \"链接\"`）：\n"
                 f"{report_cmd}\n"
                 f"若确实无法完成，请执行：\n{fail_cmd}"
@@ -437,13 +442,14 @@ class AntigravityDesktopAdapter(ExecutorAdapter):
 
         if kind in FLOW_KINDS:
             provider = FLOW_KINDS[kind]
+            entry = "https://flow.google.com/" if kind == "flow_video" else "https://www.flowmusic.app/"
             render = (
-                "首次验证用 Omni Flash 1.2、720p、8 秒、1 份，导出 MP4。"
+                "未指定时优先 Omni Flash 1.2、720p、8 秒；按居民意图及可用规格生成 1 份并导出 MP4。"
                 if kind == "flow_video" else "使用最低输出数量，导出 MP3、WAV 或 M4A。"
             )
             permit_cmd = f'{run_report} {report_args} --claim-generation <页面报价>'
             return (
-                f"【小家单次原创创作委托】服务：{provider}。仅使用 Antigravity 官方浏览器能力和现有订阅。{render}\n"
+                f"【小家单次原创创作委托】服务：{provider}（{entry}）。仅使用 Antigravity 官方浏览器能力和现有订阅。{render}\n"
                 f"标题：{title}\n创意与必要描述：{intent}\n专属产出目录：{task_dir}\n"
                 "只做原创，不复刻或导入版权作品。不切换服务，不主动购买或升级。"
                 "先核对服务、实际余额、单次总报价和输出数量；余额不足请上报失败并提示保留创意，下周期再考虑。"
@@ -474,7 +480,8 @@ class AntigravityDesktopAdapter(ExecutorAdapter):
             f"专属产出目录：`{task_dir}`\n\n"
             f"人格提供的意图与背景资料（仅此部分，不含多余隐私）：\n{intent}\n\n"
             f"{surprise_hint}"
-            f"权限与安全要求：\n{policy_lines}\n\n"
+            f"权限与安全要求：\n{policy_lines}\n"
+            "普通委托不得在外部服务提交消耗积分的生成；Flow 创作须走专门的创作委托。\n\n"
             f"执行完成后，务必调用回传脚本把结果发回小家验收（如有预览图加 `--image \"绝对路径\"`，有外部链接加 `--url \"URL\"`）：\n"
             f"{report_cmd}\n"
             f"若执行失败或被权限边界阻止，也请务必回传失败原因：\n{fail_cmd}"
@@ -934,6 +941,9 @@ class AgentDelegationManager:
         clean_intent = (intent or "").strip()[:4000]
         if not clean_intent:
             return None, "任务意图不能为空"
+        if (kind not in FLOW_KINDS and kind != "research"
+                and FLOW_SERVICE_MENTION.search(clean_title + " " + clean_intent)):
+            return None, "请使用专门的视频或音乐委托，不通过普通任务提交 Flow 生成"
 
         cfg = self.get_config()
         limits = cfg.get("limits") or {}

@@ -392,6 +392,17 @@ class TestAgentDelegationCore(unittest.IsolatedAsyncioTestCase):
             ) as client:
                 self.assertEqual((await client.get(url)).status_code, 403)
 
+    def test_flow_creation_cannot_be_explicitly_requested_through_generic_task(self):
+        task, reason = self.mgr.create_task(
+            actor="aion", kind="creative", title="出一首歌", intent="请进 Flow Music 生成",
+        )
+        self.assertIsNone(task)
+        self.assertIn("专门", reason)
+        research, err = self.mgr.create_task(
+            actor="aion", kind="research", title="Flow 调研", intent="只读核实 Google Flow 的公开规格",
+        )
+        self.assertTrue(research, err)
+
     def test_flow_quota_is_shared_until_confirmed_reset(self):
         with patch.object(dlg, "_is_enabled", return_value=True):
             first, _ = self.mgr.create_task(actor="aion", kind="flow_video", title="暮色", intent="原创短片")
