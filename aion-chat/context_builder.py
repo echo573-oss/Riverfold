@@ -281,6 +281,11 @@ async def build_context_segments(
     segments = []
     excluded = set(excluded_capabilities or set())
     _skip = object()
+    private_works = (
+        not whisper_mode and profile_audience == who and who in residents.LEGACY_IDS
+        and "agent_delegation" not in excluded and is_capability_enabled("agent_delegation")
+    )
+    work_refs = set() if private_works else None
 
     async def _load_abilities():
         return await build_capability_prompt_items(
@@ -307,7 +312,7 @@ async def build_context_segments(
             return ""
         try:
             from recent_thoughts import take_recent_thoughts_for_chat
-            return await take_recent_thoughts_for_chat(who, limit=5, query=profile_query)
+            return await take_recent_thoughts_for_chat(who, limit=5, query=profile_query, work_refs=work_refs)
         except (aiosqlite.Error, OSError):
             return ""
 
@@ -432,10 +437,9 @@ async def build_context_segments(
     if device_context_text:
         segments.append(ContextSegment(CTX_RUNTIME, device_context_text))
 
-    if (not whisper_mode and profile_audience == who and who in residents.LEGACY_IDS
-            and "agent_delegation" not in excluded and is_capability_enabled("agent_delegation")):
+    if private_works:
         from agent_delegation import agent_delegation_mgr
-        works = agent_delegation_mgr.work_context(who, profile_query)
+        works = agent_delegation_mgr.work_context(who, profile_query, work_refs=work_refs)
         if works:
             segments.append(ContextSegment(CTX_RUNTIME, works))
 
@@ -458,6 +462,28 @@ async def build_context_segments(
     if activity:
         segments.append(ContextSegment(CTX_EXTERNAL, activity))
     return segments
+
+
+async def recalled_work_hint(actor: str, recalled: list[dict]) -> dict | None:
+    """仅由普通本人私聊在选出实际召回的记忆后调用。"""
+    if not recalled or actor not in residents.LEGACY_IDS or not is_capability_enabled("agent_delegation"):
+        return None
+    card_ids = {
+        row["id"] for row in recalled
+        if str(row.get("id") or "").startswith(("mem_lan_thought_", "cr_lumi_thought_"))
+    }
+    if not card_ids:
+        return None
+    from agent_delegation import agent_delegation_mgr
+    from recent_thoughts import promoted_work_refs
+
+    try:
+        work_refs = await promoted_work_refs(actor, card_ids)
+    except aiosqlite.Error:
+        work_refs = set()
+    return context_message(
+        CTX_RUNTIME, agent_delegation_mgr.work_context(actor, work_refs=work_refs, recalled_card_ids=card_ids),
+    )
 
 
 def _memory_debug_item(mem: dict, max_content: int | None = None) -> dict:

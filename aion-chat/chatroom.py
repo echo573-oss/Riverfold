@@ -60,6 +60,7 @@ from ai_providers import (
 from context_builder import (
     build_context_segments,
     build_memory_blocks,
+    recalled_work_hint,
     fetch_merged_timeline,
     render_merged_timeline,
     render_transcript_note,
@@ -2353,6 +2354,12 @@ async def build_connor_1v1_context(
             state.append(runtime_message)
     await append_now_playing_state(state)
     append_voice_call_runtime_state(state, voice_runtime_text)
+    if not whisper_mode:
+        work_hint = await recalled_work_hint(
+            residents.COMPANION, mem_result.get("recalled_memories") or [],
+        )
+        if work_hint is not None:
+            state.append(work_hint)
     merged_background, toc_rev_before, bg_meta = await _build_merged_room_background_with_revision(
         room_id, actor="connor", merged=merged, mem_result=mem_result, fallback_background=background_block
     )

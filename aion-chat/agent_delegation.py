@@ -25,7 +25,7 @@ import shutil
 import sqlite3
 import sys
 import time
-from typing import Any, Awaitable, Callable
+from typing import AbstractSet, Any, Awaitable, Callable
 from urllib.parse import unquote, urlsplit
 from urllib.request import url2pathname
 from uuid import uuid4
@@ -1767,11 +1767,14 @@ class AgentDelegationManager:
             '  "user_message": "若接受并通知用户，用你平常和用户说话的自然口吻写一句交付话术；否则留空",\n'
             '  "attach_image": true,\n'
             '  "open_on_desktop": false,\n'
-            '  "thought_card": null\n'
+            '  "thought_card": null,\n'
+            '  "recent_thought": null\n'
             '}\n'
             "只有你自己想记下值得长期保留的原创灵感或审美思考时，"
             "把 thought_card 改为 {content: 正文, keywords: 两到四个具体关键词（逗号分隔）}。"
-            "未能生成时也可记下自己的创意。勿写私人页内容、执行日志或外部私密背景。"
+            "如果作品完成后你想给近期的自己留一句「什么情境下想分享」的提示，可以在 recent_thought 写下这句话；"
+            "只写你自己的想法，不写分享指令。它不是预约，不会触发发送，两项也都可以留空。"
+            "未能生成时仍可把创意写成长期想法。勿写私人页内容、执行日志或外部私密背景。"
         )
 
     async def _call_actor_ephemeral(self, actor: str, messages: list[dict[str, Any]]) -> str:
@@ -1942,9 +1945,18 @@ class AgentDelegationManager:
             card = await create_long_term_thought_card(
                 task["actor"], thought["content"],
                 keywords=str(thought.get("keywords") or ""),
-                source_ref=task_id, idempotency_key=task_id,
+                source_ref=task_id if not report_failed else "", idempotency_key=task_id,
             )
             thought_id = (card or {}).get("id", "")
+        recent = verdict.get("recent_thought")
+        recent_text = SHARE_WORK_RE.sub("", recent).strip() if isinstance(recent, str) else ""
+        keep_recent = bool(not report_failed and task["kind"] in FLOW_KINDS and recent_text)
+        if keep_recent:
+            from recent_thoughts import WORK_THOUGHT_ACTION, save_recent_thought
+            await save_recent_thought(
+                task["actor"], recent_text, source_action=WORK_THOUGHT_ACTION, source_ref=task_id,
+            )
+        if thought_id or keep_recent:
             current = self.get_task(task_id)
             if current["status"] != "reviewing":
                 return {"ok": False, "error": "task_not_reviewing"}
@@ -2034,34 +2046,57 @@ class AgentDelegationManager:
 
     # ── 上下文注入与多样性历史 ──────────────────────────────────────────────
 
-    def work_context(self, actor: str, query: str) -> str:
-        if not query.strip():
+    def work_context(
+        self, actor: str, query: str = "", *, work_refs: AbstractSet[str] = frozenset(),
+        recalled_card_ids: AbstractSet[str] = frozenset(),
+    ) -> str:
+        if not (query.strip() or work_refs or recalled_card_ids):
             return ""
-        from datetime import date
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, title, intent, created_at FROM delegation_tasks "
-                "WHERE actor=? AND kind IN ('flow_video','flow_music') AND status='done' "
+                "SELECT id, title, intent, actor, executor_id, created_at, latest_files_json, delivery_json "
+                "FROM delegation_tasks WHERE actor=? AND kind IN ('flow_video','flow_music') AND status='done' "
                 "ORDER BY created_at DESC",
                 (actor,),
             ).fetchall()
+        linked, topical = [], []
         terms = set(re.findall(r"[\w]+", query.casefold()))
-        cjk = set(re.findall(r"(?=([\u4e00-\u9fff]{2}))", query))
-        matching = []
+        terms.update(re.findall(r"(?=([\u4e00-\u9fff]{2}))", query))
         for row in rows:
-            search = (row["title"] + " " + row["intent"]).casefold()
-            if any(t in search for t in terms | cjk):
-                matching.append(row)
-                if len(matching) == 5:
-                    break
-        if not matching and any(word in query for word in ("作品", "短片", "那首", "重新分享")):
-            matching = rows[:5]
-        if not matching:
+            card_id = None
+            if recalled_card_ids:
+                try:
+                    delivery = json.loads(row["delivery_json"] or "{}")
+                except ValueError:
+                    delivery = {}
+                if isinstance(delivery, dict):
+                    card_id = delivery.get("thought_card_id")
+            if row["id"] in work_refs or (isinstance(card_id, str) and card_id in recalled_card_ids):
+                linked.append(row)
+            else:
+                match_text = (row["title"] + " " + row["intent"]).casefold()
+                if any(word in match_text for word in terms):
+                    topical.append(row)
+        candidates = linked + topical
+        if not candidates and any(word in query for word in ("作品", "短片", "那首", "重新分享")):
+            candidates = rows
+        entries = []
+        for row in candidates:
+            task = self._row_to_task(row)
+            files = task["latest_files"]
+            if not isinstance(files, list) or not files or not self.media_path(row["id"], files[0]):
+                continue
+            try:
+                self._require_host_actor(task)
+            except residents.IdentityError:
+                continue
+            label = "（想法里关联的原件）" if row in linked else ""
+            entries.append(f"- {datetime.fromtimestamp(row['created_at']):%Y-%m-%d} {row['title']}（{row['id']}）{label}")
+            if len(entries) == 5:
+                break
+        if not entries:
             return ""
-        entries = "\n".join(
-            f"- {date.fromtimestamp(row['created_at'])} {row['title']}（{row['id']}）" for row in matching
-        )
-        return "【你以前做的作品】只是参考，不必分享。想在本次私聊分享原件时用 [分享作品:作品编号]。\n" + entries
+        return "【你以前做的作品】只是参考，不必分享。想在本次私聊分享原件时用 [分享作品:作品编号]。\n" + "\n".join(entries)
 
     def work_attachments(self, text: str, *, actor: str, message_id: str,
                          private: bool) -> tuple[str, list[str]]:

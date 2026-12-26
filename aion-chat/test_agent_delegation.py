@@ -304,9 +304,13 @@ class TestAgentDelegationCore(unittest.IsolatedAsyncioTestCase):
             with (
                 patch.object(self.mgr, "_review_with_actor", AsyncMock(return_value={"decision": "keep"})),
                 patch.object(self.mgr, "_deliver_actor_message", AsyncMock()) as send,
+                patch("recent_thoughts.create_long_term_thought_card", AsyncMock()) as card,
+                patch("recent_thoughts.save_recent_thought", AsyncMock()) as recent,
             ):
                 await self.mgr._review_and_finalize(task_id, report["report_id"])
                 send.assert_not_awaited()
+                card.assert_not_awaited()
+                recent.assert_not_awaited()
             self.assertIn("冬夜窗灯", self.mgr.work_context("aion", "又聊到冬夜"))
             self.assertNotIn("冬夜窗灯", self.mgr.work_context("connor", "又聊到冬夜"))
             self.assertNotIn("冬夜窗灯", " ".join(self.mgr.recent_history_for_variety("connor")))
@@ -319,6 +323,47 @@ class TestAgentDelegationCore(unittest.IsolatedAsyncioTestCase):
             )
             self.assertFalse(path.exists())
             self.assertTrue(self.mgr.media_path(task_id, "work.mp4").is_file())
+
+    async def test_only_chosen_thoughts_link_the_finished_work_without_sending(self):
+        task, err = self.mgr.create_task(
+            actor="aion", kind="flow_music", title="木吉他练习", intent="原创纯音乐", source_id="original",
+        )
+        self.assertTrue(task, err)
+        task_id = task["id"]
+        card_id = "mem_lan_thought_linked"
+        with (
+            patch.object(dlg, "_is_enabled", return_value=True),
+            patch("recent_thoughts.create_long_term_thought_card", AsyncMock(return_value={"id": card_id})) as card,
+            patch("recent_thoughts.save_recent_thought", AsyncMock(return_value={"id": "thought_linked"})) as recent,
+            patch.object(self.mgr, "_deliver_actor_message", AsyncMock()) as send,
+        ):
+            self.mgr.poll_next_dispatch()
+            self.mgr.mark_dispatched(task_id, ok=True, external_session_id="music")
+            self.mgr.claim_generation(task_id, 1, None)
+            path = Path(task["artifact_dir"]) / "clip.mp3"
+            path.write_bytes(b"ID3" + b"\0" * 24)
+            report = self.mgr.receive_report(
+                task_id, status="done", summary="完成", files=[str(path)], trigger_review=False,
+            )
+            with patch.object(self.mgr, "_review_with_actor", AsyncMock(return_value={
+                "decision": "keep",
+                "thought_card": {"content": "我喜欢简洁的节奏", "keywords": "节奏,木吉他"},
+                "recent_thought": f"下次聊到旅行时，可以考虑分享。[分享作品:{task_id}]",
+            })):
+                await self.mgr._review_and_finalize(task_id, report["report_id"])
+            card.assert_awaited_once_with(
+                "aion", "我喜欢简洁的节奏", keywords="节奏,木吉他", source_ref=task_id, idempotency_key=task_id,
+            )
+            recent.assert_awaited_once_with(
+                "aion", "下次聊到旅行时，可以考虑分享。", source_action="delegation_work", source_ref=task_id,
+            )
+        send.assert_not_awaited()
+        self.assertEqual("", self.mgr.work_context("aion", "午餐"))
+        self.assertIn(task_id, self.mgr.work_context("aion", "午餐", recalled_card_ids={card_id}))
+        self.assertIn(task_id, self.mgr.work_context("aion", work_refs={task_id}))
+        self.assertEqual("", self.mgr.work_context("connor", recalled_card_ids={card_id}, work_refs={task_id}))
+        self.mgr.media_path(task_id, "work.mp3").unlink()
+        self.assertEqual("", self.mgr.work_context("aion", recalled_card_ids={card_id}))
 
     async def test_music_resumes_same_window_without_inventing_a_quote_or_permitting_retry(self):
         with patch.object(dlg, "_is_enabled", return_value=True):

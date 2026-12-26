@@ -138,7 +138,7 @@ THEATER_ITEM_PATTERN = re.compile(r'\[剧场道具[：:]([^\]]+)\]')
 _SYSTEM_MSG_CONTEXT_KEYWORDS = ('查看了监控', '搜索了', '点歌', '点了一首', '推荐了', '查看了动态', '视频通话', '本条为微信消息')
 from context_builder import (
     fetch_merged_timeline, render_merged_timeline, build_health_summary,
-    build_context_segments, render_transcript_note, append_message_meta,
+    build_context_segments, recalled_work_hint, render_transcript_note, append_message_meta,
     WISH_CMD_PATTERN, _build_recall_query, strip_tool_commands,
     BAND_VIBRATE_CMD_PATTERN,
 )
@@ -2380,6 +2380,10 @@ async def _build_private_reply_prompt(turn: _PrivateTurn, model_key: str, merged
             detail_text=detail_text,
             recall_trace=recall_trace,
         )
+        if not turn.whisper_mode:
+            work_hint = await recalled_work_hint(residents.PRIMARY, recalled)
+            if work_hint is not None:
+                history.insert(cap_idx + inject_offset, work_hint)
 
     return _PrivatePrompt(
         history=history, merged=merged, worldbook=wb, surfaced=surfaced, recalled=recalled,

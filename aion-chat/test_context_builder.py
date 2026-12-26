@@ -140,14 +140,18 @@ class GroupWindowContinuityTest(unittest.IsolatedAsyncioTestCase):
                     )
                 await db.commit()
 
+            work_hint = AsyncMock(return_value={"role": "user", "content": "【关联作品】Connor 的旧原件"})
+            recalled = [{"id": "cr_lumi_thought_fixture"}]
             with (
                 patch.object(context_builder, "get_db", connect),
                 patch.object(chatroom, "load_worldbook", return_value={}),
                 patch.object(chatroom, "_read_connor_persona", return_value=""),
                 patch.object(chatroom, "build_context_segments", new=AsyncMock(return_value=[])),
                 patch.object(chatroom, "with_current_device_context", side_effect=lambda history, **kw: history),
+                patch.object(chatroom, "recalled_work_hint", new=work_hint),
                 patch.object(chatroom, "build_memory_blocks", new=AsyncMock(return_value={
                     "time_block": "test time", "memory_block": "", "digest_result": {},
+                    "recalled_memories": recalled,
                 })),
             ):
                 for build, target_room in (
@@ -167,6 +171,10 @@ class GroupWindowContinuityTest(unittest.IsolatedAsyncioTestCase):
                                 for match in re.findall(r"timeline-row-(\d+)", message["content"])
                             ]
                             self.assertEqual(list(range(41 - limit, 41)), actual)
+                            has_work = any("【关联作品】Connor 的旧原件" in message["content"] for message in history)
+                            self.assertEqual(has_work, target_room == "private-room")
+                self.assertEqual(work_hint.await_count, 2)
+                self.assertTrue(all(call.args == ("connor", recalled) for call in work_hint.await_args_list))
 
 
 class BoundedTimelineTest(unittest.IsolatedAsyncioTestCase):

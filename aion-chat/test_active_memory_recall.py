@@ -368,6 +368,7 @@ class ActiveMemoryRecallTests(unittest.IsolatedAsyncioTestCase):
     async def test_private_chat_regenerate_injects_recalled_memory_without_search_signal(self):
         captured = {}
         board_context = Mock(return_value="[留言板经历] 我刚和朋友聊了水母灯。")
+        work_hint = AsyncMock(return_value={"role": "user", "content": "【想法所关联的原件】一段小短片"})
 
         async def fake_stream_ai(messages, *args, **kwargs):
             captured["messages"] = messages
@@ -404,7 +405,8 @@ class ActiveMemoryRecallTests(unittest.IsolatedAsyncioTestCase):
             patch("routes.chat.build_health_summary", new=AsyncMock(return_value="")),
             patch("routes.chat.board_memory_context", new=board_context, create=True),
             patch("routes.chat.build_surfacing_memories", new=AsyncMock(return_value=([], set()))),
-            patch("routes.chat.recall_memories", new=AsyncMock(return_value=([_memory("mem1", "private memory")], [_memory("mem1", "private memory")]))),
+            patch("routes.chat.recall_memories", new=AsyncMock(return_value=([_memory("mem_lan_thought_fixture", "private memory")], []))),
+            patch("routes.chat.recalled_work_hint", new=work_hint),
             patch("routes.chat.stream_ai", new=fake_stream_ai),
             patch("routes.chat.process_schedule_commands", new=AsyncMock(side_effect=lambda text, *a, **k: text)),
             patch("routes.chat._process_home_commands", new=AsyncMock(side_effect=lambda text: text)),
@@ -426,6 +428,10 @@ class ActiveMemoryRecallTests(unittest.IsolatedAsyncioTestCase):
 
         prompt_text = "\n".join(str(m.get("content", "")) for m in captured["messages"])
         self.assertIn("private memory", prompt_text)
+        self.assertIn("【想法所关联的原件】一段小短片", prompt_text)
+        work_hint.assert_awaited_once()
+        self.assertEqual(work_hint.await_args.args[0], "aion")
+        self.assertEqual([item["id"] for item in work_hint.await_args.args[1]], ["mem_lan_thought_fixture"])
         self.assertNotIn("[留言板经历] 我刚和朋友聊了水母灯。", prompt_text)
         board_context.assert_not_called()
 
