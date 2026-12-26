@@ -58,8 +58,8 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
             return route.fulfill({ status: 409, json: { detail: '记录已变化，请刷新后再修改' } });
           }
           const msgId = decodeURIComponent(key.split('/').pop());
-          const updated = { id: msgId, room_id: 'm', sender: 'user', content: payload.content,
-            created_at: 1700000001, attachments: [], starred: 0 };
+          const previous = stewardMessages.find(item => item.id === msgId);
+          const updated = { ...previous, content: payload.content };
           stewardMessages = stewardMessages.map(item => item.id === msgId ? updated : item);
           return route.fulfill({ json: { ok: true, notice: '已修改，待重新整理', message: updated } });
         }
@@ -67,6 +67,10 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
           if (request.postDataJSON().record_only) return route.fulfill({ contentType: 'text/event-stream', body: '' });
           const message = { id: 'cm_1_rabcdefabcdef', room_id: 'm', sender: MAN, content: '纸船漂远了。',
             created_at: Date.now() / 1000, attachments: [] };
+          stewardMessages = [{
+            id: 'cm_1_user', room_id: 'm', sender: 'user', content: request.postDataJSON().content,
+            created_at: message.created_at - 1, attachments: [], starred: 0,
+          }, message];
           return route.fulfill({ contentType: 'text/event-stream', body: sse([
             { type: 'preparing', sender: MAN },
             { type: 'resident_start', id: message.id, sender: MAN, roster_version: 0 },
@@ -119,7 +123,11 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       assert.deepEqual(hidden, ['none', 'none', 'none']);
 
       // 发一句：新居民的流式回复进同一个气泡，按名字、头像与伴侣同档样式显示。
-      await page.locator('#input').fill('今天折了什么？');
+      const longText = '今天折了什么？' + String.fromCharCode(10, 10)
+        + ('纸船🚢和海风' + String.fromCharCode(10)).repeat(1001) + '最后一行🌙';
+      await page.locator('#input').focus();
+      await page.keyboard.insertText(longText);
+      assert.equal(await page.locator('#input').inputValue(), longText);
       await page.locator('#sendBtn').click();
       const row = page.locator('#messages .message-row.resident').last();
       await row.waitFor();
@@ -144,8 +152,25 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
         return result;
       });
       assert.deepEqual(looks[0], looks[1]);
-      assert.ok(posted.some(([key, body]) => key === '/api/chatroom/rooms/m/send' && body?.content === '今天折了什么？'));
+      assert.ok(posted.some(([key, body]) => key === '/api/chatroom/rooms/m/send' && body?.content === longText));
       assert.doesNotMatch(await page.locator('#messages').innerText(), new RegExp(MAN));
+      await page.evaluate(() => loadMessages());
+      const copied = await page.evaluate(async () => {
+        const msg = Object.values(crMessagesById).find(m => m.sender === 'user');
+        let text;
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+          writeText: async value => { text = value; },
+        } });
+        await copyChatroomMsg(msg.id);
+        return text;
+      });
+      assert.equal(copied, longText);
+
+      await page.evaluate(() => editChatroomAiMsg('cm_1_rabcdefabcdef'));
+      await row.locator('.ai-edit-textarea').fill('纸船漂回来了。');
+      await row.locator('.ai-edit-save').click();
+      await row.getByText('纸船漂回来了。').waitFor();
+      assert.equal(await row.locator('.sender-label').first().innerText(), '小满');
 
       await page.evaluate(() => openSettings());
       const line = page.locator('#setResidentRoute');
