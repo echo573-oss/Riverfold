@@ -79,6 +79,7 @@ from routes import album as album_routes
 from routes import schedule as schedule_routes
 from routes import private_memos as private_memos_routes
 from routes import widget_control as widget_control_routes
+from routes import external_widget_bridge as external_widget_bridge_routes
 from routes import location as location_routes
 from routes import heart_whispers as heart_whispers_routes
 from routes import moments as moments_routes
@@ -744,6 +745,7 @@ app.include_router(album_routes.router)
 app.include_router(schedule_routes.router)
 app.include_router(private_memos_routes.router)
 app.include_router(widget_control_routes.router)
+app.include_router(external_widget_bridge_routes.router)
 app.include_router(location_routes.router)
 app.include_router(heart_whispers_routes.router)
 app.include_router(moments_routes.router)

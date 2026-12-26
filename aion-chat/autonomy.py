@@ -1008,6 +1008,8 @@ async def _save_aion_private_message(
         content, source_type="private", source_id=conv_id,
         sender="aion", source_msg_id=msg_id,
     )
+    from external_widget_bridge import process_external_widget_commands
+    content = await process_external_widget_commands(content, "aion")
     async with get_db() as db:
         msg = {"id": msg_id, "conv_id": conv_id, "role": "assistant", "content": content, "created_at": now, "attachments": att_list}
         msg, next_chat = prepare_private_reply(msg)
@@ -1175,6 +1177,8 @@ async def _save_autonomy_chatroom_message(room_id, sender, content, **kwargs):
             content, source_type="chatroom", source_id=room_id,
             sender=sender, source_msg_id=msg_id,
         )
+    from external_widget_bridge import process_external_widget_commands
+    content = await process_external_widget_commands(content, sender)
     # 上面的核对隔着指令处理，落库时在写事务里再核一次：期间有人加入就不写进去。
     return await _save_msg(room_id, sender, content, life=True, **kwargs)
 

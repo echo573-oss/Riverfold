@@ -148,6 +148,14 @@ CAPABILITY_DEFS: list[CapabilityDef] = [
         "life",
         "注入当前人物可用状态和小组件/横幅指令；关闭后只停止提示，不阻止指令执行。",
     ),
+    CapabilityDef(
+        "external_widget_bridge",
+        "外部手机桌面小纸条（双机）",
+        "life",
+        "允许居民在私聊、聊天室和自主醒来时用【桌面小纸条:内容】推送短句到外部桌面小组件服务（支持双机，独立开关）。",
+        default_enabled=False,
+        runtime_note="仅允许推送文字到下方已开启自动推送的桌面组件频道，不会改动锁屏壁纸。",
+    ),
     CapabilityDef("moment", "发布朋友圈", "social", "注入 [MOMENT:内容|true/false]，让模型可以在合适时发布朋友圈。"),
     CapabilityDef("room_notes", "房间笔记随手写", "social", "注入 [ROOM_NOTE]...[/ROOM_NOTE]，让模型可在日常聊天有感而发时悄悄记一笔到自己房间，不在聊天正文剧透。"),
     CapabilityDef(
@@ -504,6 +512,14 @@ def _is_agent_delegation_available() -> bool:
         return False
 
 
+def _is_external_widget_bridge_available() -> bool:
+    try:
+        from external_widget_bridge import is_bridge_available
+        return bool(is_bridge_available())
+    except Exception:
+        return False
+
+
 def capability_available(key: str) -> tuple[bool, str]:
     checks: dict[str, Callable[[], bool]] = {
         "activity_check": is_activity_tracking_enabled,
@@ -511,6 +527,7 @@ def capability_available(key: str) -> tuple[bool, str]:
         "poi_search": _is_outside_location,
         "pet_action": _is_pet_available,
         "agent_delegation": _is_agent_delegation_available,
+        "external_widget_bridge": _is_external_widget_bridge_available,
         "luckin": _is_luckin_available,
         "web_search": _is_web_search_available,
         "weather_search": _is_weather_search_available,
@@ -521,6 +538,7 @@ def capability_available(key: str) -> tuple[bool, str]:
         "poi_search": "位置未开启或当前不在户外",
         "pet_action": "桌宠未开启或不在线",
         "agent_delegation": "暂无在线的外部执行器（请先启动桌面桥接 Sidecar）",
+        "external_widget_bridge": "尚未配置外部小组件服务地址、Token 或开启目标手机自动推送",
         "luckin": "瑞幸 MCP 未开启",
         "web_search": "Tavily API key 未配置",
         "weather_search": "高德地图 API Key 未配置",
@@ -867,6 +885,12 @@ async def build_capability_prompt_items(
         widget_prompt = build_widget_control_prompt(who)
         if widget_prompt:
             abilities.append(widget_prompt)
+
+    if _active("external_widget_bridge"):
+        from external_widget_bridge import build_external_widget_prompt
+        ext_widget_prompt = build_external_widget_prompt(who)
+        if ext_widget_prompt:
+            abilities.append(ext_widget_prompt)
 
     if _active("moment"):
         abilities.append(
