@@ -1,18 +1,23 @@
 # AionsHome UI/UX 设计与交互实战指南
 
-> **按需加载**：仅在新增/修改前端页面入口、交互或样式时阅读本文档；日常纯后端改动无需读，避免占用上下文。  
+> **按需加载**：新增或修改页面入口、交互、文案或样式时阅读本文。
+>
+> **视觉设计必读**：涉及页面美化、主视觉设计或整体布局调整，施工 Agent 必须在出方案或动手前先读[长期审美指南](design-preferences.md)。仅改文案或交互逻辑无需加读；纯后端及无关任务两份都不必读。
+>
 > **技术栈现状**：原生 HTML / CSS / JS（无前端框架、无打包步骤），页面保持结构/样式/脚本分离；运行端覆盖 PC 桌面浏览器、手机浏览器与 Android WebView（`AionApp/`）；主聊天功能通常在私聊（`chat.*`）与聊天室（`chatroom.*`）成对出现。
 
 ---
 
-## 一、小家既有审美与主题资产（先抄现成，不另起炉灶）
+## 一、页面表达与共享资产
 
-- **审美基调**：日间温暖居家感（暖米白 / 柔和玫瑰暖调 + 磨砂玻璃）与夜间静谧深蓝星空。**严禁**引入通用后台管理系统风、冷冰冰的 SaaS 表格表单风，或 AI 模板味（紫蓝霓虹渐变、卡片多层套卡片、无意义数据角标）。
+鼓励各页根据内容和使用场景选择独立的艺术表达，不套统一视觉模板。基础控件和通用交互确有复用价值时优先复用，保持操作习惯一致。
+
+- **既有主题示例**：日间温暖居家感（暖米白 / 柔和玫瑰暖调 + 磨砂玻璃）与夜间静谧深蓝星空。**严禁**引入通用后台管理系统风、冷冰冰的 SaaS 表格表单风，或 AI 模板味（紫蓝霓虹渐变、卡片多层套卡片、无意义数据角标）。
 - **主题与皮肤变量（必须使用，禁止硬编码前景色/背景色）**：
   - 通用子页（`aion-chat/static/common.css`）：`--bg`、`--surface`、`--surface2`、`--border`、`--text`、`--text2`、`--text3`、`--accent`、`--user-bg`、`--ai-bg`、`--danger`。
   - 聊天/剧场双主题（`aion-chat/static/chat-day-glass.css`、`aion-chat/static/theme.css`）：`--surface3`、`--border-strong`、`--glass-panel`、`--glass-popup`、`--glass-shadow`、`--soft-shadow`；通过 `data-theme="light" | "dark"` 与 `window.AionTheme` 切换。
   - 自定义皮肤（`aion-chat/static/skin-loader.js`）：壁纸通过 `--aion-skin-*` 注入，聊天区浮层与卡片须使用语义变量或半透明磨砂底色，确保换壁纸后文字依然清晰可读。
-- **已有共享组件（优先复用，禁止重复造轮子）**：
+- **已有共享组件与交互参考**：
   - 子页骨架与基础控件（`common.css` / `common.js`）：`.sub-page`、`.top-bar`（含 `.back-btn`，iframe 中自动接管 `navigateSubPageBack()`）、`.page-content`、`.list-container`、`.list-empty`、`.form-label`、`.form-input`、`.form-hint`、`.toggle-switch`、`.btn-row` / `.btn-save` / `.btn-cancel`。
   - 轻量提示：`showToast(msg)`（`.toast-msg`）。
   - 统一模态弹窗：`aion-dialog.js` + `aion-dialog.css` 提供的 `aionAlert` / `aionConfirm` / `aionPrompt`（`<dialog class="aion-modal-dialog">`），**禁止**新增浏览器原生 `alert()` / `confirm()` / `prompt()`。
