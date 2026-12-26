@@ -3268,25 +3268,56 @@ async def _maybe_post_action_chat(actor: str, action: str, result: Any) -> dict 
     target = residents.other(actor)
     target_name = _actor_label(target)
     action_desc = ACTION_DEFS.get(action, action)
-    chat_options = {
-        "private_chat": f"给{user_name}发一条私聊消息",
-        "role_chat": f"去「他们俩」和{target_name}单独聊聊（进门后再决定开门或闭门）",
-    }
-    chat_options = {mode: label for mode, label in chat_options.items() if actions is None or actions.get(mode)}
+    from external_widget_bridge import (
+        bridge_followup_capabilities,
+        extract_external_widget_command,
+        extract_lock_wallpaper_command,
+        process_external_widget_commands,
+    )
+    has_note, has_lock = bridge_followup_capabilities()
+    chat_options: dict[str, str] = {}
+    if actions is None or actions.get("private_chat"):
+        chat_options["private_chat"] = (
+            f"想和{user_name}展开聊聊，可以直接发消息"
+            if (has_note or has_lock)
+            else f"给{user_name}发一条私聊消息"
+        )
+    if has_note:
+        chat_options["widget_note"] = "想留一句不必立刻回应的话，可以写【桌面小纸条:内容】"
+    if has_lock:
+        chat_options["lock_wallpaper"] = "想把这次活动留下的画面带到她身边，可以用【换锁屏:画面描述】"
+    if actions is None or actions.get("role_chat"):
+        chat_options["role_chat"] = f"去「他们俩」和{target_name}单独聊聊（进门后再决定开门或闭门）"
     if not chat_options:
         return None
     options = "".join(f"- {mode}：{label}\n" for mode, label in chat_options.items())
     modes = "|".join(("none", *chat_options))
+    if has_note or has_lock:
+        intro = (
+            f"活动结束时，看看是否有东西想带给{user_name}：\n"
+            f"- none：什么也不带（没特别想说的就选这个，不必为了完成流程硬找话题）\n"
+            f"{options}"
+            "以上方式都不是必选项。根据这次活动真正留下的东西，自行决定是否使用。\n\n"
+        )
+        msg_hint = (
+            "private_chat 时填完整自然正文；widget_note 时写【桌面小纸条:内容】；"
+            "lock_wallpaper 时写【换锁屏:画面描述】；其他选项留空"
+        )
+    else:
+        intro = (
+            "现在你可以自由决定要不要顺便去发一条消息，也可以直接结束。\n"
+            f"- none：不发消息（没特别想说的就选这个，不必为了完成流程硬找话题）\n"
+            f"{options}\n"
+        )
+        msg_hint = "只在 private_chat 时填写完整自然正文，其他选项留空"
     instruction = (
         "[闲时行动完成后的可选交流]\n"
         f"你刚刚完成了「{action_desc}」。以下是这次行动的情况：\n{summary}\n\n"
-        "现在你可以自由决定要不要顺便去发一条消息，也可以直接结束。\n"
-        f"- none：不发消息（没特别想说的就选这个，不必为了完成流程硬找话题）\n"
-        f"{options}\n"
+        f"{intro}"
         "你的私人页（private）与自己写的暗号页属于个人私密记录，请自己过滤把握分寸："
         "只想留在房间里的部分不要带出去，如果有某一点你主动想带到私聊讨论、或想给提示，由你自己决定。\n"
         "只返回 JSON：\n"
-        f'{{"followup_action":"{modes}","message":"只在 private_chat 时填写完整自然正文，其他选项留空"}}'
+        f'{{"followup_action":"{modes}","message":"{msg_hint}"}}'
     )
     data = await _ask_actor_json(actor, instruction, limit=20)
     if not isinstance(data, dict):
@@ -3294,11 +3325,42 @@ async def _maybe_post_action_chat(actor: str, action: str, result: Any) -> dict 
     mode = str(data.get("followup_action") or "none").strip().lower()
     message = data.get("message")
     message = message.strip() if isinstance(message, str) else ""
-    if mode not in chat_options or (mode == "private_chat" and not message):
+    if mode not in chat_options or (mode in {"private_chat", "widget_note", "lock_wallpaper"} and not message):
         return None
-    actions = await check_wake_delivery(include_actions=True)
-    if actions is not None and not actions.get(mode):
-        return None
+    if mode in {"private_chat", "role_chat"}:
+        actions = await check_wake_delivery(include_actions=True)
+        if actions is not None and not actions.get(mode):
+            return None
+    if mode == "widget_note":
+        now_note, _ = bridge_followup_capabilities()
+        if not now_note:
+            return None
+        _, parsed_note = extract_external_widget_command(message)
+        raw_cmd = message if parsed_note else f"【桌面小纸条:{message}】"
+        preview = parsed_note[1] if parsed_note else message
+        await process_external_widget_commands(raw_cmd, actor)
+        await append_idle_event(
+            actor,
+            f"{action}_followup_result",
+            f"{actor_name}顺便给{user_name}留了张桌面小纸条",
+            _clip(preview),
+        )
+        return {"mode": "widget_note", "summary": f"顺便给{user_name}留了张桌面小纸条"}
+    if mode == "lock_wallpaper":
+        _, now_lock = bridge_followup_capabilities()
+        if not now_lock:
+            return None
+        _, parsed_lock = extract_lock_wallpaper_command(message)
+        raw_cmd = message if parsed_lock else f"【换锁屏:{message}】"
+        preview = parsed_lock[1] if parsed_lock else message
+        await process_external_widget_commands(raw_cmd, actor)
+        await append_idle_event(
+            actor,
+            f"{action}_followup_result",
+            f"{actor_name}顺便为{user_name}换了张锁屏壁纸",
+            _clip(preview),
+        )
+        return {"mode": "lock_wallpaper", "summary": f"顺便为{user_name}换了张锁屏壁纸"}
     if mode == "private_chat":
         saved = await _send_wake_private_chat(actor, message)
         if not saved:

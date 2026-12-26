@@ -201,6 +201,22 @@ def _is_image_gen_enabled() -> bool:
     return bool(config.SETTINGS.get("image_gen_enabled", False))
 
 
+def bridge_followup_capabilities() -> tuple[bool, bool]:
+    """返回 (是否允许 AI 主动留桌面小纸条, 是否允许 AI 主动生图换锁屏)，供闲时统一收尾使用。"""
+    try:
+        from capabilities import is_capability_enabled
+        if not is_capability_enabled("external_widget_bridge"):
+            return False, False
+    except Exception:
+        return False, False
+    cfg = load_bridge_config()
+    if not cfg.get("enabled") or not cfg.get("server_url") or not cfg.get("token"):
+        return False, False
+    has_note = bool(_ready_ai_targets(cfg))
+    has_lock = _is_image_gen_enabled() and bool(_ready_ai_lock_targets(cfg))
+    return has_note, has_lock
+
+
 def is_bridge_available() -> bool:
     cfg = load_bridge_config()
     if not cfg.get("enabled") or not cfg.get("server_url") or not cfg.get("token"):

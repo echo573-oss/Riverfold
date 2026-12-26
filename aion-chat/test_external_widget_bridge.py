@@ -347,6 +347,48 @@ class ExternalWidgetBridgeTests(unittest.IsolatedAsyncioTestCase):
             await bridge.process_external_widget_commands("早安【桌面小纸条:来自Lumi的早安】", "connor", http_client=client)
         self.assertEqual([s["channel_id"] for s in sent], ["widget:aion", "widget:connor"])
 
+    async def test_autonomy_post_action_followup_supports_note_and_lock(self) -> None:
+        from unittest.mock import AsyncMock, patch
+        import autonomy
+
+        capabilities.set_capability_enabled("external_widget_bridge", True)
+        config.SETTINGS["image_gen_enabled"] = True
+        bridge.save_bridge_config({
+            "enabled": True,
+            "server_url": "http://127.0.0.1:8765",
+            "token": "tok_follow",
+            "targets": [
+                {"id": "zhi", "label": "知的手机", "device_id": "dev_zhi", "channel_id": "auto", "ai_auto_enabled": True, "ai_lock_enabled": True},
+            ],
+        })
+
+        captured_prompts: list[str] = []
+        dispatched: list[tuple[str, str]] = []
+
+        async def fake_ask(_actor, instruction, **_kwargs):
+            captured_prompts.append(instruction)
+            if len(captured_prompts) == 1:
+                return {"followup_action": "widget_note", "message": "【桌面小纸条:刚翻完旧日记，想到你啦】"}
+            return {"followup_action": "lock_wallpaper", "message": "雨后初晴的窗台与远山"}
+
+        async def fake_process(raw_cmd: str, actor_id: str, **_kwargs):
+            dispatched.append((actor_id, raw_cmd))
+            return ""
+
+        with patch.object(autonomy, "check_wake_delivery", AsyncMock(return_value={"private_chat": True, "role_chat": True})), \
+             patch.object(autonomy, "_ask_actor_json", side_effect=fake_ask), \
+             patch.object(autonomy, "append_idle_event", AsyncMock(return_value={})), \
+             patch.object(bridge, "process_external_widget_commands", side_effect=fake_process):
+            res1 = await autonomy._maybe_post_action_chat("aion", "diary_browse", {"read_diary_id": "d1", "read_diary_title": "秋夜"})
+            res2 = await autonomy._maybe_post_action_chat("connor", "diary_browse", {"read_diary_id": "d2", "read_diary_title": "海风"})
+
+        self.assertEqual(res1["mode"], "widget_note")
+        self.assertEqual(res2["mode"], "lock_wallpaper")
+        self.assertIn("想留一句不必立刻回应的话，可以写【桌面小纸条:内容】", captured_prompts[0])
+        self.assertIn("想把这次活动留下的画面带到她身边，可以用【换锁屏:画面描述】", captured_prompts[0])
+        self.assertEqual(dispatched[0], ("aion", "【桌面小纸条:刚翻完旧日记，想到你啦】"))
+        self.assertEqual(dispatched[1], ("connor", "【换锁屏:雨后初晴的窗台与远山】"))
+
 
 if __name__ == "__main__":
     unittest.main()
