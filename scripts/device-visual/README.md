@@ -9,6 +9,7 @@
 | `pixel-diff.py` | 比较上面两者输出的每对 `*.before.png` / `*.after.png`，生成差异图。 |
 | `chat-fixtures.js` | 公共部分：合成消息/房间/皮肤、组件陈列、弹层、接口替身，以及依赖定位。新场景或新组件加在这里。 |
 | `capture.py`、`scene.*` | 更早的单场景真机截图（信笺主题），与上面互不依赖。 |
+| `measure-display.js` | 只读显示环境与视口复测工具（桌面直启真实 Chrome/Edge CDP，手机经 ADB + WebView CDP），配合 [`docs/device-display-profile.md`](../../docs/device-display-profile.md) 更新真实设备档案。 |
 
 ## 小家验收 APK（聊天、附件、缓存等共用）
 
