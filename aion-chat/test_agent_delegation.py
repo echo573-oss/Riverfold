@@ -267,7 +267,9 @@ class TestAgentDelegationCore(unittest.IsolatedAsyncioTestCase):
         task_id = task["id"]
         with patch.object(dlg, "_is_enabled", return_value=True):
             job = self.mgr.poll_next_dispatch()
-            self.assertIn("--claim-generation", job["prompt"])
+            self.assertIn("--claim-generation <页面报价>", job["prompt"])
+            with self.assertRaises(ValueError):
+                self.mgr.claim_generation(task_id, 1, None)
             self.mgr.claim_generation(task_id, 1, 24)
             with self.assertRaises(ValueError):
                 self.mgr.claim_generation(task_id, 1, 24)
@@ -317,6 +319,47 @@ class TestAgentDelegationCore(unittest.IsolatedAsyncioTestCase):
             )
             self.assertFalse(path.exists())
             self.assertTrue(self.mgr.media_path(task_id, "work.mp4").is_file())
+
+    async def test_music_resumes_same_window_without_inventing_a_quote_or_permitting_retry(self):
+        with patch.object(dlg, "_is_enabled", return_value=True):
+            task, err = self.mgr.create_task(
+                actor="aion", kind="flow_music", title="雾里的琴声", intent="原创纯音乐", source_id="session",
+            )
+            self.assertTrue(task, err)
+            task_id = task["id"]
+            job = self.mgr.poll_next_dispatch()
+            self.assertIn("--status needs_window", job["prompt"])
+            self.assertIn("--resume-in-window", job["prompt"])
+            self.assertIn("--claim-generation\n", job["prompt"])
+            report = self.mgr.receive_report(
+                task_id, status="needs_window", summary="浏览器需要打开原来的 Hub 窗口",
+                trigger_review=False,
+            )
+            late_ack = self.mgr.mark_dispatched(task_id, ok=True, external_session_id="music-window")
+            self.assertEqual(late_ack["status"], "reviewing")
+            self.assertEqual(late_ack["external_session_id"], "music-window")
+            with patch.object(self.mgr, "_deliver_actor_message", AsyncMock()) as notify:
+                await self.mgr._review_and_finalize(task_id, report["report_id"])
+            self.assertIn("回复‘继续’", notify.await_args.args[1])
+            self.assertEqual(self.mgr.get_task(task_id)["status"], "awaiting_window")
+            self.assertIsNone(self.mgr.poll_next_dispatch())
+            self.assertEqual(self.mgr.resume_in_window(task_id, 1), 2)
+            self.assertEqual(self.mgr.get_task(task_id)["external_session_id"], "music-window")
+            with self.assertRaises(ValueError):
+                self.mgr.claim_generation(task_id, 1, None)
+            self.mgr.claim_generation(task_id, 2, None)
+            claimed = self.mgr.get_task(task_id)
+            self.assertIsNone(claimed["generation_quote"])
+            self.assertEqual(claimed["generation_claimed"], 1)
+            with self.assertRaises(ValueError):
+                self.mgr.claim_generation(task_id, 2, None)
+            result = self.mgr.receive_report(
+                task_id, status="needs_window", summary="提交后浏览器断开", round_num=2,
+                trigger_review=False,
+            )
+            self.assertEqual(result["status"], "consumption_unknown")
+            with self.assertRaises(ValueError):
+                self.mgr.resume_in_window(task_id, 2)
 
     def test_flow_does_not_repeat_an_uncertain_submission(self):
         with patch.object(dlg, "_is_enabled", return_value=True):

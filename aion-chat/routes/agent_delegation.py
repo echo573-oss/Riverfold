@@ -54,9 +54,25 @@ class ReportBody(BaseModel):
     quota_reset_at: float | None = Field(default=None, gt=0, lt=253402214400)
 
 
-class GenerationClaim(BaseModel):
+class DelegationRound(BaseModel):
     round_num: int = Field(ge=1)
-    quote: int = Field(ge=0)
+
+
+class GenerationClaim(DelegationRound):
+    quote: int | None = Field(default=None, ge=0)
+
+
+@router.post("/tasks/{task_id}/resume-in-window")
+async def resume_in_window(task_id: str, body: DelegationRound):
+    try:
+        round_num = agent_delegation_mgr.resume_in_window(task_id, body.round_num)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="task not found")
+    except IdentityError:
+        raise HTTPException(status_code=403, detail="delegation not authorized")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "round_num": round_num}
 
 
 @router.post("/tasks/{task_id}/claim-generation")

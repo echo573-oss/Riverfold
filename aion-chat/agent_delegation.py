@@ -447,16 +447,27 @@ class AntigravityDesktopAdapter(ExecutorAdapter):
                 "未指定时优先 Omni Flash 1.2、720p、8 秒；按居民意图及可用规格生成 1 份并导出 MP4。"
                 if kind == "flow_video" else "使用最低输出数量，导出 MP3、WAV 或 M4A。"
             )
-            permit_cmd = f'{run_report} {report_args} --claim-generation <页面报价>'
+            is_music = kind == "flow_music"
+            quote_arg = "" if is_music else " <页面报价>"
+            permit_cmd = f'{run_report} {report_args} --claim-generation{quote_arg}'
+            handoff_cmd = f'{run_report} {report_args} --resume-in-window'
+            cost_rule = (
+                "仅用现有订阅额度，不设个人或单次积分限额。页面没有精确报价可以继续；"
+                "完成后仅报告实际能核实的扣点，不猜数字。"
+                if is_music else "提交前核对单次总报价、余额及输出数量，看不到可信报价时禁止提交。"
+            )
             return (
                 f"【小家单次原创创作委托】服务：{provider}（{entry}）。仅使用 Antigravity 官方浏览器能力和现有订阅。{render}\n"
                 f"标题：{title}\n创意与必要描述：{intent}\n专属产出目录：{task_dir}\n"
                 "只做原创，不复刻或导入版权作品。不切换服务，不主动购买或升级。"
-                "先核对服务、实际余额、单次总报价和输出数量；余额不足请上报失败并提示保留创意，下周期再考虑。"
-                "额度不足时改用 --status quota_exhausted；需要登录、验证或授权时使用 --status needs_login。"
-                "停止，不代答或绕过；若页面显示准确的额度恢复时间，加 --quota-reset-at（Unix 秒），不猜余额、恢复时间或扣点。"
-
-                "看不到可信报价时禁止提交。点击生成之前必须取得下面命令的成功回执；"
+                f"{cost_rule}额度不足时用 --status quota_exhausted，可提示保留创意。"
+                "需要登录、验证或授权时使用 --status needs_login，不代答或绕过。"
+                "若浏览器提示当前会话未在 Hub 窗口打开，使用 --status needs_window 上报并停止。"
+                "用户在 Antigravity 打开同一个委托会话并回复‘继续’后，先执行下列恢复命令，"
+                "拿到新轮次后替换后续命令中的 --round；不要另开会话。\n"
+                f"{handoff_cmd}\n"
+                "若页面显示准确恢复时间，额度不足报告可加 --quota-reset-at（Unix 秒）。"
+                "点击生成之前必须取得下面命令的成功回执；"
                 "拒绝、超时或回执丢失都不能点击。取得许可后只提交一次；"
                 "后续超时、刷新或不确定一律不再点击，优先找回原生成。生成结果未知时不要上报成功。\n"
                 f"{permit_cmd}\n"
@@ -581,6 +592,7 @@ class AgentDelegationManager:
                 source_version INTEGER,
                 delivery_json TEXT NOT NULL DEFAULT '{}',
                 generation_quote INTEGER,
+                generation_claimed INTEGER NOT NULL DEFAULT 0,
                 quota_reset_at REAL,
                 source_msg_id TEXT NOT NULL DEFAULT '',
                 trigger_origin TEXT NOT NULL DEFAULT 'chat',
@@ -634,6 +646,9 @@ class AgentDelegationManager:
             conn.execute("ALTER TABLE delegation_tasks ADD COLUMN quota_reset_at REAL")
         if "generation_quote" not in columns:
             conn.execute("ALTER TABLE delegation_tasks ADD COLUMN generation_quote INTEGER")
+        if "generation_claimed" not in columns:
+            conn.execute("ALTER TABLE delegation_tasks ADD COLUMN generation_claimed INTEGER NOT NULL DEFAULT 0")
+            conn.execute("UPDATE delegation_tasks SET generation_claimed=1 WHERE generation_quote IS NOT NULL")
         if "delivery_json" not in columns:
             conn.execute("ALTER TABLE delegation_tasks ADD COLUMN delivery_json TEXT NOT NULL DEFAULT '{}'")
         conn.commit()
@@ -1175,7 +1190,7 @@ class AgentDelegationManager:
                 """
                 UPDATE delegation_tasks
                 SET status = CASE
-                        WHEN generation_quote IS NOT NULL THEN 'consumption_unknown'
+                        WHEN generation_claimed=1 THEN 'consumption_unknown'
                         WHEN kind IN ('flow_video','flow_music') THEN 'failed'
                         WHEN revision_count > 0 THEN 'pending_revise' ELSE 'queued' END,
                     last_error = CASE WHEN kind IN ('flow_video','flow_music')
@@ -1191,7 +1206,7 @@ class AgentDelegationManager:
             conn.execute(
                 """
                 UPDATE delegation_tasks
-                SET status = CASE WHEN generation_quote IS NOT NULL THEN 'consumption_unknown' ELSE 'failed' END,
+                SET status = CASE WHEN generation_claimed=1 THEN 'consumption_unknown' ELSE 'failed' END,
                     last_error = '任务执行超时，未收到执行器回传',
                     updated_at = ?
                 WHERE executor_id = ? AND status = 'running'
@@ -1314,6 +1329,16 @@ class AgentDelegationManager:
                 return self.get_task(task_id) or {}
 
             if row["status"] != "dispatching":
+                # 浏览器在收到派发回执前就可能报告需要前台；补记会话，不回退任务状态。
+                if ok and clean_session and not row["external_session_id"] and row["status"] in (
+                    "reviewing", "delivery_pending", "awaiting_window", "awaiting_login",
+                ):
+                    conn.execute(
+                        "UPDATE delegation_tasks SET external_session_id=? WHERE id=? AND external_session_id=''",
+                        (clean_session, task_id),
+                    )
+                    conn.commit()
+                    return self.get_task(task_id) or {}
                 return self._row_to_task(row)
 
             next_session = clean_session or str(row["external_session_id"] or "")
@@ -1365,7 +1390,7 @@ class AgentDelegationManager:
             if status in ("done", "failed", "cancelled", "consumption_cancelled"):
                 return {"ok": True, "mode": "already_terminal", "task": self._row_to_task(row)}
 
-            if status in ("queued", "pending_revise", "reviewing", "delivery_pending", "awaiting_login"):
+            if status in ("queued", "pending_revise", "reviewing", "delivery_pending", "awaiting_login", "awaiting_window"):
                 conn.execute(
                     """
                     UPDATE delegation_tasks
@@ -1406,7 +1431,7 @@ class AgentDelegationManager:
             updated = conn.execute(
                 "UPDATE delegation_tasks SET status='queued', round_num=round_num+1, "
                 "external_session_id='', dispatch_started_at=0, running_started_at=0, last_error='', updated_at=? "
-                "WHERE id=? AND status='awaiting_login' AND generation_quote IS NULL",
+                "WHERE id=? AND status='awaiting_login' AND generation_claimed=0",
                 (time.time(), task_id),
             )
             if updated.rowcount != 1:
@@ -1431,7 +1456,7 @@ class AgentDelegationManager:
             conn.execute(
                 """
                 UPDATE delegation_tasks
-                SET status = CASE WHEN generation_quote IS NOT NULL
+                SET status = CASE WHEN generation_claimed=1
                                   THEN 'consumption_cancelled' ELSE 'cancelled' END,
                     last_error = CASE WHEN ? THEN last_error ELSE ? END,
                     dispatch_started_at = 0,
@@ -1445,18 +1470,46 @@ class AgentDelegationManager:
 
     # ── 成果回传、后台多模态验收与返工闭环 ─────────────────────────────────
 
-    def claim_generation(self, task_id: str, round_num: int, quote: int) -> None:
+    def resume_in_window(self, task_id: str, round_num: int) -> int:
+        """由用户打开原会话后发起；只续接尚未获得生成许可的任务。"""
         task = self.get_task(task_id)
         if not task:
             raise KeyError(task_id)
         self._require_host_actor(task)
-        if not _is_enabled() or task["kind"] not in FLOW_KINDS or quote < 0:
+        if not _is_enabled() or task["kind"] not in FLOW_KINDS:
+            raise ValueError("当前任务不能在窗口中继续")
+        with self._connect() as conn:
+            updated = conn.execute(
+                "UPDATE delegation_tasks SET status='running', round_num=round_num+1, "
+                "running_started_at=?, last_error='', updated_at=? WHERE id=? AND round_num=? "
+                "AND status IN ('awaiting_window','awaiting_login') "
+                "AND external_session_id!='' AND generation_claimed=0 "
+                "AND NOT EXISTS (SELECT 1 FROM delegation_tasks active "
+                "WHERE active.id!=delegation_tasks.id AND active.executor_id=delegation_tasks.executor_id "
+                "AND active.kind IN ('flow_video','flow_music') "
+                "AND (active.status IN ('dispatching','running','cancelling') "
+                "OR (active.status='consumption_unknown' AND active.kind=delegation_tasks.kind)))",
+                (now := time.time(), now, task_id, round_num),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("当前不能继续：请核对原会话与轮次，或等待正在进行的创作结束")
+            conn.commit()
+        return round_num + 1
+
+    def claim_generation(self, task_id: str, round_num: int, quote: int | None) -> None:
+        task = self.get_task(task_id)
+        if not task:
+            raise KeyError(task_id)
+        self._require_host_actor(task)
+        if (not _is_enabled() or task["kind"] not in FLOW_KINDS
+                or (quote is None and task["kind"] != "flow_music")
+                or (quote is not None and quote < 0)):
             raise ValueError("该任务未获生成许可")
         with self._connect() as conn:
             updated = conn.execute(
-                "UPDATE delegation_tasks SET generation_quote=? "
+                "UPDATE delegation_tasks SET generation_quote=?, generation_claimed=1 "
                 "WHERE id=? AND round_num=? AND status IN ('dispatching','running') "
-                "AND generation_quote IS NULL",
+                "AND generation_claimed=0",
                 (quote, task_id, round_num),
             )
             if updated.rowcount != 1:
@@ -1549,15 +1602,15 @@ class AgentDelegationManager:
         if (1 if round_num is None else round_num) != task["round_num"]:
             raise ValueError("委托回传轮次不匹配")
         norm_status = str(status).strip().lower()
-        if norm_status not in ("done", "failed", "needs_login", "quota_exhausted"):
+        if norm_status not in ("done", "failed", "needs_login", "needs_window", "quota_exhausted"):
             raise ValueError("无效的执行结果状态")
         clean_summary = (summary or "").strip() or ("任务执行失败" if norm_status == "failed" else "执行器已完成")
         round_num = task["round_num"]
         clean_files = [str(f).strip() for f in (files or []) if str(f).strip()][:20]
         is_flow = task["kind"] in FLOW_KINDS
-        if is_flow and norm_status == "done" and task["generation_quote"] is None:
+        if is_flow and norm_status == "done" and not task["generation_claimed"]:
             raise ValueError("该创作没有生成许可")
-        if is_flow and norm_status != "done" and task["generation_quote"] is not None:
+        if is_flow and norm_status != "done" and task["generation_claimed"]:
             with self._connect() as conn:
                 conn.execute(
                     "UPDATE delegation_tasks SET status='consumption_unknown', last_error=?, updated_at=? "
@@ -1828,11 +1881,12 @@ class AgentDelegationManager:
         if not report:
             return {"ok": False, "error": "report_not_found"}
 
-        if report["status"] == "needs_login":
-            verdict = {
-                "decision": "accept", "notify_user": True,
-                "user_message": "这次创作停在登录或验证，需要你在 Antigravity 里完成后才能继续。",
-            }
+        if report["status"] in ("needs_login", "needs_window"):
+            if report["status"] == "needs_window":
+                note = f"请在 Antigravity 主窗口打开「小家委托：{task['title']}」，在原会话里回复‘继续’。当前没有开始生成。"
+            else:
+                note = f"「{task['title']}」停在登录或验证。请在 Antigravity 原会话完成后回复‘继续’。"
+            verdict = {"decision": "accept", "notify_user": True, "user_message": note}
         else:
             verdict = await self._review_with_actor(task, report)
         if verdict.get("decision") not in ("accept", "revise", "keep"):
@@ -1877,7 +1931,9 @@ class AgentDelegationManager:
             return {"ok": True, "decision": "revise", "round_num": next_round}
 
         report_failed = report["status"] != "done"
-        result_status = "awaiting_login" if report["status"] == "needs_login" else ("failed" if report_failed else "done")
+        result_status = {"needs_login": "awaiting_login", "needs_window": "awaiting_window"}.get(
+            report["status"], "failed" if report_failed else "done",
+        )
         thought_id = ""
         thought = verdict.get("thought_card")
         if (task["kind"] in FLOW_KINDS and isinstance(thought, dict)

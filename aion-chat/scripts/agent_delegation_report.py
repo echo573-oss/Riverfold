@@ -35,6 +35,8 @@ def submit_report(
     round_num: int = 1,
     claim_generation: int | None = None,
     quota_reset_at: float | None = None,
+    claim: bool = False,
+    resume_in_window: bool = False,
 ) -> dict:
     base = endpoint.rstrip("/")
     target = f"{base}/api/agent-delegation/tasks/{task_id}/report"
@@ -48,7 +50,10 @@ def submit_report(
         "url": url,
         "files": list(files or []),
     }
-    if claim_generation is not None:
+    if resume_in_window:
+        target = f"{base}/api/agent-delegation/tasks/{task_id}/resume-in-window"
+        payload = {"round_num": round_num}
+    elif claim or claim_generation is not None:
         target = f"{base}/api/agent-delegation/tasks/{task_id}/claim-generation"
         payload = {"round_num": round_num, "quote": claim_generation}
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -74,13 +79,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--task-id", required=True, help="Delegation task ID (e.g. dlg_...)")
     parser.add_argument(
         "--status",
-        choices=("done", "failed", "needs_login", "quota_exhausted"),
+        choices=("done", "failed", "needs_login", "needs_window", "quota_exhausted"),
         default="done",
         help="Execution result status",
     )
     parser.add_argument("--summary", help="Concise result summary")
     parser.add_argument("--quota-reset-at", type=float, help="Confirmed next quota reset, Unix seconds")
-    parser.add_argument("--claim-generation", type=int, help="Request single-use generation permission")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--claim-generation", type=int, nargs="?", default=argparse.SUPPRESS,
+                        help="申请一次生成；视频必填页面报价，音乐可不带报价")
+    action.add_argument("--resume-in-window", action="store_true", help="在打开的原会话中继续，返回新轮次")
 
     parser.add_argument("--image", default="", help="Optional absolute path to preview screenshot")
     parser.add_argument("--artifact-dir", default="", help="Optional output folder path")
@@ -98,7 +106,8 @@ def main(argv: list[str] | None = None) -> int:
         help=f"AionsHome base URL (default: {DEFAULT_ENDPOINT})",
     )
     args = parser.parse_args(argv)
-    if args.claim_generation is None and not args.summary:
+    claim = hasattr(args, "claim_generation")
+    if not claim and not args.resume_in_window and not args.summary:
         parser.error("--summary is required for reports")
 
     try:
@@ -112,7 +121,9 @@ def main(argv: list[str] | None = None) -> int:
             files=args.files,
             endpoint=args.endpoint,
             round_num=args.round_num,
-            claim_generation=args.claim_generation,
+            claim_generation=getattr(args, "claim_generation", None),
+            claim=claim,
+            resume_in_window=args.resume_in_window,
             quota_reset_at=args.quota_reset_at,
         )
     except urllib.error.HTTPError as exc:
