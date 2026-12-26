@@ -22,6 +22,7 @@ from tts import cleanup_tts_cache_dir, _request_tts_audio, list_minimax_system_v
 from config import EXPRESSIVE_VOICE_DIR
 from ws import manager
 import elevenlabs_tts
+import tts_director
 import antigravity_cli
 from config import ANTIGRAVITY_MODELS, replace_antigravity_models
 from asr import ASR_FIELDS, normalize_asr_settings
@@ -119,6 +120,7 @@ class SettingsUpdate(BaseModel):
     fish_aion_voice_id: Optional[str] = None
     fish_connor_voice_id: Optional[str] = None
     expressive_voice_provider: Optional[str] = None
+    elevenlabs_directive_mode: Optional[str] = None
     gemini_free_key: Optional[str] = None
     aipro_key: Optional[str] = None
     tavily_api_key: Optional[str] = None
@@ -262,6 +264,7 @@ async def get_settings():
         "minimax_aion_name": minimax_aion_name,
         "minimax_connor_name": minimax_connor_name,
         "expressive_voice_provider": SETTINGS.get("expressive_voice_provider", "elevenlabs"),
+        "elevenlabs_directive_mode": tts_director.directive_mode(settings=SETTINGS),
         "gemini_free_key": SETTINGS.get("gemini_free_key", ""),
         "aipro_key": SETTINGS.get("aipro_key", ""),
         "tavily_api_key": SETTINGS.get("tavily_api_key", ""),
@@ -371,6 +374,11 @@ async def update_settings(body: SettingsUpdate):
         if expressive_provider not in expressive_voice.PROVIDERS:
             raise HTTPException(status_code=400, detail="主动语音线路无效")
         SETTINGS["expressive_voice_provider"] = expressive_provider
+    if body.elevenlabs_directive_mode is not None:
+        directive_mode_value = body.elevenlabs_directive_mode.strip().lower()
+        if directive_mode_value not in tts_director.MODES:
+            raise HTTPException(status_code=400, detail="表演指导处理模式无效")
+        SETTINGS[tts_director.MODE_FIELD] = directive_mode_value
     luckin_changed = False
     if body.gemini_key is not None:
         SETTINGS["gemini_key"] = body.gemini_key

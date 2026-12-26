@@ -1408,9 +1408,13 @@ class AionsHomeFutureLettersHost:
                     f"尚未配置 {label} 的 ElevenLabs 音色或 API Key",
                     status_code=400,
                 )
+            import tts_director
+
             model = elevenlabs_tts.model_for(expressive=True)
+            adapted = await tts_director.adapt_elevenlabs_script(directed)
+            synth_script = adapted.adapted_text
             try:
-                audio_bytes = await elevenlabs_tts.request_audio(directed, voice_id, model=model)
+                audio_bytes = await elevenlabs_tts.request_audio(synth_script, voice_id, model=model)
             except (ValueError, elevenlabs_tts.ElevenLabsError) as exc:
                 raise LetterError("audio:synthFailed", str(exc), status_code=502) from exc
             except Exception as exc:
@@ -1419,7 +1423,15 @@ class AionsHomeFutureLettersHost:
                 raise LetterError("audio:synthFailed", "ElevenLabs 语音合成返回为空", status_code=502)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(audio_bytes)
-            return {"provider": expressive_voice.PROVIDER_ELEVENLABS, "voice_id": voice_id, "model": model}
+            result_meta = {
+                "provider": expressive_voice.PROVIDER_ELEVENLABS,
+                "voice_id": voice_id,
+                "model": model,
+                "director_mode": adapted.mode,
+            }
+            if adapted.changed:
+                result_meta["adapted_text"] = synth_script
+            return result_meta
 
         raise LetterError("audio:badKind", f"不支持的语音类型：{kind}", status_code=422)
 

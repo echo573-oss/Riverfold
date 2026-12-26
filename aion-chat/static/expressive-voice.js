@@ -16,7 +16,12 @@
     const ready = item.status === 'ready' && validURL(item.url);
     const duration = durations.get(item.url);
     const label = ready ? (duration || '…') : ['pending','working'].includes(item.status) ? '生成中…' : '未生成';
-    const source = typeof item.synthesis_text === 'string' ? item.synthesis_text : '这条历史语音未保存合成原文，无法还原声音标签。';
+    const hasAdapted = typeof item.adapted_synthesis_text === 'string'
+      && typeof item.synthesis_text === 'string'
+      && item.adapted_synthesis_text !== item.synthesis_text;
+    const source = hasAdapted
+      ? `原始剧本：${item.synthesis_text}\n\n实际送音：${item.adapted_synthesis_text}`
+      : (typeof item.synthesis_text === 'string' ? item.synthesis_text : '这条历史语音未保存合成原文，无法还原声音标签。');
     const retryBtn = canRetry(item)
       ? `<button type="button" class="expressive-voice-retry" aria-label="重新生成语音" data-msg-id="${escape(item.msg_id || '')}" onclick="event.stopPropagation();ExpressiveVoice.retry(this)">重新生成</button>`
       : '';

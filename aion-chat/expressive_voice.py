@@ -378,14 +378,22 @@ async def _produce(identity, data, manager, autoplay):
             if not audio:
                 raise ValueError('MiniMax 语音合成失败，请检查 Key、音色与额度')
         else:
+            import tts_director
             clip['voice_id'] = elevenlabs_tts.voice_for(sender)
             clip['tts_model'] = model = elevenlabs_tts.model_for(expressive=True)
             clip['tts_provider'] = PROVIDER_ELEVENLABS
+            adapted = await tts_director.adapt_elevenlabs_script(directed)
+            synth_script = adapted.adapted_text
+            clip['director_mode'] = adapted.mode
+            if adapted.changed:
+                clip['adapted_synthesis_text'] = synth_script
+            else:
+                clip.pop('adapted_synthesis_text', None)
             if autoplay and model in elevenlabs_tts.DIALOGUE_MODELS:
                 from tts_live_audio import save_streamed_audio
-                await save_streamed_audio(target, elevenlabs_tts.dialogue_audio(directed, clip['voice_id'], model), start_playback)
+                await save_streamed_audio(target, elevenlabs_tts.dialogue_audio(synth_script, clip['voice_id'], model), start_playback)
             else:
-                audio = await elevenlabs_tts.request_audio(directed, clip['voice_id'], model=model)
+                audio = await elevenlabs_tts.request_audio(synth_script, clip['voice_id'], model=model)
         path = target
         if audio is not None:
             path.write_bytes(audio)

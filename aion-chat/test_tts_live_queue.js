@@ -325,6 +325,13 @@ test('expressive retry button renders only for retryable clips and calls retry A
       assert.match(html, /data-msg-id="m1"/);
       assert.match(html, />重新生成</);
     }
+    const adaptedHtml = voice.render({
+      type: 'expressive_voice', msg_id: 'm_adapt', status: 'ready',
+      url: '/api/tts/audio/m_adapt_expressive', text: '晚安。',
+      synthesis_text: '[原始长指导] 晚安。', adapted_synthesis_text: '[低沉温柔] 晚安。',
+    });
+    assert.ok(adaptedHtml.includes('原始剧本：[原始长指导] 晚安。'));
+    assert.ok(adaptedHtml.includes('实际送音：[低沉温柔] 晚安。'));
     for (const item of [
       {type: 'expressive_voice', msg_id: 'm2', status: 'ready', url: '/api/tts/audio/m2_expressive', text: '好'},
       {type: 'expressive_voice', msg_id: 'm3', status: 'pending', text: '好'},
