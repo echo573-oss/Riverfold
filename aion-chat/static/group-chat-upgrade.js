@@ -117,14 +117,26 @@
     }
   }
 
+  let _membersRefreshSeq = 0;
+
   async function refreshRoomMembers(roomId) {
     if (!roomId) return;
+    const reqId = ++_membersRefreshSeq;
+    const expectedMutationSeq = typeof global.crGetRoomMutationSeq === 'function'
+      ? global.crGetRoomMutationSeq(roomId)
+      : undefined;
     try {
       const data = await apiReq(`/rooms/${roomId}/members`);
+      if (reqId !== _membersRefreshSeq) return;
+      if (expectedMutationSeq !== undefined
+          && typeof global.crGetRoomMutationSeq === 'function'
+          && global.crGetRoomMutationSeq(roomId) !== expectedMutationSeq) {
+        return;
+      }
       if (data && !data.detail) {
         renderSettingsMembers(data);
         if (typeof global.crSyncRoomMembersState === 'function') {
-          global.crSyncRoomMembersState(roomId, data, { syncModelSelects: false });
+          global.crSyncRoomMembersState(roomId, data, { syncModelSelects: false, expectedMutationSeq });
         }
       }
     } catch (_) {}
@@ -187,13 +199,14 @@
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data?.detail || '邀请失败');
+      _membersRefreshSeq += 1;
       renderSettingsMembers(data);
       if (data.group_options) {
         room.group_options = data.group_options;
         syncRoomBanner(room);
       }
       if (typeof global.crSyncRoomMembersState === 'function') {
-        global.crSyncRoomMembersState(room.id, data, { syncModelSelects: true });
+        global.crSyncRoomMembersState(room.id, data, { syncModelSelects: true, markMutation: true });
       }
       if (typeof global.loadRooms === 'function') await global.loadRooms();
       showToast('已加入群聊');
@@ -219,9 +232,10 @@
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data?.detail || '移出失败');
+      _membersRefreshSeq += 1;
       renderSettingsMembers(data);
       if (typeof global.crSyncRoomMembersState === 'function') {
-        global.crSyncRoomMembersState(room.id, data, { syncModelSelects: true });
+        global.crSyncRoomMembersState(room.id, data, { syncModelSelects: true, markMutation: true });
       }
       if (typeof global.loadRooms === 'function') await global.loadRooms();
       showToast(`已移出 ${name}`);
@@ -241,8 +255,9 @@
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data?.detail || '线路更新失败');
+      _membersRefreshSeq += 1;
       if (typeof global.crSyncRoomMembersState === 'function') {
-        global.crSyncRoomMembersState(room.id, data, { syncModelSelects: true });
+        global.crSyncRoomMembersState(room.id, data, { syncModelSelects: true, markMutation: true });
       }
       showToast('已更新房内线路');
     } catch (err) {

@@ -266,5 +266,38 @@ test('member add, remove and route switch forward updated effort routes and lega
   assert.equal(synced.length, 3);
   assert.deepEqual(synced.map(s => s.data.resident_effort_routes), [['std', 'native'], ['native'], []]);
   assert.deepEqual(synced.map(s => s.data.legacy_scene), [false, false, true]);
-  assert.ok(synced.every(s => s.roomId === 'g9' && s.opts?.syncModelSelects === true));
+  assert.ok(synced.every(s => s.roomId === 'g9' && s.opts?.syncModelSelects === true && s.opts?.markMutation === true));
+});
+
+test('stale in-flight refreshRoomMembers response is ignored after a newer member route mutation', async () => {
+  const room = { id: 'g10', type: 'group', legacy_scene: false };
+  const els = {
+    gcMembersList: makeElement('gcMembersList'),
+    gcAddMemberSelect: makeElement('gcAddMemberSelect'),
+    gcAddMemberBtn: makeElement('gcAddMemberBtn'),
+  };
+  const ctx = loadUpgrade(els);
+  let mutSeq = 0;
+  const synced = [];
+  let resolveSlowGet;
+  ctx.crGetCurrentRoom = () => room;
+  ctx.crGetChatroomModels = () => [{ key: 'std' }, { key: 'native' }];
+  ctx.crGetRoomMutationSeq = () => mutSeq;
+  ctx.crSyncRoomMembersState = (roomId, data, opts) => {
+    if (opts?.markMutation) mutSeq += 1;
+    synced.push({ roomId, data, opts });
+  };
+  ctx.api = () => new Promise(resolve => { resolveSlowGet = resolve; });
+  ctx.fetch = async () => ({
+    ok: true,
+    json: async () => ({ ok: true, members: [{ id: 'm1', name: '小满', model: 'native' }], available: [], legacy_scene: false, resident_effort_routes: ['native'] }),
+  });
+
+  const slowRefresh = ctx.GroupChatUpgrade.refreshRoomMembers('g10');
+  await ctx.GroupChatUpgrade.updateMemberRoute('m1', 'native');
+  resolveSlowGet({ members: [{ id: 'm1', name: '小满', model: 'std' }], available: [], legacy_scene: false, resident_effort_routes: ['std'] });
+  await slowRefresh;
+
+  assert.equal(synced.length, 1);
+  assert.deepEqual(synced[0].data.resident_effort_routes, ['native']);
 });

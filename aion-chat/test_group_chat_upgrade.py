@@ -697,6 +697,42 @@ class GroupPermissionsSettingsAndManualModeTests(GroupUpgradeTestBase):
         self.assertEqual(rm_guest["resident_effort_routes"], ["native-302"])
         self.assertEqual((await self.cr.get_room_settings(pid))["room"]["resident_effort_routes"], ["native-302"])
 
+    async def test_expanding_legacy_group_releases_ambient_listener_and_blocks_reclaim_or_evaluate(self):
+        legacy = await self.cr.create_room(self.cr.RoomCreate(
+            title="客厅原两人群", type="group", members=[r.PRIMARY, r.COMPANION],
+        ))
+        rid = legacy["id"]
+        self.assertEqual(legacy["member_version"], 0)
+        self.cr._AMBIENT_ACTIVE_LISTENER.clear()
+        self.addCleanup(self.cr._AMBIENT_ACTIVE_LISTENER.clear)
+
+        ambient_cfg = {**SETTINGS, "ambient_voice_enabled": True}
+        with patch.object(self.cr, "load_chatroom_config", lambda: ambient_cfg):
+            # 1) 扩员前传统群聊可以正常认领环境侦听。
+            claimed = await self.cr.ambient_voice_listener_claim(
+                self.cr.AmbientVoiceListenerClaim(client_id="dev-1", room_id=rid, source="browser", label="本机"),
+            )
+            self.assertTrue(claimed["claimed"])
+            self.assertEqual(self.cr._AMBIENT_ACTIVE_LISTENER.get("room_id"), rid)
+
+            # 2) 运行期间邀请新居民扩员：立即清空该房环境侦听占坑并推进 member_version。
+            added = await self.cr.add_room_member(rid, self.cr.MemberAdd(member_id=GUEST))
+            self.assertFalse(added["legacy_scene"])
+            self.assertEqual(added["member_version"], 1)
+            self.assertEqual(self.cr._AMBIENT_ACTIVE_LISTENER, {})
+
+            # 3) 扩员后再次心跳认领或提交音频评估均被 scene_restricted 拦截。
+            reclaim = await self.cr.ambient_voice_listener_claim(
+                self.cr.AmbientVoiceListenerClaim(client_id="dev-1", room_id=rid, source="browser", label="本机"),
+            )
+            self.assertFalse(reclaim["claimed"])
+            self.assertEqual(reclaim["reason"], "scene_restricted")
+            evaluated = await self.cr.ambient_voice_evaluate(
+                rid, self.cr.AmbientVoiceEvaluate(transcript="客厅有人说话了", forced=True),
+            )
+            self.assertFalse(evaluated["triggered"])
+            self.assertEqual(evaluated["skipped"], "scene_restricted")
+
 
 if __name__ == "__main__":
     unittest.main()

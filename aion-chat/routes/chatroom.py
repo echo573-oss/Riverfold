@@ -4002,6 +4002,17 @@ async def ambient_voice_listener_claim(body: AmbientVoiceListenerClaim):
 
     now = time.time()
     _ambient_listener_prune(now)
+    room_id = (body.room_id or "").strip()[:120]
+    if room_id:
+        try:
+            roster = await _room_roster(room_id)
+            if not resident_runtime.legacy_scene(roster):
+                if _AMBIENT_ACTIVE_LISTENER.get("room_id") == room_id:
+                    _AMBIENT_ACTIVE_LISTENER = {}
+                    await _ambient_listener_broadcast()
+                return {"ok": True, "claimed": False, "reason": "scene_restricted", "listener": _ambient_listener_state(now)}
+        except residents.IdentityError:
+            pass
     current = _AMBIENT_ACTIVE_LISTENER
     if current and current.get("client_id") != client_id and not body.takeover:
         return {"ok": True, "claimed": False, "reason": "occupied", "listener": _ambient_listener_state(now)}
@@ -4222,6 +4233,7 @@ async def _room_members_payload(db, room_id: str) -> dict:
         "room_id": room_id,
         "kind": current.kind,
         "version": current.version,
+        "member_version": current.version,
         "members": members,
         "available": available,
         "current_speakers": [{"id": key, "name": labels[key]} for key in current.speakers],
@@ -4279,6 +4291,9 @@ async def add_room_member(room_id: str, body: MemberAdd):
             raise HTTPException(status_code=400, detail=str(exc))
     group_anonymous.ensure_member_alias(room_id, member_id)
     native_working_memory.clear("room", room_id)
+    if not payload["legacy_scene"] and _AMBIENT_ACTIVE_LISTENER.get("room_id") == room_id:
+        _AMBIENT_ACTIVE_LISTENER.clear()
+        await _ambient_listener_broadcast()
     group_options = _group_options_projection(room_id, scenes.GROUP, ("user", *(m["id"] for m in payload["members"])))
     await manager.broadcast({"type": "chatroom_room_updated", "data": {
         "id": room_id, **fields,
@@ -4550,6 +4565,7 @@ async def _legacy_fields_or_blank(db, room_id: str) -> dict:
     labels = _member_labels(seen)
     return {**scenes.legacy_room_fields(current),
             **({"steward": True} if steward.designated(current) else {}),
+            "member_version": current.version,
             "legacy_scene": resident_runtime.legacy_scene(current),
             "resident_effort_routes": _resident_effort_routes(current),
             "members": [{"id": key, "name": labels[key]} for key in seen]}
@@ -4707,6 +4723,7 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
         "connor_model": room.get("connor_model"),
         "include_cross_messages": room.get("include_cross_messages"),
         "include_peer_dm": room.get("include_peer_dm"),
+        **({"member_version": room["member_version"]} if "member_version" in room else {}),
         "legacy_scene": room.get("legacy_scene"),
         "resident_effort_routes": room.get("resident_effort_routes"),
         **({"group_options": room["group_options"]} if "group_options" in room else {}),

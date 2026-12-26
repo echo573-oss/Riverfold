@@ -674,7 +674,7 @@ test('expanded and pure-new groups hide manual reply buttons, reply_order and gl
   };
   vm.createContext(ctx);
   vm.runInContext(
-    block('function crSyncRoomMembersState(', 'function crIsAnonymousSender(')
+    block('let crRoomSyncSeq = 0;', 'function crIsAnonymousSender(')
     + block('function updateHeaderActions()', 'async function loadRooms()')
     + block('function crRecordOnly()', 'let activeTab =')
     + block('function crIsResident', 'function crCanRateAiMsg')
@@ -730,6 +730,280 @@ test('expanded and pure-new groups hide manual reply buttons, reply_order and gl
   assert.equal(nodes.replyAionBtn.style.display, '');
   assert.equal(nodes.replyConnorBtn.style.display, '');
   assert.equal(nodes.fieldReplyOrder.style.display, '');
+});
+
+test('stale settings cache and slow room/settings fetches never clobber newer authoritative room access or effort routes', async () => {
+  const snapshots = new Map([
+    ['g1', {
+      room: {
+        id: 'g1', type: 'group', title: '旧缓存群', member_version: 0,
+        legacy_scene: true, current_speakers: [{ id: 'aion' }, { id: 'connor' }],
+        resident_effort_routes: [], context_limit: 55,
+      },
+      config: { reply_order: 'manual', reasoning_effort: 'high' },
+    }],
+    ['g2', {
+      room: {
+        id: 'g2', type: 'group', title: '后台房', member_version: 0,
+        legacy_scene: true, resident_effort_routes: [],
+      },
+      config: {},
+    }],
+  ]);
+  const nodes = {
+    settingsOverlay: { classList: { add() {}, toggle() {}, contains: () => true } },
+    setContextLimit: { value: '30' },
+    setAiRounds: { value: '1' },
+    setAionModel: { innerHTML: '', value: 'std' },
+    setConnorModel: { innerHTML: '', value: 'std' },
+    setReasoningEffort: { value: 'medium', dataset: { initial: 'medium' } },
+    setCodexVerbosity: { value: 'high' },
+    optAion: { textContent: '' },
+    optConnor: { textContent: '' },
+    setReplyOrder: { value: 'manual' },
+    fieldAiRounds: { style: { display: '' } },
+    fieldReplyOrder: { style: { display: '' } },
+    fieldAionModel: { style: { display: '' } },
+    fieldAionVoice: { style: { display: '' } },
+    fieldReasoningEffort: { style: { display: '' } },
+    fieldAi302Effort: { style: { display: 'none' } },
+    fieldFableCache: { style: { display: 'none' } },
+    setFableCache: { value: '', dataset: {} },
+    setAi302Effort: { value: '', dataset: {} },
+    setTtsEnabled: { checked: false },
+    setTtsAionVoice: { value: '' },
+    setTtsConnorVoice: { value: '' },
+    aiChatBtn: { style: { display: '' } },
+    replyAionBtn: { style: { display: '' } },
+    replyConnorBtn: { style: { display: '' } },
+    gcReflectPlusMenuItem: { style: { display: '' } },
+    stewardMode: { hidden: true, textContent: '', title: '', setAttribute() {} },
+  };
+  let resolveSettings;
+  let resolveRooms;
+  const g1Live = {
+    id: 'g1', type: 'group', title: '新权威群', member_version: 1,
+    legacy_scene: false, current_speakers: [{ id: 'aion' }, { id: MAN }],
+    resident_effort_routes: ['std', 'native'],
+  };
+  const g2Live = {
+    id: 'g2', type: 'group', title: '后台房', member_version: 0,
+    legacy_scene: true, resident_effort_routes: [],
+  };
+  const ctx = {
+    currentRoom: { ...g1Live },
+    rooms: [{ ...g1Live }, { ...g2Live }],
+    crSettingsDirtyAt: 0,
+    crSettingsLoadingRoomId: null,
+    chatroomModels: [
+      { key: 'std', provider: 'siwc' },
+      { key: 'native', provider: '302.ai', ai302_effort: 'high', fable_cache: '5m' },
+    ],
+    chatroomModel: 'std', chatroomConnorModel: 'std',
+    chatroomDefaultModel: 'std', chatroomDefaultConnorModel: 'std',
+    chatroomReplyOrder: 'manual',
+    crAiName: '岚', crConnorName: 'Lumi', crTtsEnabled: false, crTtsAionVoice: '', crTtsConnorVoice: '',
+    aiChatBtn: nodes.aiChatBtn, replyAionBtn: nodes.replyAionBtn, replyConnorBtn: nodes.replyConnorBtn,
+    roomTitleEl: { textContent: '新权威群' },
+    localStorage: { getItem: () => null },
+    document: { body: { dataset: {} }, getElementById: id => nodes[id] || null },
+    applyChatroomNames() {}, crApplyAmbientVoiceConfig() {}, crCurrentSettingsConfig: () => ({ reply_order: 'manual' }),
+    renderModelOptions: () => '', renderRoomList() {}, crRememberResidentNames() {},
+    crApplyIntimacyState() {}, crIntimacyEnabled: () => false, crSyncIntimacy() {},
+    crLoadSettingsSnapshot: id => snapshots.get(id) || null,
+    crSaveSettingsSnapshot: (room, config) => { snapshots.set(room.id, { room: { ...room }, config: { ...config } }); },
+    crLoadTTSVoices() {}, fetchChatroomModels: async () => {}, toast() {},
+    api: path => new Promise(resolve => {
+      if (path === '/rooms') resolveRooms = resolve;
+      else resolveSettings = resolve;
+    }),
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    block('let crRoomSyncSeq = 0;', 'function crIsAnonymousSender(')
+    + block('function updateHeaderActions()', '// 当前窗口能用哪些功能')
+    + block('function crRecordOnly()', 'let activeTab =')
+    + block('function crIsResident', 'function crCanRateAiMsg')
+    + block('function crModelEffort(', 'function closeSettings('),
+    ctx,
+  );
+
+  // 1) openSettings 先读旧缓存（member_version=0, legacy_scene=true），不得覆盖内存较新的权威房间状态（member_version=1, legacy_scene=false）。
+  const opening = ctx.openSettings();
+  assert.equal(ctx.currentRoom.legacy_scene, false);
+  assert.deepEqual(ctx.currentRoom.resident_effort_routes, ['std', 'native']);
+  assert.equal(ctx.document.body.dataset.roomAccess, 'chat');
+  assert.equal(nodes.fieldReplyOrder.style.display, 'none');
+  assert.equal(nodes.fieldReasoningEffort.style.display, '');
+  assert.equal(nodes.fieldAi302Effort.style.display, '');
+  assert.equal(String(nodes.setContextLimit.value), '55');
+
+  // 2) 在 /settings 与 /rooms 均尚未返回期间，用户把线路改成了全 native（同 member_version 或新版本）。
+  const reloading = ctx.loadRooms();
+  ctx.crSyncRoomMembersState('g1', {
+    member_version: 2,
+    legacy_scene: false,
+    current_speakers: [{ id: MAN }],
+    resident_effort_routes: ['native'],
+  }, { syncModelSelects: true, markMutation: true });
+  assert.equal(nodes.fieldReasoningEffort.style.display, 'none');
+  assert.equal(nodes.fieldAi302Effort.style.display, '');
+
+  // 3) 较早发出的 /settings 与 /rooms 携旧版本（member_version=0, legacy_scene=true）晚到，均不得回滚已提交的新状态。
+  resolveSettings({
+    room: {
+      id: 'g1', type: 'group', title: '旧响应', member_version: 0,
+      legacy_scene: true, current_speakers: [{ id: 'aion' }, { id: 'connor' }],
+      resident_effort_routes: [],
+    },
+    config: { ai302_effort: 'max' },
+  });
+  await opening;
+  resolveRooms([
+    {
+      id: 'g1', type: 'group', title: '旧列表', member_version: 0,
+      legacy_scene: true, current_speakers: [{ id: 'aion' }, { id: 'connor' }],
+      resident_effort_routes: [],
+    },
+    {
+      id: 'g2', type: 'group', title: '后台房', member_version: 1,
+      legacy_scene: false, current_speakers: [{ id: 'aion' }, { id: MAN }],
+      resident_effort_routes: ['native'],
+    },
+  ]);
+  await reloading;
+
+  assert.equal(ctx.currentRoom.member_version, 2);
+  assert.equal(ctx.currentRoom.legacy_scene, false);
+  assert.deepEqual(ctx.currentRoom.resident_effort_routes, ['native']);
+  assert.equal(ctx.rooms.find(r => r.id === 'g1').legacy_scene, false);
+  assert.deepEqual(ctx.rooms.find(r => r.id === 'g1').resident_effort_routes, ['native']);
+  assert.equal(nodes.fieldReasoningEffort.style.display, 'none');
+  assert.equal(nodes.fieldAi302Effort.style.display, '');
+  assert.equal(nodes.setAi302Effort.value, 'max');
+
+  // 4) 非当前窗口 g2 在列表刷新后也同步更新了本地设置缓存，且后续旧版本更新不会将其倒灌回 legacy_scene=true。
+  assert.equal(snapshots.get('g2').room.legacy_scene, false);
+  assert.deepEqual(snapshots.get('g2').room.resident_effort_routes, ['native']);
+  assert.equal(ctx.crSyncRoomMembersState('g2', { member_version: 0, legacy_scene: true, resident_effort_routes: [] }, { fullRoom: true }), false);
+  assert.equal(snapshots.get('g2').room.legacy_scene, false);
+});
+
+test('expanding an active legacy group immediately stops ambient voice capture and blocks transcribe/evaluate/claim', async () => {
+  let trackStopped = 0;
+  let audioClosed = 0;
+  const fetchCalls = [];
+  const legacyGroup = {
+    id: 'g-amb', type: 'group', title: '客厅群', member_version: 0,
+    legacy_scene: true, current_speakers: [{ id: 'aion' }, { id: 'connor' }],
+    resident_effort_routes: [],
+  };
+  const ctx = {
+    API: '/api/chatroom',
+    currentRoom: { ...legacyGroup },
+    rooms: [{ ...legacyGroup }],
+    crPeerDmSelected: false,
+    _crVoiceRecording: false,
+    _crVoiceFinishing: false,
+    _ttsEngine: { playing: false },
+    crAmbientClientId: 'client-1',
+    crAmbientVoiceEnabled: true,
+    crAmbientLocalArmed: true,
+    crAmbientOwned: true,
+    crAmbientOwner: { active: true, client_id: 'client-1', room_id: 'g-amb' },
+    crAmbientClaimInFlight: false,
+    crAmbientHeartbeatTimer: null,
+    crAmbientWakeWord: '现在立刻唤醒',
+    crAmbientStopWord: '结束立刻唤醒',
+    crAmbientMinChars: 500,
+    crAmbientIntervalSec: 120,
+    crAmbientCooldownSec: 180,
+    crAmbientStream: { getTracks: () => [{ stop() { trackStopped += 1; } }] },
+    crAmbientAudioCtx: { close: async () => { audioClosed += 1; } },
+    crAmbientAnalyser: {},
+    crAmbientUseNative: false,
+    crAmbientNativeChunks: [],
+    crAmbientNativeRecording: false,
+    crAmbientNativeSegmentChunks: [],
+    crAmbientVadTimer: null,
+    crAmbientMediaRecorder: null,
+    crAmbientChunks: [],
+    crAmbientRecording: false,
+    crAmbientSegmentStartedAt: 0,
+    crAmbientSilenceStartedAt: 0,
+    crAmbientSpeechFrames: 0,
+    crAmbientNoiseFloor: 0.008,
+    crAmbientTranscriptBuffer: ['扩员前听到的半句话'],
+    crAmbientBufferExpanded: false,
+    crAmbientLastCheckAt: 0,
+    crAmbientWakePendingUntil: 0,
+    crAmbientEvaluating: false,
+    crAmbientDiscardSegment: false,
+    crAmbientPausedForTts: false,
+    crAmbientTtsResumeTimer: null,
+    crAmbientResumeRetryTimer: null,
+    crSettingsDirtyAt: 0,
+    chatroomModel: 'std', chatroomConnorModel: 'std',
+    crTtsEnabled: false, crTtsAionVoice: '', crTtsConnorVoice: '',
+    window: {},
+    document: { body: { dataset: {} }, getElementById: () => null },
+    localStorage: { getItem: () => '1', setItem() {} },
+    crAmbientNativeBridge: () => null,
+    crAmbientSourceInfo: () => ({ source: 'browser', label: '浏览器麦克风' }),
+    crAmbientOwnerLabel: () => '其他设备',
+    crAmbientSetLocalArmed(v) { ctx.crAmbientLocalArmed = !!v; },
+    crAmbientUpdateToggleView() {},
+    crAmbientSetStatus() {},
+    crAmbientUpdateBufferView() {},
+    crApplyRoomAccess() { ctx.document.body.dataset.roomAccess = ctx.crRoomAccess(ctx.currentRoom); },
+    updateHeaderActions() {},
+    toast() {},
+    fetch: async (url, opts) => {
+      fetchCalls.push([url, opts?.method || 'GET', opts?.body ? JSON.parse(opts.body) : null]);
+      return { ok: true, json: async () => ({ ok: true, released: true, claimed: false }) };
+    },
+    setTimeout, clearTimeout, setInterval, clearInterval,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    block('let crRoomSyncSeq = 0;', 'function crIsAnonymousSender(')
+    + block('function crAmbientDesired()', 'function crAmbientPauseForTts()')
+    + block('function crAmbientCanRun()', 'async function crAmbientStart()')
+    + block('function crAmbientStop(', 'function crAmbientLevel()')
+    + block('async function crAmbientHandleBlob(', 'window.addEventListener(\'beforeunload\'')
+    + block('function crIsResident', 'function crCanRateAiMsg'),
+    ctx,
+  );
+
+  // 扩员前：传统群聊允许运行环境侦听。
+  assert.equal(ctx.crAmbientDesired(), true);
+  assert.equal(ctx.crAmbientCanRun(), true);
+
+  // 扩员发生（如本端邀请或 WS 广播 chatroom_room_updated）：立即停止采集与释放听筒。
+  ctx.crSyncRoomMembersState('g-amb', {
+    member_version: 1,
+    legacy_scene: false,
+    current_speakers: [{ id: 'aion' }, { id: 'connor' }, { id: MAN }],
+    resident_effort_routes: ['std'],
+  }, { fullRoom: true });
+
+  assert.equal(ctx.crAmbientDesired(), false);
+  assert.equal(ctx.crAmbientCanRun(), false);
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(trackStopped, 1);
+  assert.equal(audioClosed, 1);
+  assert.equal(ctx.crAmbientStream, null);
+  assert.equal(ctx.crAmbientOwned, false);
+  assert.deepEqual([...ctx.crAmbientTranscriptBuffer], []);
+  assert.deepEqual(fetchCalls.map(c => c[0]), ['/api/chatroom/ambient-voice/release']);
+
+  // 扩员后：采集片段、评估提交与认领心跳全部被拦下，不再发出 ASR / evaluate / claim 请求。
+  fetchCalls.length = 0;
+  await ctx.crAmbientHandleBlob({ size: 2048, type: 'audio/webm' }, 2.0);
+  await ctx.crAmbientEvaluate('现在立刻唤醒，大家聊两句', true);
+  assert.equal(await ctx.crAmbientClaim(true), false);
+  assert.equal(fetchCalls.length, 0);
 });
 
 test('reading companion skips resident direct and expanded rooms when selecting Lumi/group targets', async () => {
