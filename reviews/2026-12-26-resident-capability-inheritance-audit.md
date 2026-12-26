@@ -46,6 +46,8 @@
 
 ## 二、能力差异矩阵（基线：`origin/main` @ `5c00dc2`）
 
+以下为历史审计快照；A/B 合流记录见 §六，C1～C4 当前状态和长期验收基线见 §九。
+
 **成熟度分类标签**：`①完全共用`｜`②部分共用有差异`｜`③后端已有缺入口/调度`｜`④历史人为限制`｜`⑤重复实现/胶水特判`｜`⑥合理专属`
 
 | 能力名称 | 岚私聊 | Lumi 私聊 | 新居民私聊（含扩员/纯新居民群联动） | 成熟度归类与复用情况 | 真实缺口（源码路径与关键符号） | 建议处置 | 施工成本 | 优先级 |
@@ -171,3 +173,48 @@
 ---
 
 *未验证项与审计局限说明：本次审计完全基于 `origin/main` @ `5c00dc2` 的静态源码阅读与调用链追踪，未运行全量测试、未启动线上服务或 Android APK 实机验证，也未连库检查本机 `aion-chat/data/chat.db` 中当前真实数据是否存在 `window_toc` 存量章节或管家历史提醒。*
+
+## 九、第二小批 C：施工裁决与长期验收基线
+
+从 `3e2e66b` 开独立 worktree，确认第一小批已完整合入。C1～C4 顺序施工、分项提交、联合验收，推送施工分支，不合并、不部署、不重启现役。复用既有守卫和隔离验收设施，静态改动同步版本。仅 C1～C4 补本轮证据；其他条目复用历史审计和测试，无证据则待核实；新发现的缺口只登记，不扩施工范围。
+
+| 项目 | 正式施工与验收口径 | 本轮证据 |
+|---|---|---|
+| C1 AI 回复原位编辑 | 复用 `AIMessageEditor`、`update_message`、`Roster.require_author`、原同步与缓存失效机制。按发出时在场验证，保留已离开或停用者的合法署名。拒绝未知或不在场的作者、系统消息、未揭晓匿名回复；不重放模型或动作，不改署名和后续，不改管家记录原位编辑的边界。 | `test_ai_message_edit`、`test_chatroom_resident_direct_ui`、`test_resident_direct_browser`：历史作者、拒绝边界及真实页面编辑。 |
+| C2 新居民私聊换线 | 房间设置经 `PATCH /rooms/{id}/members/{id}` 修改本窗口覆盖，空值恢复居民默认。复用线路准入与 `crSyncRoomMembersState`，验证切换、恢复、失败回滚、重开持久化、旧响应与跨端同步、推理档位和实际请求。仅用隔离实例、合成消息及已有线路额度，默认、覆盖、恢复各一次。不改凭据、计费设置或居民全局配置。 | `test_resident_direct`、`test_resident_direct_browser`；三次真实回复的请求线路为 MiniMax M4 → Codex-5.6-Sol → MiniMax M4；可观测返回标识为 `MiniMax-M4` → `gpt-5.6-sol` → `MiniMax-M4`（Codex 项为 App Server 返回，不推断底层内部模型）。 |
+| C3 新居民手动整理 | 私聊仅是入口，`/rooms/{id}/digest` → `resident_memory.digest` 按居民分批，保留绑定线路、防重、来源覆盖和受众隔离，不承诺一次整理完。按 `residents[actor]` 的 `ok / processed / created` 反馈无新消息、完成无新增、完成且新增或失败。防重复点击和切房误反馈，不刷新 Lumi 记忆库。 | `test_resident_direct_browser`、`test_resident_direct_memory`、`test_resident_memory`。 |
+| C4 聊天室长文本 | `maxlength="4000"` 随早期聊天室页面引入（`886874b`）。发送和编辑重发接口无对应长度限制，SQLite 正文不按 4000 字截断，因此移除输入框限制；岚私聊及提示词预算不变。 | `test_resident_direct_browser`：长中文、Emoji、多段输入、发送与复制；`test_resident_direct`：HTTP 发送、落库、编辑重发、历史回读。 |
+
+**联合验收**：隔离实例的真实 HTTP 接口在桌面浏览器和「小家验收」Android WebView 都走通了设置换线与恢复、无新消息反馈、5200 个 UTF-16 单元的多段原文发送并回读、以及在消息菜单中原位编辑后刷新。浏览器自动化另覆盖整理结果分支、重复点击、切房、线路拒绝与晚到响应；真机未测试系统剪贴板及多台设备同步。现有「跨窗口上下文（条）」标签在新居民私聊仍可能让人误会；这是旧文案，实际受众隔离不变，仍按 §二记录。
+
+### 长期基线（常规居民）
+
+**支持状态**是产品覆盖；**证据**独立记录，不把源码推断当作已验收。按实际影响选测岚私聊、Lumi 私聊、新居民私聊、扩员混合群及纯新居民群。不要求小修全跑、不以原两人的通过替代新居民。
+
+| 类别 | 能力 | 支持状态 | 证据与关键入口 |
+|---|---|---|---|
+| 聊天 | 发送、流式输出、中断、失败处理、重新生成 | 已支持 | 既有自动化：`generation-control.js`、`test_resident_direct`、`test_resident_group`；失败专项的存量夹具问题不算通过。 |
+| 聊天 | 用户消息编辑重发、删除、星标收藏 | 已支持 | 既有审计及测试：§二、`routes/chatroom.py`、`test_resident_direct`、`test_chatroom_starred_messages`；管家记录只做原位修改。 |
+| 聊天 | AI 回复原位编辑、复制、长文本输入 | 已支持 | 本轮 C1/C4；`chatroom.js` 消息菜单与历史文本。 |
+| 聊天 | Markdown 渲染、思考过程查看 | 已支持 | 既有源码和渲染测试：`chatroom-markdown.js`、`chatroom.js`；思考内容取决于线路是否提供。 |
+| 聊天 | 历史翻页、定位、房内搜索 | 已支持 | 既有源码及分页测试：`message_paging.py`、两套聊天历史接口、`test_resident_direct`。 |
+| 聊天 | 全屋搜索、按居民筛选 | 全屋搜索已支持；新居民筛选待补齐 | 既有审计：`routes/search.py`；低成本跟进，见待办 §10。 |
+| 窗口 | 独立人格、默认线路、窗口线路覆盖 | 已支持 | 既有审计：`resident_runtime.py`、`resident_scenes.py`；换线本轮 C2。 |
+| 窗口 | 推理强度 | 部分支持 | 既有审计 §二：部分线路不支持；本轮 C2 验证按线路切换档位。 |
+| 窗口 | 字号、上下文条数 | 字号跨场景待核实；条数已支持 | 已有设置源码 `chatroom.js`、`patch_room_settings`；未补字号矩阵验证。 |
+| 窗口 | 当前时间感知、提示词缓存 | 部分支持 | 既有审计 §二：`scene_group_context`、`apply_prompt_cache_layout`。 |
+| 窗口 | 滚动压缩、窗口目录 | 部分支持 | 既有审计 §二：`window_toc`；单聊注入、群聊刷新与锚点另行实施。 |
+| 窗口 | 跨端设置同步 | 部分支持 | A/B 成员同步及本轮 C2：`crSyncRoomMembersState`；不泛化为所有设置均已验证。 |
+| 记忆 | 独立存储、安全召回 | 已支持 | 既有审计与 A/B 合流：`memory_store`、`memory_audience`、`resident_memory`；不等于跨窗共享。 |
+| 记忆 | 手动整理 | 已支持 | 本轮 C3；群聊保留「各自整理记忆」。 |
+| 记忆 | 自动整理、日历压缩 | 待补齐 | 既有审计：定时循环与 `memory_compression.py` 仅原有槽位。 |
+| 记忆 | 主动记忆教学、小灯泡反馈 | 部分支持 | 既有审计：`capabilities.py`、`resident_memory.write_explicit`；教学和反馈独立专题。 |
+| 记忆 | 记忆库查看、编辑、删除、溯源、主动深度检索 | 待补齐 | 既有审计：`routes/memory_library.py`、`memory_store`、`active_memory_search.py`。 |
+| 附件 | 图片、普通语音消息、ASR | 已支持 | 既有审计：`routes/chatroom.py` 附件入口、转写和代看。 |
+| 附件 | 原生音频、原生视频理解 | 受模型能力限制 | 既有审计：`_process_voice_attachments`、`ai_providers.py` 的能力过滤。 |
+| 附件 | 文件、短文档阅读 | 已支持 | 既有审计：`document_attachments.py`；不意味着所有格式都可解析。 |
+| 附件 | 长文档阅读、按需追读 | 部分支持 | 既有审计：`scene_group_context`、`_chatroom_document_read`。 |
+| 附件 | TTS 输出、独立音色、语音重听 | 待补齐 | 既有审计 §二：`synthesize_message_tts_later`、`chatroom.js` 重听入口；另立专题。 |
+| 信息 | 联网搜索、网页阅读、共享帖子理解 | 待补齐 | 既有审计：扩员上下文工具准入、`xhs_share`；搜索和读网页复用全局开关，不加居民授权。 |
+| 边界 | 私密资料、跨窗历史、关系与职业能力 | 合理专属 | §七既有裁决，本批不改。 |
+| 边界 | Android 离线缓存、悬浮窗 | 待补齐（暂缓） | §二、§七既有裁决；不把暂缓当成已完成。 |
