@@ -348,6 +348,11 @@ class DirectBoundaryTests(_DirectCase):
         self.assertEqual((await room_routes.get_room_settings(self.man))["room"]["resident_direct"],
                          changed["resident_direct"])
         self.assertEqual((await room_routes.get_room_settings(self.che))["room"]["resident_direct"]["model"], "")
+        await room_routes.patch_room_settings(self.man, room_routes.ChatroomSettingsUpdate(context_limit=25))
+        await self.settle()
+        update = next(f["data"] for f in reversed(self.socket.frames) if f["type"] == "chatroom_room_updated")
+        self.assertEqual(update["resident_direct"], changed["resident_direct"])
+        self.assertEqual(update["resident_effort_routes"], changed["resident_effort_routes"])
         self.assertEqual(residents.DIRECTORY.history(MAN).route, "api-man")
         with self.assertRaises(HTTPException):
             await override("not-a-route")

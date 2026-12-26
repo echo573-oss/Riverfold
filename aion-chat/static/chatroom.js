@@ -247,7 +247,11 @@ function crSyncRoomMembersState(roomId, data, options = {}) {
   if (ver !== null) patch.member_version = ver;
   if (typeof data.legacy_scene === 'boolean') patch.legacy_scene = data.legacy_scene;
   if (Array.isArray(data.current_speakers)) patch.current_speakers = data.current_speakers;
-  if (Array.isArray(data.resident_effort_routes)) patch.resident_effort_routes = data.resident_effort_routes;
+  // 私聊线路与档位必须成对同步；旧设置事件可能没有带线路快照。
+  if (Array.isArray(data.resident_effort_routes)
+      && (!existing?.resident_direct || data.resident_direct !== undefined)) {
+    patch.resident_effort_routes = data.resident_effort_routes;
+  }
   if (data.resident_direct !== undefined) patch.resident_direct = data.resident_direct;
   if (data.group_options) patch.group_options = data.group_options;
   if (typeof data.aion_model === 'string') patch.aion_model = data.aion_model;

@@ -181,11 +181,11 @@
 | 项目 | 正式施工与验收口径 | 本轮证据 |
 |---|---|---|
 | C1 AI 回复原位编辑 | 复用 `AIMessageEditor`、`update_message`、`Roster.require_author`、原同步与缓存失效机制。按发出时在场验证，保留已离开或停用者的合法署名。拒绝未知或不在场的作者、系统消息、未揭晓匿名回复；不重放模型或动作，不改署名和后续，不改管家记录原位编辑的边界。 | `test_ai_message_edit`、`test_chatroom_resident_direct_ui`、`test_resident_direct_browser`：历史作者、拒绝边界及真实页面编辑。 |
-| C2 新居民私聊换线 | 房间设置经 `PATCH /rooms/{id}/members/{id}` 修改本窗口覆盖，空值恢复居民默认。复用线路准入与 `crSyncRoomMembersState`，验证切换、恢复、失败回滚、重开持久化、旧响应与跨端同步、推理档位和实际请求。仅用隔离实例、合成消息及已有线路额度，默认、覆盖、恢复各一次。不改凭据、计费设置或居民全局配置。 | `test_resident_direct`、`test_resident_direct_browser`；三次真实回复的请求线路为 MiniMax M4 → Codex-5.6-Sol → MiniMax M4；可观测返回标识为 `MiniMax-M4` → `gpt-5.6-sol` → `MiniMax-M4`（Codex 项为 App Server 返回，不推断底层内部模型）。 |
+| C2 新居民私聊换线 | 房间设置经 `PATCH /rooms/{id}/members/{id}` 修改本窗口覆盖，空值恢复居民默认。复用线路准入与 `crSyncRoomMembersState`，验证切换、恢复、失败回滚、超时后只读核对、重开持久化、旧响应与跨端同步、推理档位和实际请求。仅用隔离实例、合成消息及已有线路额度，默认、覆盖、恢复各一次。不改凭据、计费设置或居民全局配置。 | `test_resident_direct`、`test_resident_direct_browser`；三次真实回复的请求线路为 MiniMax M4 → Codex-5.6-Sol → MiniMax M4；可观测返回标识为 `MiniMax-M4` → `gpt-5.6-sol` → `MiniMax-M4`（Codex 项为 App Server 返回，不推断底层内部模型）。 |
 | C3 新居民手动整理 | 私聊仅是入口，`/rooms/{id}/digest` → `resident_memory.digest` 按居民分批，保留绑定线路、防重、来源覆盖和受众隔离，不承诺一次整理完。按 `residents[actor]` 的 `ok / processed / created` 反馈无新消息、完成无新增、完成且新增或失败。防重复点击和切房误反馈，不刷新 Lumi 记忆库。 | `test_resident_direct_browser`、`test_resident_direct_memory`、`test_resident_memory`。 |
 | C4 聊天室长文本 | `maxlength="4000"` 随早期聊天室页面引入（`886874b`）。发送和编辑重发接口无对应长度限制，SQLite 正文不按 4000 字截断，因此移除输入框限制；岚私聊及提示词预算不变。 | `test_resident_direct_browser`：长中文、Emoji、多段输入、发送与复制；`test_resident_direct`：HTTP 发送、落库、编辑重发、历史回读。 |
 
-**联合验收**：隔离实例的真实 HTTP 接口在桌面浏览器和「小家验收」Android WebView 都走通了设置换线与恢复、无新消息反馈、5200 个 UTF-16 单元的多段原文发送并回读、以及在消息菜单中原位编辑后刷新。浏览器自动化另覆盖整理结果分支、重复点击、切房、线路拒绝与晚到响应；真机未测试系统剪贴板及多台设备同步。现有「跨窗口上下文（条）」标签在新居民私聊仍可能让人误会；这是旧文案，实际受众隔离不变，仍按 §二记录。
+**联合验收**：隔离实例的真实 HTTP 接口在桌面浏览器和「小家验收」Android WebView 都走通了设置换线与恢复、无新消息反馈、5200 个 UTF-16 单元的多段原文发送并回读、以及在消息菜单中原位编辑后刷新。浏览器自动化另覆盖整理结果分支、重复点击、切房、线路拒绝、换线超时（已落盘和未落盘）及旧 WebSocket 广播乱序；真机未测试系统剪贴板及多台设备同步。现有「跨窗口上下文（条）」标签在新居民私聊仍可能让人误会；这是旧文案，实际受众隔离不变，仍按 §二记录。
 
 ### 长期基线（常规居民）
 

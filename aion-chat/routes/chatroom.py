@@ -4732,6 +4732,7 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
         "include_peer_dm": room.get("include_peer_dm"),
         **({"member_version": room["member_version"]} if "member_version" in room else {}),
         "legacy_scene": room.get("legacy_scene"),
+        "resident_direct": room.get("resident_direct"),
         "resident_effort_routes": room.get("resident_effort_routes"),
         **({"group_options": room["group_options"]} if "group_options" in room else {}),
         **({"current_speakers": room["current_speakers"]} if "current_speakers" in room else {}),

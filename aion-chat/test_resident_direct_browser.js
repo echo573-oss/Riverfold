@@ -35,12 +35,14 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
         resident_direct: residentLine, resident_effort_routes: [residentLine.model || residentLine.default_route] });
       let rejectRoute = false;
       let finishRoute;
+      let stallRoute;
+      let roomSocket;
       let digestResult;
       let unblockDigest;
       let managed = false;
       let stewardMessages = [];
       let conflictOnce = false;
-      await page.routeWebSocket('**/*', () => {});
+      await page.routeWebSocket('**/ws', socket => { roomSocket = socket; });
       await page.route('**/*', route => {
         const request = route.request();
         const url = new URL(request.url());
@@ -88,7 +90,15 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
         }
         if (key === '/api/chatroom/rooms/m/members/' + MAN && request.method() === 'PATCH') {
           if (rejectRoute) return route.fulfill({ status: 400, json: { detail: '线路不可用' } });
-          residentLine = { ...residentLine, model: request.postDataJSON().model, updated_at: residentLine.updated_at + 1 };
+          if (stallRoute !== 'unsaved') {
+            residentLine = { ...residentLine, model: request.postDataJSON().model, updated_at: residentLine.updated_at + 1 };
+          }
+          if (stallRoute) {
+            // 让原请求在应用超时后才返回；无论落不落盘，都由独立 GET 核对。
+            return new Promise(resolve => setTimeout(() => {
+              route.fulfill({ json: { ok: true, ...projectDirect() } }).catch(() => {}).then(resolve);
+            }, 450));
+          }
           const reply = { json: { ok: true, ...projectDirect() } };
           if (finishRoute) return new Promise(resolve => {
             finishRoute = () => resolve(route.fulfill(reply));
@@ -186,14 +196,18 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       assert.equal(await page.locator('#fieldReasoningEffort').isVisible(), false);
       assert.equal(await page.locator('#fieldAi302Effort').isVisible(), true);
 
-      await page.evaluate(() => {
-        const old = { ...currentRoom, resident_direct: { ...currentRoom.resident_direct, model: '', updated_at: 1 } };
-        if (crSyncRoomMembersState('m', old, { markMutation: true })) throw new Error('旧线路状态倒灌');
-        crSyncRoomMembersState('m', { ...currentRoom, resident_direct: { ...currentRoom.resident_direct, model: 'red', updated_at: 3 },
-          resident_effort_routes: ['red'] }, { markMutation: true });
-      });
-      assert.equal(await line.inputValue(), 'red');
+      assert.ok(roomSocket, '聊天室 WebSocket 已连接');
+      const oldRoom = projectDirect();
+      const syncRoom = data => roomSocket.send(JSON.stringify({ type: 'chatroom_room_updated', data }));
       residentLine = { ...residentLine, model: 'red', updated_at: 3 };
+      syncRoom(projectDirect());
+      await page.waitForFunction(() => currentRoom.resident_direct.model === 'red');
+      syncRoom(oldRoom);
+      syncRoom({ id: 'm', title: '旧设置广播已收到', member_version: 1, resident_effort_routes: ['blue'] });
+      await page.waitForFunction(() => currentRoom.title === '旧设置广播已收到');
+      assert.equal(await line.inputValue(), 'red');
+      assert.equal(await page.locator('#fieldAi302Effort').isVisible(), false);
+      assert.equal(await page.locator('#fieldReasoningEffort').isVisible(), true);
 
       rejectRoute = true;
       await line.selectOption('blue');
@@ -223,8 +237,28 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       await line.selectOption('');
       await page.waitForFunction(() => currentRoom.resident_direct.model === '');
 
+      await page.evaluate(() => {
+        window.digestNotices = [];
+        toast = msg => digestNotices.push(msg);
+        const send = api;
+        window.api = (path, options) => send(path,
+          options?.method === 'PATCH' && path.includes('/members/') ? { ...options, timeoutMs: 200 } : options);
+      });
+      for (const [mode, confirmed, notice] of [
+        ['unsaved', '', '线路未切换，请重试'],
+        ['saved', 'blue', '已更新房内线路'],
+      ]) {
+        stallRoute = mode;
+        await line.selectOption('blue');
+        assert.equal(await line.isDisabled(), true);
+        await page.waitForFunction(text => window.digestNotices.at(-1) === text, notice);
+        assert.equal(await line.isDisabled(), false);
+        assert.equal(await line.inputValue(), confirmed);
+      }
+      stallRoute = null;
+      await line.selectOption('');
+      await page.waitForFunction(() => currentRoom.resident_direct.model === '');
       const digest = page.locator('#residentDigestBtn');
-      await page.evaluate(() => { window.digestNotices = []; toast = msg => digestNotices.push(msg); });
       for (const [outcome, notice] of [
         [{ ok: true, processed: 0, created: 0 }, '暂无需要整理的新消息'],
         [{ ok: true, processed: 2, created: 0 }, '整理完成，没有新增记忆'],

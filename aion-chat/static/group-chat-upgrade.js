@@ -278,22 +278,46 @@
       pendingDirectRoutes.add(room.id);
       select.disabled = true;
     }
+    const roomPath = '/rooms/' + encodeURIComponent(room.id);
+    const before = global.crGetRoomMutationSeq?.(room.id);
     try {
-      const resp = await fetch(`/api/chatroom/rooms/${room.id}/members/${encodeURIComponent(memberId)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data?.detail || '线路更新失败');
+      const path = roomPath + '/members/' + encodeURIComponent(memberId);
+      const request = { method: 'PATCH', body: JSON.stringify({ model }) };
+      let data;
+      if (select) {
+        data = await apiReq(path, { ...request, timeoutMs: 15000 });
+        if (!data?.ok) throw new Error(data?.detail || '线路更新失败');
+      } else {
+        const resp = await fetch('/api/chatroom' + path, {
+          ...request, headers: { 'Content-Type': 'application/json' },
+        });
+        data = await resp.json();
+        if (!resp.ok) throw new Error(data?.detail || '线路更新失败');
+      }
       const applied = typeof global.crSyncRoomMembersState === 'function'
         ? global.crSyncRoomMembersState(room.id, data, { syncModelSelects: true, markMutation: true })
         : true;
       if (applied !== false) _membersRefreshSeq += 1;
       if (!select || currentRoom()?.id === room.id) showToast('已更新房内线路');
     } catch (err) {
-      if (!select || currentRoom()?.id === room.id) showToast(err.message || '线路更新失败');
-      if (!select) refreshRoomMembers(room.id);
+      if (!select) {
+        showToast(err.message || '线路更新失败');
+        refreshRoomMembers(room.id);
+      } else if (!err.status || err.status >= 500) {
+        // 超时不等于未写入。只读核对，不重发，也不让旧回读覆盖另一端已同步的新线路。
+        const checked = await apiReq(roomPath + '/settings', { timeoutMs: 8000 }).catch(() => null);
+        const applied = checked?.room && global.crSyncRoomMembersState?.(room.id, checked.room, {
+          syncModelSelects: true, expectedMutationSeq: before, markMutation: true,
+        });
+        const visible = currentRoom();
+        if (visible?.id === room.id) {
+          const line = visible.resident_direct;
+          if (line?.id === memberId && line.model === model) showToast('已更新房内线路');
+          else showToast(applied ? '线路未切换，请重试' : '暂无法确认线路是否已保存');
+        }
+      } else if (currentRoom()?.id === room.id) {
+        showToast(err.message || '线路更新失败');
+      }
     } finally {
       if (select) {
         pendingDirectRoutes.delete(room.id);
