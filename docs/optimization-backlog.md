@@ -73,7 +73,7 @@
   - **居民基础能力继承审计与已确认产品裁决（2026-12-26，不再重复询问，完整矩阵见 [居民基础能力继承审计报告](../reviews/2026-12-26-resident-capability-inheritance-audit.md)）**：
     - **长期产品原则**：所有居民拥有同等成熟的基础聊天能力，私人记忆、职业能力及关系专属功能保持各自边界。
     - **五项已确认裁决**：① 世界书：未来建立独立公开基础档案，原有私密世界书不自动共享；② TTS：所有居民均应支持语音输出与独立音色，后续独立立项（注意 `residents.json` 白名单回退边界）；③ 联网搜索与网页阅读：所有居民默认可用，复用现有全局能力开关、不新增居民级授权，有外部副作用的工具保留独立权限边界；④ 主动记忆反馈：复用现有小灯泡式记忆提示；⑤ Android 离线缓存与悬浮窗：暂缓，待居民基础能力稳定后统一适配。
-    - **近期分批衔接**：第一小批优先落地“A 扩员及纯新居民群聊权限/设置/`manual` 模式收口（统一复用 `resident_runtime.legacy_scene()` 与线路解析，不依赖隐藏 DOM）”与“B 恢复岚和 Lumi 在非匿名扩员群聊中的安全记忆召回”；后续批次分步推进显式记忆（优先复用 `memory_store.insert_actor_memory`）、自动整理、记忆库泛化、单聊滚动压缩与长文档追读（`_chatroom_document_read` 依赖 `_build_chatroom_followup_messages`，不得简单解除 `full_access` 限制）。
+    - **近期分批衔接**：第一小批（A 扩员及纯新居民群聊权限/设置/`manual` 模式/统一状态同步/扩员即停环境侦听与推理强度回归守卫；B 恢复岚和 Lumi 在非匿名扩员群聊中的安全记忆召回）已完成复审并合流 `main`（`bf46b1a`，含施工提交 `9ef3d78`、`82787f9`、`8b5be06`、`65e6cea`）；后续批次分步推进上下文与长文档追读（`_chatroom_document_read` 依赖 `_build_chatroom_followup_messages`，不得简单解除 `full_access` 限制）、显式记忆（优先复用 `memory_store.insert_actor_memory`）、自动整理、记忆库泛化与通用只读工具开放。
 - **非阻断跟进项**：
   - **前端两槽转账校验（第三批替换）**：[chatroom.js](../aion-chat/static/chatroom.js) 的 `crTransferProblem` 暂复刻了两槽收款人规则（后端已独立核验），第三批改造通用居民界面时替换。
   - **测试超时孙进程硬隔离（R3 后续按需）**：`test-runner-python.py` 单用例超时当前用 `psutil` 尽力终止派生子进程，`release-check.py` 与 `cli_delegate.py` 超时已改为 `taskkill /PID ... /T /F` 清理进程树；如后续仍遇到 Node / Playwright / Gradle 孙进程残留，再评估引入 Windows Job Object 硬隔离。

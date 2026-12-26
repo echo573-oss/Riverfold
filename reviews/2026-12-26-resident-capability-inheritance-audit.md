@@ -136,7 +136,7 @@
 
 | 批次 | 目标与包含项 | 核心收益与施工约束 |
 |---|---|---|
-| **第一小批（已批准开工）：保护现役体验的权限收口与扩员群召回修复** | **A. 扩员及纯新居民群聊的权限与设置收口**：对齐前端 `crRoomAccess` 与后端 `resident_runtime.legacy_scene()`（不另造房间分类规则）；群线路统一走群成员列表；收起旧顶部模型下拉框、全局 TTS / 回复顺序 / 跨窗 / 亲密 / 环境侦听与旧两人专属入口；后端非 `legacy_scene` 禁写全局 `chatroom_config.json` 并忽略旧客户端 `aion_model`/`connor_model`；非 `legacy_scene` 群聊不受全局 `reply_order="manual"` 阻断（覆盖三种发言模式及传统群回归）；成员/线路变动正确刷新推理强度档位且不依赖隐藏 DOM。<br>**B. 恢复岚和 Lumi 在非匿名扩员群聊中的安全记忆召回**：将 `_recall_anonymous_safe_memories` 泛化为中性场景安全召回函数并复用 `memory_audience.admit`，保留原有条数与匿名语义，验证正常召回且拦截私聊记忆与无精确来源历史记忆。 | 同一独立 worktree 顺序施工、分别提交、联合验收，暂不合并或部署。不改库、不碰管家、不合并双核。 |
+| **第一小批（已合流 `main`：`bf46b1a`，2026-12-26）：保护现役体验的权限收口与扩员群召回修复** | **A. 扩员及纯新居民群聊的权限与设置收口（`9ef3d78`、`8b5be06`、`65e6cea`）**：对齐前端 `crRoomAccess` 与后端 `resident_runtime.legacy_scene()`（不另造房间分类规则）；群线路统一走群成员列表；收起旧顶部模型下拉框、全局 TTS / 回复顺序 / 跨窗 / 亲密 / 环境侦听与旧两人专属入口；后端非 `legacy_scene` 禁写全局 `chatroom_config.json` 并忽略旧客户端 `aion_model`/`connor_model`；非 `legacy_scene` 群聊不受全局 `reply_order="manual"` 阻断（覆盖三种发言模式及传统群回归）；成员/线路变动经统一入口 `crSyncRoomMembersState()` 按 `member_version` 与本房 mutation 序号防乱序回滚，并实时刷新推理强度档位且不依赖隐藏 DOM；传统群扩员时立即停止并释放环境侦听。<br>**B. 恢复岚和 Lumi 在非匿名扩员群聊中的安全记忆召回（`82787f9`）**：将 `_recall_anonymous_safe_memories` 泛化为 `_recall_scene_safe_memories` 并复用 `memory_audience.admit`，保留新居民单聊默认 6 条与扩员群/匿名 5 条上限及匿名语义，补齐正反双向回归测试（验证安全共享记忆正常召回，拦截私聊记忆、他人不可见历史与无精确来源旧记忆）。 | 已在独立 worktree 顺序施工、多轮复审收口并合流 `main`（未改库、未碰管家、未合并双核；部署需按需执行 `重启小家与QQ.bat`）。 |
 | **后续 P0/P1 分批（按专题独立推进）** | 1. **上下文与文档追读**：补轻量当前时间 `CTX_RUNTIME`（稳住 `apply_prompt_cache_layout`）、放开新居民单聊 `window_toc` 注入、修复长文档 `[DOC_READ]` 追读（注意：现有 `_chatroom_document_read` 后续回复依赖限制 `full_access` 的 `_build_chatroom_followup_messages`，不得简单解除权限限制）；<br>2. **显式记忆与自动整理**：提示词补 `[MEMORY:...]` 教学、优先复用已支持三类居民的 `memory_store.insert_actor_memory`、按裁决复用现有小灯泡式记忆反馈、接通新居民自动定时 `resident_memory.digest` 与单聊手动整理/房内换线/AI 回复编辑；<br>3. **记忆库泛化**：泛化 `memory_store`（不合表）打通 `/memory` 多居民切换、向量快照与 `RecallTrace`；<br>4. **通用只读工具开放**：联网搜索与网页阅读复用现有全局能力开关向所有居民默认开放（不新增居民级授权）；有外部副作用工具保留独立权限边界；<br>5. **独立立项项**：全居民 TTS 语音输出与独立音色（遵守 §五 `residents.json` 回退安全边界）；独立公开基础档案（不共享原私密世界书）。 | 严控单批范围，避免混改；优先复用既有共享实现（`insert_actor_memory`、`memory_audience`、`resident_runtime`）。 |
 | **中长期按需（P2–P3）** | 1. 泛化后接入 `native_working_memory`、日历压缩与 `[MEMORY_SEARCH]`；通知分桶去“Lumi”硬绑与推理强度 WS 广播；<br>2. **暂缓至基础能力稳定后统一适配**：Android 离线缓存（协议升级）与悬浮聊天窗；<br>3. 出现第二个职业居民需求时再解耦 `steward` 单例环境变量与宿主胶水。 | 待服务端基础能力跑稳后集中投入移动端与扩展能力。 |
 | **保持现状 / 明确不施工** | - **保持专属**：分支聊天、消息评价（人格演化）、亲密玩法、钱包/转账、书房引用、阅读伴侣、`cacl`、生活日记（共享日记池）、主动陪伴/自主醒来；<br>- **不施工**：B4/B5 双核合并（已冻结）；物理合并 `memories` 与 `chatroom_memories`；24 项退出维护豁免项的新居民适配；归巢 v2 与按月归档的新居民格式扩展。 | 严守 ROI 与数据安全红线。 |
@@ -163,7 +163,7 @@
 
 1. **后端新增窗口设置/基础聊天写口防两槽硬编码守卫（`guard-check.py` 扩展）**：
    - 现有 `guard-check.py` 已有 `resident` 欠账基线（`identity_branch` / `identity_default`）。建议在第二批收口 `routes/chatroom.py` 与 `routes/memory_library.py` 时，确保新增的通用聊天/记忆端点不再写入 `scope == 'connor'` 或 `sender in ('aion', 'connor')`（零新增违规自动由既有基线机制拦截，无需新规则引擎）。
-2. **前端 `chatroom.html` 房间设置/消息菜单权限边界契约测试（扩充 `test_chatroom_resident_direct_ui.js`）**：
+2. **前端 `chatroom.html` 房间设置/消息菜单权限边界契约测试（已随第一小批落地于 `test_chatroom_resident_direct_ui.js`）**：
    - 在拆清 `data-full-access-only`（原两人专属）与通用房间设置后，用显式白名单断言：扩员/纯新居民群聊与新居民单聊**隐藏**全部原两人专属及全局污染控件，且**放行**窗口级基础设置（上下文条数、推理强度、线路覆盖、记忆入口）。成本仅十几行断言，每次改 `chatroom.html` 立即防回归。
 3. **`residents.json` 结构与备份/回退一致性单测（挂现有 `test_resident_admin.py` / `test_backup_restore.py`）**：
    - 断言 `_ENTRY_FIELDS` 变更时测试强制提醒检查 `SCHEMA_VERSION` / `rollback_guard`，以及任何新增居民侧状态文件必须出现在 `backup_service.EXTRA_FILES` 中，从根源拦截“加字段击穿旧代码回退门禁”的静默事故。
