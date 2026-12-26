@@ -229,3 +229,42 @@ test('chatroom.html and chatroom.js wire free grouping, anonymous, independent S
   }
   assert.doesNotMatch(UPGRADE_JS, /\b(?:alert|confirm|prompt)\s*\(/, 'group-chat-upgrade.js must not use native dialogs');
 });
+
+test('member add, remove and route switch forward updated effort routes and legacy_scene to chatroom.js sync', async () => {
+  const room = { id: 'g9', type: 'group', legacy_scene: false };
+  const addSelect = makeElement('gcAddMemberSelect');
+  addSelect.value = 'm2';
+  const els = {
+    gcMembersList: makeElement('gcMembersList'),
+    gcAddMemberSelect: addSelect,
+    gcAddMemberBtn: makeElement('gcAddMemberBtn'),
+    gcAnonymousBanner: makeElement('gcAnonymousBanner'),
+    gcAnonymousBannerInfo: makeElement('gcAnonymousBannerInfo'),
+  };
+  const ctx = loadUpgrade(els);
+  const synced = [];
+  ctx.crGetCurrentRoom = () => room;
+  ctx.crGetChatroomModels = () => [{ key: 'std' }, { key: 'native' }];
+  ctx.crSyncRoomMembersState = (roomId, data, opts) => synced.push({ roomId, data, opts });
+  ctx.loadRooms = async () => {};
+  ctx.aionConfirm = async () => true;
+
+  const responses = [
+    { ok: true, members: [{ id: 'aion', name: '岚', model: 'std' }, { id: 'm2', name: '小满', model: 'native' }], available: [], legacy_scene: false, resident_effort_routes: ['std', 'native'] },
+    { ok: true, members: [{ id: 'aion', name: '岚', model: 'native' }, { id: 'm2', name: '小满', model: 'native' }], available: [], legacy_scene: false, resident_effort_routes: ['native'] },
+    { ok: true, members: [{ id: 'aion', name: '岚', model: 'native' }], available: [], legacy_scene: true, resident_effort_routes: [] },
+  ];
+  ctx.fetch = async () => {
+    const payload = responses.shift();
+    return { ok: true, json: async () => payload };
+  };
+
+  await ctx.GroupChatUpgrade.addSelectedMember();
+  await ctx.GroupChatUpgrade.updateMemberRoute('aion', 'native');
+  await ctx.GroupChatUpgrade.removeMember('m2', '小满');
+
+  assert.equal(synced.length, 3);
+  assert.deepEqual(synced.map(s => s.data.resident_effort_routes), [['std', 'native'], ['native'], []]);
+  assert.deepEqual(synced.map(s => s.data.legacy_scene), [false, false, true]);
+  assert.ok(synced.every(s => s.roomId === 'g9' && s.opts?.syncModelSelects === true));
+});

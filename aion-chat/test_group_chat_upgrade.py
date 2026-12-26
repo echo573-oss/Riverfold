@@ -480,5 +480,223 @@ class RollingCompressionAndReflectionTests(GroupUpgradeTestBase):
         self.assertNotIn(f"{anon_aliases['user']}: 匿名下说一句", guest_prompt)
 
 
+class GroupPermissionsSettingsAndManualModeTests(GroupUpgradeTestBase):
+    async def test_legacy_scene_projection_and_settings_isolation_for_non_legacy_rooms(self):
+        import config
+        extra_routes = {
+            "native-302": {"provider": "302.ai", "model": "claude-native"},
+            "agy-hidden": {"provider": "antigravity_cli", "model": "hidden"},
+        }
+        self.enterContext(patch.dict(config.MODELS, extra_routes))
+
+        legacy_group = await self.cr.create_room(self.cr.RoomCreate(
+            title="原两人群", type="group", members=[r.PRIMARY, r.COMPANION],
+        ))
+        expanded_group = await self.cr.create_room(self.cr.RoomCreate(
+            title="扩员群", type="group", members=[r.PRIMARY, r.COMPANION, GUEST],
+        ))
+        pure_new_group = await self.cr.create_room(self.cr.RoomCreate(
+            title="纯新居民群", type="group", members=[GUEST, TWIN],
+        ))
+        direct_new = await self.cr.create_room(self.cr.RoomCreate(
+            title="小满单聊", type=scenes.DIRECT, resident=GUEST,
+        ))
+        direct_lumi = await self.cr.create_room(self.cr.RoomCreate(
+            title="Lumi 单聊", type=scenes.DIRECT,
+        ))
+
+        self.assertTrue(legacy_group["legacy_scene"])
+        self.assertEqual(legacy_group["resident_effort_routes"], [])
+        self.assertFalse(expanded_group["legacy_scene"])
+        self.assertEqual(expanded_group["resident_effort_routes"], ["api-aion", "api-lumi", "api-guest"])
+        self.assertFalse(pure_new_group["legacy_scene"])
+        self.assertEqual(pure_new_group["resident_effort_routes"], ["api-guest", "api-twin"])
+        self.assertFalse(direct_new["legacy_scene"])
+        self.assertEqual(direct_new["resident_effort_routes"], ["api-guest"])
+        self.assertTrue(direct_lumi["legacy_scene"])
+        self.assertEqual(direct_lumi["resident_effort_routes"], [])
+
+        listed = {item["id"]: item for item in await self.cr.list_rooms()}
+        self.assertTrue(listed[legacy_group["id"]]["legacy_scene"])
+        self.assertFalse(listed[expanded_group["id"]]["legacy_scene"])
+        self.assertFalse(listed[pure_new_group["id"]]["legacy_scene"])
+        self.assertFalse(listed[direct_new["id"]]["legacy_scene"])
+
+        # 非 legacy_scene 房间调用 PATCH /settings：禁写全局配置、忽略旧 aion_model/connor_model 与跨窗开关，仅保存房间基础设置。
+        global_cfg = {
+            **SETTINGS,
+            "tts_enabled": True,
+            "tts_aion_voice": "voice-a",
+            "tts_connor_voice": "voice-c",
+            "reply_order": "manual",
+            "ambient_voice_enabled": False,
+        }
+        save_cfg = MagicMock()
+        with (
+            patch.object(self.cr, "load_chatroom_config", lambda: dict(global_cfg)),
+            patch.object(self.cr, "save_chatroom_config", save_cfg),
+            patch.object(self.cr, "spawn_generation_task", lambda coro: coro.close()),
+        ):
+            for target_id in (expanded_group["id"], pure_new_group["id"], direct_new["id"]):
+                res = await self.cr.patch_room_settings(
+                    target_id,
+                    self.cr.ChatroomSettingsUpdate(
+                        context_limit=45,
+                        ai_chat_rounds=3,
+                        speak_mode="all_turn",
+                        length_preset="discuss",
+                        scene_context="保持隔离",
+                        aion_model="agy-hidden",
+                        connor_model="agy-hidden",
+                        include_cross_messages=False,
+                        include_peer_dm=False,
+                        tts_enabled=False,
+                        tts_aion_voice="tampered",
+                        tts_connor_voice="tampered",
+                        reply_order="connor",
+                        ambient_voice_enabled=True,
+                    ),
+                )
+                self.assertEqual(res["room"]["context_limit"], 45)
+                self.assertEqual(res["room"]["ai_chat_rounds"], 3)
+                self.assertEqual(res["config"]["tts_enabled"], True)
+                self.assertEqual(res["config"]["tts_aion_voice"], "voice-a")
+                self.assertEqual(res["config"]["reply_order"], "manual")
+                self.assertEqual(res["config"]["ambient_voice_enabled"], False)
+            save_cfg.assert_not_called()
+
+            # 扩员群里岚与 Lumi 的成员线路覆写未被旧表单的 agy-hidden 污染。
+            async with self.database.get_db() as db:
+                exp_roster = await scenes.roster(db, expanded_group["id"])
+                self.assertEqual(exp_roster.stint(r.PRIMARY).model, "api-aion")
+                self.assertEqual(exp_roster.stint(r.COMPANION).model, "api-lumi")
+                exp_row = await (await db.execute(
+                    "SELECT include_cross_messages, include_peer_dm FROM chatroom_rooms WHERE id=?",
+                    (expanded_group["id"],),
+                )).fetchone()
+                self.assertEqual((exp_row[0], exp_row[1]), (1, 1))
+
+            # 扩员群经成员接口修改岚/Lumi 线路时仍执行隔离准入校验（拒绝 agy-hidden）。
+            with self.assertRaises(HTTPException) as ctx_err:
+                await self.cr.update_room_member_override(
+                    expanded_group["id"], r.PRIMARY, self.cr.MemberOverrideUpdate(model="agy-hidden"),
+                )
+            self.assertEqual(ctx_err.exception.status_code, 400)
+
+            # 传统原两人群聊仍可正常修改全局配置与成对模型覆盖。
+            legacy_res = await self.cr.patch_room_settings(
+                legacy_group["id"],
+                self.cr.ChatroomSettingsUpdate(
+                    context_limit=60,
+                    reply_order="connor",
+                    tts_enabled=False,
+                    aion_model="native-302",
+                ),
+            )
+            self.assertEqual(legacy_res["config"]["reply_order"], "connor")
+            self.assertEqual(legacy_res["config"]["tts_enabled"], False)
+            save_cfg.assert_called_once()
+            async with self.database.get_db() as db:
+                leg_roster = await scenes.roster(db, legacy_group["id"])
+                self.assertEqual(leg_roster.stint(r.PRIMARY).model, "native-302")
+
+    async def test_manual_reply_order_does_not_block_non_legacy_groups_across_all_speak_modes(self):
+        legacy = await self.cr.create_room(self.cr.RoomCreate(
+            title="传统群", type="group", members=[r.PRIMARY, r.COMPANION],
+        ))
+        expanded = await self.cr.create_room(self.cr.RoomCreate(
+            title="扩员群", type="group", members=[r.PRIMARY, r.COMPANION, GUEST],
+        ))
+        pure_new = await self.cr.create_room(self.cr.RoomCreate(
+            title="纯新群", type="group", members=[GUEST, TWIN],
+        ))
+        manual_cfg = {**SETTINGS, "reply_order": "manual"}
+
+        with (
+            patch.object(self.cr, "load_chatroom_config", lambda: manual_cfg),
+            patch.object(self.chatroom, "load_chatroom_config", lambda: manual_cfg),
+        ):
+            for mode in ("free", "all_turn", "independent"):
+                with self.subTest(speak_mode=mode):
+                    group_room_options.update_room_options(legacy["id"], speak_mode=mode)
+                    group_room_options.update_room_options(expanded["id"], speak_mode=mode)
+                    group_room_options.update_room_options(pure_new["id"], speak_mode=mode)
+
+                    before_leg = len(await self.db_replies(legacy["id"]))
+                    before_exp = len(await self.db_replies(expanded["id"]))
+                    before_new = len(await self.db_replies(pure_new["id"]))
+
+                    await self.drain(self.cr.send_message(legacy["id"], self.cr.MsgSend(content=f"传统群-{mode}")))
+                    await self.drain(self.cr.send_message(expanded["id"], self.cr.MsgSend(content=f"扩员群-{mode}")))
+                    await self.drain(self.cr.send_message(pure_new["id"], self.cr.MsgSend(content=f"纯新群-{mode}")))
+
+                    # 传统原两人群在三种发言模式下均保持 manual 不自动回复。
+                    self.assertEqual(len(await self.db_replies(legacy["id"])), before_leg)
+                    # 扩员群与纯新居民群均正常回复（free 轮换最多 2 位，all_turn/independent 全员回复）。
+                    expected_exp = 2 if mode == "free" else 3
+                    expected_new = 2
+                    self.assertEqual(len(await self.db_replies(expanded["id"])) - before_exp, expected_exp)
+                    self.assertEqual(len(await self.db_replies(pure_new["id"])) - before_new, expected_new)
+
+            # 传统群在 manual 模式下显式 @ 仍然可点名回复。
+            group_room_options.update_room_options(legacy["id"], speak_mode="free")
+            await self.drain(self.cr.send_message(legacy["id"], self.cr.MsgSend(content="@岚 你来说一句")))
+            self.assertEqual([row[1] for row in await self.db_replies(legacy["id"])], [r.PRIMARY])
+
+    async def test_effort_routes_refresh_on_member_changes_route_switches_and_reopen(self):
+        import config
+        self.enterContext(patch.dict(config.MODELS, {
+            "native-302": {"provider": "302.ai", "model": "claude-native"},
+        }))
+
+        # 1) 传统原两人群 -> 邀请小满变为扩员混合群（岚用 302.AI，小满用普通线路）-> 移出小满回到传统群。
+        room = await self.cr.create_room(self.cr.RoomCreate(
+            title="动态成员群", type="group", members=[r.PRIMARY, r.COMPANION],
+        ))
+        rid = room["id"]
+        self.assertTrue((await self.cr.get_room_settings(rid))["room"]["legacy_scene"])
+        self.assertEqual((await self.cr.get_room_settings(rid))["room"]["resident_effort_routes"], [])
+
+        # 给岚设 302.AI 原生线路
+        await self.cr.update_room_member_override(rid, r.PRIMARY, self.cr.MemberOverrideUpdate(model="native-302"))
+        # 拉入小满后变为非 legacy_scene，岚的 302.AI 线路与 Lumi/小满的普通线路都进入 resident_effort_routes。
+        added = await self.cr.add_room_member(rid, self.cr.MemberAdd(member_id=GUEST))
+        self.assertFalse(added["legacy_scene"])
+        self.assertEqual(added["resident_effort_routes"], ["native-302", "api-lumi", "api-guest"])
+        reopened = await self.cr.get_room_settings(rid)
+        self.assertFalse(reopened["room"]["legacy_scene"])
+        self.assertEqual(reopened["room"]["resident_effort_routes"], ["native-302", "api-lumi", "api-guest"])
+
+        # 把岚切回普通线路，仅剩普通线路。
+        switched = await self.cr.update_room_member_override(rid, r.PRIMARY, self.cr.MemberOverrideUpdate(model="api-aion"))
+        self.assertEqual(switched["resident_effort_routes"], ["api-aion", "api-lumi", "api-guest"])
+        self.assertEqual(
+            (await self.cr.get_room_settings(rid))["room"]["resident_effort_routes"],
+            ["api-aion", "api-lumi", "api-guest"],
+        )
+
+        # 把小满切到 302.AI 原生线路，重新出现混合线路。
+        switched_guest = await self.cr.update_room_member_override(rid, GUEST, self.cr.MemberOverrideUpdate(model="native-302"))
+        self.assertEqual(switched_guest["resident_effort_routes"], ["api-aion", "api-lumi", "native-302"])
+
+        # 移出小满回到原两人群：legacy_scene 恢复 True，resident_effort_routes 恢复空列表。
+        removed = await self.cr.remove_room_member(rid, GUEST)
+        self.assertTrue(removed["legacy_scene"])
+        self.assertEqual(removed["resident_effort_routes"], [])
+        self.assertTrue((await self.cr.get_room_settings(rid))["room"]["legacy_scene"])
+
+        # 2) 纯新居民群：切换成员与线路均实时刷新。
+        pure = await self.cr.create_room(self.cr.RoomCreate(
+            title="纯新推理群", type="group", members=[GUEST],
+        ))
+        pid = pure["id"]
+        self.assertEqual((await self.cr.get_room_settings(pid))["room"]["resident_effort_routes"], ["api-guest"])
+        add_twin = await self.cr.add_room_member(pid, self.cr.MemberAdd(member_id=TWIN, model="native-302"))
+        self.assertEqual(add_twin["resident_effort_routes"], ["api-guest", "native-302"])
+        rm_guest = await self.cr.remove_room_member(pid, GUEST)
+        self.assertEqual(rm_guest["resident_effort_routes"], ["native-302"])
+        self.assertEqual((await self.cr.get_room_settings(pid))["room"]["resident_effort_routes"], ["native-302"])
+
+
 if __name__ == "__main__":
     unittest.main()

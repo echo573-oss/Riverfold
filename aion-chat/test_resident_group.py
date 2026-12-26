@@ -192,8 +192,12 @@ class OrchestrationTests(GroupBase):
         await self.drain(self.cr.send_message("A", self.cr.MsgSend(content="@小满 你们好")))
         self.assertEqual([row[1] for row in await self.replies("A")][2:], [GUEST, TWIN])
         with patch.object(self.cr, "load_chatroom_config", lambda: {**SETTINGS, "reply_order": "manual"}):
+            # 非 legacy_scene 扩员群聊已收起回复顺序与手动按钮，不受全局 manual 阻断。
             await self.drain(self.cr.send_message("A", self.cr.MsgSend(content="手动模式不点名")))
-        self.assertEqual(len(await self.replies("A")), 4)
+            # 传统原两人群聊仍保持 manual 模式不自动回复。
+            await self.drain(self.cr.send_message("B", self.cr.MsgSend(content="传统群手动模式不点名")))
+        self.assertEqual(len(await self.replies("A")), 6)
+        self.assertEqual(await self.replies("B"), [])
 
     async def test_original_pair_room_keeps_original_order_and_shared_scope(self):
         await self.drain(self.cr.send_message("B", self.cr.MsgSend(content="B房一起聊")))

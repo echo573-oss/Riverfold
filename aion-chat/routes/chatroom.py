@@ -4217,6 +4217,7 @@ async def _room_members_payload(db, room_id: str) -> dict:
                 else rec.route
             ),
         })
+    legacy_models = _room_with_model_defaults(scenes.legacy_room_fields(current), cfg)
     return {
         "room_id": room_id,
         "kind": current.kind,
@@ -4224,6 +4225,10 @@ async def _room_members_payload(db, room_id: str) -> dict:
         "members": members,
         "available": available,
         "current_speakers": [{"id": key, "name": labels[key]} for key in current.speakers],
+        "legacy_scene": resident_runtime.legacy_scene(current),
+        "resident_effort_routes": _resident_effort_routes(current),
+        "aion_model": legacy_models["aion_model"],
+        "connor_model": legacy_models["connor_model"],
     }
 
 
@@ -4256,8 +4261,11 @@ async def add_room_member(room_id: str, body: MemberAdd):
             if member_id in current.ids:
                 raise HTTPException(status_code=409, detail="这位居民已经在这个群聊里了")
             model = str(body.model or "").strip()
-            if model and member_id not in residents.LEGACY_IDS:
-                resident_runtime.require_companion_route(model)
+            if model and (member_id not in residents.LEGACY_IDS or not resident_runtime.legacy_scene(current)):
+                if member_id in residents.LEGACY_IDS:
+                    resident_runtime.require_scene_route(model)
+                else:
+                    resident_runtime.require_companion_route(model)
             await scenes.join(db, room_id, member_id, model=model, persona=str(body.persona or ""))
             payload = await _room_members_payload(db, room_id)
             fields = await _legacy_fields_or_blank(db, room_id)
@@ -4273,7 +4281,13 @@ async def add_room_member(room_id: str, body: MemberAdd):
     native_working_memory.clear("room", room_id)
     group_options = _group_options_projection(room_id, scenes.GROUP, ("user", *(m["id"] for m in payload["members"])))
     await manager.broadcast({"type": "chatroom_room_updated", "data": {
-        "id": room_id, **fields, "current_speakers": payload["current_speakers"], "group_options": group_options,
+        "id": room_id, **fields,
+        "aion_model": payload["aion_model"],
+        "connor_model": payload["connor_model"],
+        "current_speakers": payload["current_speakers"],
+        "legacy_scene": payload["legacy_scene"],
+        "resident_effort_routes": payload["resident_effort_routes"],
+        "group_options": group_options,
     }})
     return {"ok": True, **payload, "group_options": group_options}
 
@@ -4311,7 +4325,13 @@ async def remove_room_member(room_id: str, member_id: str):
     native_working_memory.clear("room", room_id)
     group_options = _group_options_projection(room_id, scenes.GROUP, ("user", *(m["id"] for m in payload["members"])))
     await manager.broadcast({"type": "chatroom_room_updated", "data": {
-        "id": room_id, **fields, "current_speakers": payload["current_speakers"], "group_options": group_options,
+        "id": room_id, **fields,
+        "aion_model": payload["aion_model"],
+        "connor_model": payload["connor_model"],
+        "current_speakers": payload["current_speakers"],
+        "legacy_scene": payload["legacy_scene"],
+        "resident_effort_routes": payload["resident_effort_routes"],
+        "group_options": group_options,
     }})
     return {"ok": True, **payload, "group_options": group_options}
 
@@ -4332,7 +4352,10 @@ async def update_room_member_override(room_id: str, member_id: str, body: Member
                 raise HTTPException(status_code=404, detail="这位居民不在当前群聊中")
             model_val = body.model.strip() if body.model is not None else None
             if model_val and (target not in residents.LEGACY_IDS or not resident_runtime.legacy_scene(current)):
-                resident_runtime.require_companion_route(model_val)
+                if target in residents.LEGACY_IDS:
+                    resident_runtime.require_scene_route(model_val)
+                else:
+                    resident_runtime.require_companion_route(model_val)
             await scenes.set_override(db, room_id, target, model=model_val, persona=body.persona)
             payload = await _room_members_payload(db, room_id)
             fields = await _legacy_fields_or_blank(db, room_id)
@@ -4345,7 +4368,12 @@ async def update_room_member_override(room_id: str, member_id: str, body: Member
             raise HTTPException(status_code=400, detail=str(exc))
     native_working_memory.clear("room", room_id)
     await manager.broadcast({"type": "chatroom_room_updated", "data": {
-        "id": room_id, **fields, "current_speakers": payload["current_speakers"],
+        "id": room_id, **fields,
+        "aion_model": payload["aion_model"],
+        "connor_model": payload["connor_model"],
+        "current_speakers": payload["current_speakers"],
+        "legacy_scene": payload["legacy_scene"],
+        "resident_effort_routes": payload["resident_effort_routes"],
     }})
     return {"ok": True, **payload}
 
@@ -4511,29 +4539,39 @@ def _mask_sse_event(room_id: str, data: dict) -> dict:
 async def _legacy_fields_or_blank(db, room_id: str) -> dict:
     """房间列表是主人视图：成员异常的房仍列出，只是不翻译覆盖字段、不列成员。
 
-    members 是给页面显示名字与头像的成员投影（含已离开的，按房内顺序），不参与身份判断。
+    members 是给页面显示名字与头像的成员投影（含已离开的，按房内顺序），不参与身份判断；
+    legacy_scene 直接复用 resident_runtime.legacy_scene，供前后端共用唯一权限口径。
     """
     try:
         current = await scenes.roster(db, room_id)
     except residents.IdentityError:
-        return {**scenes.legacy_room_fields(None), "members": []}
+        return {**scenes.legacy_room_fields(None), "members": [], "legacy_scene": False, "resident_effort_routes": []}
     seen = list(dict.fromkeys(s.member for s in sorted(current.stints, key=lambda s: (s.position, s.joined_seq))))
     labels = _member_labels(seen)
     return {**scenes.legacy_room_fields(current),
             **({"steward": True} if steward.designated(current) else {}),
+            "legacy_scene": resident_runtime.legacy_scene(current),
+            "resident_effort_routes": _resident_effort_routes(current),
             "members": [{"id": key, "name": labels[key]} for key in seen]}
 
 
 def _resident_effort_routes(current_roster: scenes.Roster | None) -> list[str]:
-    """当前在场可发言新居民的实际执行线路键，供房间设置判断推理强度档位；单条无效时跳过，不阻塞打开设置。"""
-    if current_roster is None:
+    """非 legacy_scene 房间里当前在场可发言居民（含岚和 Lumi）的实际执行线路键，供房间设置判断推理强度档位；
+    单条无效时跳过，不阻塞打开设置。legacy_scene 房间由表单可见下拉框实时决定，返回空列表。"""
+    if current_roster is None or resident_runtime.legacy_scene(current_roster):
         return []
     keys: list[str] = []
     for actor in current_roster.speakers:
-        if actor in residents.LEGACY_IDS:
-            continue
         try:
-            key = resident_runtime.resident_route(current_roster, actor)
+            if actor in residents.LEGACY_IDS:
+                stint_model = (current_roster.stint(actor).model or "").strip()
+                if actor == residents.PRIMARY:
+                    selected = _resolve_aion_model(room={f"{residents.PRIMARY}_model": stint_model})
+                else:
+                    selected = _resolve_connor_model(room={f"{residents.COMPANION}_model": stint_model})
+                key = resident_runtime.require_scene_route(selected)
+            else:
+                key = resident_runtime.resident_route(current_roster, actor)
         except (residents.IdentityError, resident_runtime.RouteError):
             continue
         if key not in keys:
@@ -4571,12 +4609,20 @@ async def get_room_settings(room_id: str):
 @router.patch("/rooms/{room_id}/settings")
 async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
     """Save all visible setting fields in one idempotent request."""
-    cfg = _apply_config_update(load_chatroom_config(), body, include_models=False)
+    base_cfg = load_chatroom_config()
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM chatroom_rooms WHERE id=?", (room_id,))
         if not await cur.fetchone():
             raise HTTPException(status_code=404, detail="房间不存在")
+
+        try:
+            room_roster = await scenes.roster(db, room_id)
+        except residents.IdentityError:
+            room_roster = None
+        is_legacy_scene = room_roster is not None and resident_runtime.legacy_scene(room_roster)
+        # 非 legacy_scene 房间禁止修改全局 chatroom_config.json，也忽略旧表单提交的成对模型/跨窗字段。
+        cfg = _apply_config_update(dict(base_cfg), body, include_models=False) if is_legacy_scene else base_cfg
 
         sets, values = [], []
         if body.title is not None:
@@ -4588,19 +4634,19 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
         if body.ai_chat_rounds is not None:
             sets.append("ai_chat_rounds=?")
             values.append(_clamp_int(body.ai_chat_rounds, 1, 1, 20))
-        # 旧客户端的成对模型字段翻译为对应成员的房间覆盖；不在房内的成员直接忽略。
-        legacy_models = {residents.PRIMARY: (body.aion_model, ""), residents.COMPANION: (body.connor_model, "Codex")}
-        if any(value is not None for value, _ in legacy_models.values()):
-            room_roster = await scenes.roster(db, room_id)
-            for member, (value, fallback) in legacy_models.items():
-                if value is not None and member in room_roster.ids:
-                    await scenes.set_override(db, room_id, member, model=(value or "").strip() or fallback)
-        if body.include_cross_messages is not None:
-            sets.append("include_cross_messages=?")
-            values.append(int(bool(body.include_cross_messages)))
-        if body.include_peer_dm is not None:
-            sets.append("include_peer_dm=?")
-            values.append(int(bool(body.include_peer_dm)))
+        if is_legacy_scene:
+            # 旧客户端的成对模型字段翻译为对应成员的房间覆盖；不在房内的成员直接忽略。
+            legacy_models = {residents.PRIMARY: (body.aion_model, ""), residents.COMPANION: (body.connor_model, "Codex")}
+            if any(value is not None for value, _ in legacy_models.values()):
+                for member, (value, fallback) in legacy_models.items():
+                    if value is not None and member in room_roster.ids:
+                        await scenes.set_override(db, room_id, member, model=(value or "").strip() or fallback)
+            if body.include_cross_messages is not None:
+                sets.append("include_cross_messages=?")
+                values.append(int(bool(body.include_cross_messages)))
+            if body.include_peer_dm is not None:
+                sets.append("include_peer_dm=?")
+                values.append(int(bool(body.include_peer_dm)))
         if sets:
             sets.append("updated_at=?")
             values.extend([time.time(), room_id])
@@ -4640,10 +4686,14 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
         payload = {"room_id": room_id, "room": room, "config": public_cfg}
         sync_event = {"type": "chatroom_settings_updated", "data": payload}
         seq = await append_sync_event(db, sync_event)
-        save_chatroom_config(cfg)
+        if is_legacy_scene:
+            save_chatroom_config(cfg)
         await db.commit()
 
-    if any(v is not None for v in (body.include_cross_messages, body.include_peer_dm, body.aion_model, body.connor_model, body.speak_mode, body.length_preset, body.scene_context)):
+    if (
+        (is_legacy_scene and any(v is not None for v in (body.include_cross_messages, body.include_peer_dm, body.aion_model, body.connor_model)))
+        or any(v is not None for v in (body.speak_mode, body.length_preset, body.scene_context))
+    ):
         native_working_memory.clear("room", room_id)
     # The HTTP save result no longer waits for every WebSocket client.
     spawn_generation_task(manager.broadcast(attach_sync_seq(sync_event, seq)))
@@ -4657,6 +4707,8 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
         "connor_model": room.get("connor_model"),
         "include_cross_messages": room.get("include_cross_messages"),
         "include_peer_dm": room.get("include_peer_dm"),
+        "legacy_scene": room.get("legacy_scene"),
+        "resident_effort_routes": room.get("resident_effort_routes"),
         **({"group_options": room["group_options"]} if "group_options" in room else {}),
         **({"current_speakers": room["current_speakers"]} if "current_speakers" in room else {}),
     }}))
@@ -5251,7 +5303,10 @@ async def _load_room_and_messages(room_id: str, limit: int = scenes.CONTEXT_LIMI
     return room, msgs
 
 
-def _is_manual_group_reply_mode() -> bool:
+def _is_manual_group_reply_mode(room_roster: scenes.Roster | None = None) -> bool:
+    # 全局 manual 模式仅适用于原两人 legacy_scene 群聊；非 legacy_scene 房间已收起回复顺序与手动按钮，不受其阻断。
+    if room_roster is not None and not resident_runtime.legacy_scene(room_roster):
+        return False
     return load_chatroom_config().get("reply_order", "random") == "manual"
 
 
@@ -5369,7 +5424,7 @@ async def _dispatch_group_reply(
                 whisper_mode=whisper_mode, voice_call=voice_call, voice_runtime_text=voice_runtime_text,
             ))
             return
-        if not mentioned and _is_manual_group_reply_mode():
+        if not mentioned and _is_manual_group_reply_mode(room_roster):
             return
         order = tuple(mentioned) if mentioned else group_turns.ai_chat_order(room_id, speakers)
         await _generate_independent_replies(
@@ -5382,7 +5437,7 @@ async def _dispatch_group_reply(
 
     # 2) 全员顺序发言模式：点名优先；否则全员按轮换起点依次发言，后者可见前者公开发言。
     if speak_mode == "all_turn":
-        if not mentioned and _is_manual_group_reply_mode():
+        if not mentioned and _is_manual_group_reply_mode(room_roster):
             return
         order = tuple(mentioned) if mentioned else group_turns.ai_chat_order(room_id, speakers)
         await _generate_ordered_replies(
@@ -5430,7 +5485,7 @@ async def _dispatch_group_reply(
         )
         return
 
-    if _is_manual_group_reply_mode():
+    if _is_manual_group_reply_mode(room_roster):
         return
 
     # 群聊：Aion 和 Connor 都回复
@@ -6233,7 +6288,7 @@ async def _generate_scene_replies(room_id, room_roster, msgs, query_text, model_
     order = list(mentioned) if mentioned is not None else resolve_mentions(query_text, labels, speakers)
     explicit_mention = bool(order)
     if not order:
-        if _is_manual_group_reply_mode():
+        if _is_manual_group_reply_mode(room_roster):
             return
         order = group_turns.unmentioned(room_id, speakers)
     room_opt = group_room_options.get_room_options(room_id)
