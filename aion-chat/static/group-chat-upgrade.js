@@ -298,7 +298,13 @@
         ? global.crSyncRoomMembersState(room.id, data, { syncModelSelects: true, markMutation: true })
         : true;
       if (applied !== false) _membersRefreshSeq += 1;
-      if (!select || currentRoom()?.id === room.id) showToast('已更新房内线路');
+      const visible = currentRoom();
+      if (visible?.id === room.id) {
+        const line = select ? visible.resident_direct : visible.members?.find(member => member.id === memberId);
+        if (applied !== false) showToast('已更新房内线路');
+        else if (line?.id === memberId && line.model === model) showToast('当前已是所选线路');
+        else showToast('线路已变化，保留当前设置');
+      }
     } catch (err) {
       if (!select) {
         showToast(err.message || '线路更新失败');

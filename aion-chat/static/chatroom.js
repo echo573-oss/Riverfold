@@ -310,9 +310,7 @@ function crSyncRoomMembersState(roomId, data, options = {}) {
       replyOrderField.style.display = (currentRoom.type === 'connor_1v1' || !isFullAccess) ? 'none' : '';
     }
     if (options.refreshEffort !== false && typeof crModelEffort === 'function') {
-      const lineChanged = existing?.resident_direct?.model !== currentRoom.resident_direct?.model
-        || existing?.resident_direct?.default_route !== currentRoom.resident_direct?.default_route;
-      crModelEffort(lineChanged, currentRoom);
+      crModelEffort(false, currentRoom);
     }
   } else if (options.refreshEffort !== false && options.syncModelSelects && typeof crModelEffort === 'function') {
     crModelEffort(false, currentRoom);
@@ -3664,6 +3662,7 @@ async function selectRoom(roomId) {
   crSetPeerDmSurface(false);
   if (room.type !== activeTab) crApplyRoomSurface(room.type);
   if (currentRoom?.id !== roomId) {
+    if (typeof crSettingsLoadingRoomId !== 'undefined' && crSettingsLoadingRoomId) closeSettings();
     crSystemLogs = [];
     crSysLogHasUnreadError = false;
     document.getElementById('crSysLogBtn')?.classList.remove('cr-syslog-btn-flash');
@@ -6190,15 +6189,29 @@ function crModelEffort(reset = false, room = typeof currentRoom !== 'undefined' 
   const rows = modelKeys.map(key => chatroomModels.find(m => m.key === key));
   const native = rows.find(m => m?.provider === '302.ai');
   const mixed = native && rows.some(m => m && m.provider !== '302.ai');
-  document.getElementById('fieldReasoningEffort').style.display = native && !mixed ? 'none' : '';
+  const regular = document.getElementById('fieldReasoningEffort');
+  if (room?.resident_direct && native && !mixed && regular.style.display !== 'none') {
+    const effort = document.getElementById('setReasoningEffort');
+    if (effort?.dataset.initial) effort.value = effort.dataset.initial;
+  }
+  regular.style.display = native && !mixed ? 'none' : '';
+  const wasNative = field.style.display !== 'none';
   field.style.display = native ? '' : 'none';
   const cache = document.getElementById('setFableCache');
   const fable = !chatOnly && rows.find(m => m?.fable_cache);
   document.getElementById('fieldFableCache').style.display = fable ? '' : 'none';
   if (reset || !cache.dataset.initial) cache.value = cache.dataset.initial = fable?.fable_cache || '';
   const el = document.getElementById('setAi302Effort');
-  if (reset || !el.dataset.initial) el.value = el.dataset.initial = el.dataset.windowEffort || native?.ai302_effort || '';
-  if (native && !el.value) el.value = el.dataset.initial = 'high';
+  if (room?.resident_direct) {
+    // 同类线路之间沿用控件里的草稿及原基线，即使新线路的默认值恰好等于草稿。
+    const hasDraft = !reset && wasNative && el.value && el.value !== el.dataset.initial;
+    if (!native || !hasDraft) {
+      el.value = el.dataset.initial = native ? el.dataset.windowEffort || native.ai302_effort || 'high' : '';
+    }
+  } else {
+    if (reset || !el.dataset.initial) el.value = el.dataset.initial = el.dataset.windowEffort || native?.ai302_effort || '';
+    if (native && !el.value) el.value = el.dataset.initial = 'high';
+  }
 }
 
 function crPopulateSettings(room, cfg = {}) {
@@ -6751,14 +6764,23 @@ async function saveSettings() {
       ['ai302_effort', next302.ai302_effort, effort],
     ]) {
       if (!value || (field === 'reasoning_effort' && value === initialEffort)) continue;
+      const native = field === 'ai302_effort';
+      const latestRoom = currentRoom?.id === roomId ? currentRoom : rooms.find(room => room.id === roomId);
+      if (latestRoom?.resident_direct) {
+        const routeKey = latestRoom.resident_effort_routes?.[0];
+        const provider = chatroomModels.find(row => row.key === routeKey)?.provider;
+        if (!provider || (provider === '302.ai') !== native) {
+          throw new Error('本窗口线路已变化，请按当前线路重新选择推理强度');
+        }
+      }
       const response = await fetch('/api/settings/siwc_reasoning_effort', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scope: 'room', window_id: roomId, native: field === 'ai302_effort', reasoning_effort: value }),
+        body: JSON.stringify({ scope: 'room', window_id: roomId, native, reasoning_effort: value }),
       });
       if (!response.ok) throw new Error('推理强度未保存');
-      if (input?.dataset) {
+      if (currentRoom?.id === roomId && input?.dataset) {
         input.dataset.initial = value;
-        if (field === 'ai302_effort') input.dataset.windowEffort = value;
+        if (native) input.dataset.windowEffort = value;
       }
       if (result.config) result.config[field] = value;
       if (result.room) result.room[field] = value;
@@ -6799,7 +6821,7 @@ async function saveSettings() {
     }
 
     commitRoomState();
-    closeSettings();
+    if (currentRoom?.id === roomId) closeSettings();
     toast('已保存');
   } catch(e) {
     commitRoomState();
@@ -7393,7 +7415,16 @@ function crApplySettingsSync(data) {
       refreshEffort: false,
       updateSnapshot: false,
     });
-    if (applied) crSaveSettingsSnapshot(room, cfg || crCurrentSettingsConfig());
+    if (applied) {
+      crSaveSettingsSnapshot(room, cfg || crCurrentSettingsConfig());
+      if (targetRoomId === currentRoom?.id && currentRoom.resident_direct && crSettingsDirtyAt
+          && document.getElementById('settingsOverlay')?.classList.contains('active')) {
+        // 有草稿时不重填整个表单，但线路显隐仍要跟随远端更新。
+        const effort = document.getElementById('setAi302Effort');
+        if (effort && cfg?.ai302_effort !== undefined) effort.dataset.windowEffort = cfg.ai302_effort || '';
+        crModelEffort(false, currentRoom);
+      }
+    }
   } else if (currentRoom && cfg) {
     crSaveSettingsSnapshot(currentRoom, cfg);
   }
