@@ -150,6 +150,195 @@ class RecallAudienceTests(AudienceBase):
         self.assertNotIn("甲记得C房的暗号", json.dumps(in_b, ensure_ascii=False, default=str))
         self.assertIn("甲记得C房的暗号", in_c["background_block"] + in_c["memory_block"])
 
+    async def test_expanded_non_anonymous_group_recalls_safe_memories_for_legacy_and_blocks_private_or_unsourced(self):
+        import chatroom
+        import memory
+        import memory_vectors
+        from test_resident_group import PRIVATE_TEXT, TWIN
+
+        vec = [1.0, 0.0]
+        blob = memory._pack_embedding(vec)
+        memory_vectors.get_vector_index().clear()
+        self.addCleanup(memory_vectors.get_vector_index().clear)
+
+        # 构造共享与非共享来源消息：
+        # - A 房（原两人 + 小满 + 小麦）扩员后的共同消息
+        # - S 房（另一间同样包含原两人 + 小满 + 小麦的扩员群聊）共同消息
+        # - B 房（只有原两人的传统群聊）消息
+        # - D 房（Lumi 单聊）消息与岚的主私聊消息
+        await self.say("A", "user", "在A房约好周末去灯塔放纸船", "a-shared-1")
+        await self.insert(
+            "INSERT INTO chatroom_rooms(id,title,type,created_at,updated_at) VALUES('S','共同茶话会','group',1,1)"
+        )
+        await self.change(scenes.join, "S", GUEST)
+        await self.change(scenes.join, "S", TWIN)
+        await self.say("S", "user", "共同茶话会提到灯塔明信片", "s-shared-1")
+        await self.say("B", "user", "B房只有原两人的灯塔暗号", "b-legacy-only")
+        await self.insert(
+            "INSERT INTO chatroom_rooms(id,title,type,created_at,updated_at) VALUES('D','Lumi单聊','connor_1v1',1,1)"
+        )
+        await self.say("D", "user", "Lumi单聊灯塔秘密", "d-lumi-dm")
+        await self.insert(
+            "INSERT INTO messages(id,conv_id,role,content,created_at) VALUES('pm-lighthouse','p','user','岚私聊灯塔秘密',?)",
+            (self.stamp + 1,),
+        )
+
+        # 岚的主记忆库：2 条允许带入 A 房的安全共享记忆 + 3 条必须拦截的记忆（私聊、原两人群、无精确来源）。
+        aion_rows = [
+            ("a-ok-room", "岚记得A房约好去海边灯塔放纸船", "chatroom:A", json.dumps(["chatroom:a-shared-1"])),
+            ("a-ok-cross", "岚记得共同茶话会聊过灯塔明信片", "chatroom:S", json.dumps(["chatroom:s-shared-1"])),
+            ("a-block-priv", "岚私聊独家灯塔秘密记忆", "p", json.dumps(["private:pm-lighthouse"])),
+            ("a-block-b", "岚在原两人B房记下的灯塔暗号", "chatroom:B", json.dumps(["chatroom:b-legacy-only"])),
+            ("a-block-unsourced", "岚早期无精确来源的灯塔旧记忆", "", None),
+        ]
+        for idx, (mid, content, conv, src) in enumerate(aion_rows, start=1):
+            await self.insert(
+                "INSERT INTO memories(id,content,type,created_at,source_conv,embedding,embedding_model,keywords,importance,source_msg_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (mid, content, "daily", self.stamp + 10 + idx, conv, blob, "", "灯塔", 0.8, src),
+            )
+
+        # Lumi 的聊天室记忆库：2 条允许带入 A 房的安全共享记忆 + 3 条必须拦截的记忆（单聊、原两人群、无精确来源）。
+        lumi_rows = [
+            ("c-ok-room", "A", "Lumi记得A房约好去海边灯塔放纸船", json.dumps(["chatroom:a-shared-1"])),
+            ("c-ok-cross", "S", "Lumi记得共同茶话会聊过灯塔明信片", json.dumps(["chatroom:s-shared-1"])),
+            ("c-block-dm", "D", "Lumi单聊独家灯塔秘密记忆", json.dumps(["chatroom:d-lumi-dm"])),
+            ("c-block-b", "B", "Lumi在原两人B房记下的灯塔暗号", json.dumps(["chatroom:b-legacy-only"])),
+            ("c-block-unsourced", "A", "Lumi早期无精确来源的灯塔旧记忆", "[]"),
+        ]
+        for idx, (mid, room_id, content, src) in enumerate(lumi_rows, start=1):
+            await self.insert(
+                "INSERT INTO chatroom_memories(id,room_id,scope,content,keywords,importance,embedding,embedding_model,created_at,source_msg_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (mid, room_id, r.COMPANION, content, "灯塔", 0.8, blob, "", self.stamp + 20 + idx, src),
+            )
+
+        vec_mock = AsyncMock(return_value=vec)
+        with patch.object(memory, "get_embedding", vec_mock), patch.object(chatroom, "get_embedding", vec_mock):
+            await self.drain(self.cr.send_message("A", self.cr.MsgSend(content="@甲 @乙 还记得灯塔的事吗")))
+
+        aion_prompt = self.frame(r.PRIMARY)["prompt"]
+        lumi_prompt = self.frame(r.COMPANION)["prompt"]
+
+        # 正向断言：岚与 Lumi 在非匿名扩员群聊中都恢复安全记忆召回（防全过滤假绿）。
+        self.assertIn("[你记得的事]", aion_prompt)
+        self.assertIn("岚记得A房约好去海边灯塔放纸船", aion_prompt)
+        self.assertIn("岚记得共同茶话会聊过灯塔明信片", aion_prompt)
+        self.assertIn("[你记得的事]", lumi_prompt)
+        self.assertIn("Lumi记得A房约好去海边灯塔放纸船", lumi_prompt)
+        self.assertIn("Lumi记得共同茶话会聊过灯塔明信片", lumi_prompt)
+
+        # 反向断言：私聊记忆、单聊记忆、未在场原两人群记忆、无精确来源老记忆与全家私密上下文全部拦截。
+        for forbidden in (
+            "岚私聊独家灯塔秘密记忆",
+            "岚在原两人B房记下的灯塔暗号",
+            "岚早期无精确来源的灯塔旧记忆",
+            "Lumi单聊独家灯塔秘密记忆",
+            "Lumi在原两人B房记下的灯塔暗号",
+            "Lumi早期无精确来源的灯塔旧记忆",
+            PERCEPTION,
+            PRIVATE_TEXT,
+            "B房旧话",
+            "C房",
+        ):
+            self.assertNotIn(forbidden, aion_prompt)
+            self.assertNotIn(forbidden, lumi_prompt)
+
+    async def test_scene_safe_recall_preserves_direct_limit_and_anonymous_semantics(self):
+        import chatroom
+        import memory
+        import memory_vectors
+        import resident_memory
+        from test_resident_group import TWIN
+
+        vec = [1.0, 0.0]
+        blob = memory._pack_embedding(vec)
+        memory_vectors.get_vector_index().clear()
+        self.addCleanup(memory_vectors.get_vector_index().clear)
+
+        topics = (
+            "天文台望远镜观测记录",
+            "港口夜航灯塔水纹笔记",
+            "森林露营烤棉花糖趣事",
+            "阁楼手绘折纸星图册",
+            "海滩退潮拾取贝壳盒",
+            "旧书店古籍航海日志",
+            "山顶气象站风向标清单",
+        )
+        # 1) 新居民单聊默认上限保持 6 条（不得被压低到 5 条）。
+        direct = await self.cr.create_room(self.cr.RoomCreate(
+            title="小满单聊", type=scenes.DIRECT, resident=GUEST,
+        ))
+        direct_id = direct["id"]
+        await self.say(direct_id, "user", "单聊聊起星星", "dm-star-0")
+        for idx, topic in enumerate(topics, start=1):
+            await self.insert(
+                "INSERT INTO chatroom_memories(id,room_id,scope,content,keywords,importance,embedding,embedding_model,created_at,source_msg_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (f"g-dm-{idx}", direct_id, GUEST, f"星星·{topic}（小满单聊）", "星星", 0.9 - idx * 0.01,
+                 blob, "", self.stamp + 30 + idx, json.dumps(["chatroom:dm-star-0"])),
+            )
+
+        # 2) 扩员群聊准备 7 条可共享记忆，分别验证岚非匿名/匿名上限（5 条）与小满匿名上限（5 条）。
+        await self.say("A", "user", "大家聊聊星星计划", "a-star-0")
+        for idx, topic in enumerate(topics, start=1):
+            await self.insert(
+                "INSERT INTO memories(id,content,type,created_at,source_conv,embedding,embedding_model,keywords,importance,source_msg_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (f"a-star-{idx}", f"星星·{topic}（岚共享）", "daily", self.stamp + 50 + idx, "chatroom:A",
+                 blob, "", "星星", 0.9 - idx * 0.01, json.dumps(["chatroom:a-star-0"])),
+            )
+            await self.insert(
+                "INSERT INTO chatroom_memories(id,room_id,scope,content,keywords,importance,embedding,embedding_model,created_at,source_msg_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (f"g-grp-{idx}", "A", GUEST, f"星星·{topic}（小满群聊）", "星星", 0.9 - idx * 0.01,
+                 blob, "", self.stamp + 70 + idx, json.dumps(["chatroom:a-star-0"])),
+            )
+
+        vec_mock = AsyncMock(return_value=vec)
+        with (
+            patch.object(memory, "get_embedding", vec_mock),
+            patch.object(chatroom, "get_embedding", vec_mock),
+            patch.object(resident_memory, "get_embedding", vec_mock),
+        ):
+            direct_hist, _ = await chatroom.scene_group_context(
+                GUEST, direct_id, scene=scenes.DIRECT, participants=(GUEST,), query_text="星星",
+            )
+            direct_mem_text = "\n".join(
+                str(m.get("content") or "") for m in direct_hist if "[你记得的事]" in str(m.get("content") or "")
+            )
+            direct_lines = [line for line in direct_mem_text.splitlines() if line.startswith("- ")]
+            self.assertEqual(len(direct_lines), 6, "新居民单聊默认安全召回上限应保持 6 条")
+
+            aion_hist, _ = await chatroom.scene_group_context(
+                r.PRIMARY, "A", scene=scenes.GROUP, participants=(r.PRIMARY, r.COMPANION, GUEST, TWIN), query_text="星星",
+            )
+            aion_lines = [
+                line
+                for m in aion_hist if "[你记得的事]" in str(m.get("content") or "")
+                for line in str(m.get("content") or "").splitlines() if line.startswith("- ")
+            ]
+            self.assertEqual(len(aion_lines), 5, "岚在扩员群聊中的安全召回上限应保持 5 条")
+
+            anon_session = {
+                "active": True,
+                "started_seq": 0,
+                "aliases": {"user": "匿名甲", r.PRIMARY: "匿名乙", r.COMPANION: "匿名丙", GUEST: "匿名丁", TWIN: "匿名戊"},
+            }
+            anon_hist, _ = await chatroom.scene_group_context(
+                GUEST, "A", scene=scenes.GROUP, participants=(r.PRIMARY, r.COMPANION, GUEST, TWIN),
+                query_text="星星", anonymous_session=anon_session,
+            )
+            anon_prompt = "\n".join(str(m.get("content") or "") for m in anon_hist)
+            anon_lines = [
+                line
+                for m in anon_hist if "[你记得的事]" in str(m.get("content") or "")
+                for line in str(m.get("content") or "").splitlines() if line.startswith("- ")
+            ]
+            self.assertEqual(len(anon_lines), 5, "匿名讨论保持 5 条安全召回上限")
+            self.assertIn("[群聊说明 - 匿名讨论]", anon_prompt)
+            self.assertNotIn("参与者：用户（读者）", anon_prompt)
+
 
 class SourceNameTests(AudienceBase):
     async def test_memory_sources_show_resident_names_never_stable_ids(self):
