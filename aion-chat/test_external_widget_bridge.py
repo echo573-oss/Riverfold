@@ -205,8 +205,8 @@ class ExternalWidgetBridgeTests(unittest.IsolatedAsyncioTestCase):
         autonomy._append_external_widget_ability(msgs_on, "aion")
         self.assertEqual(len(msgs_on), 1)
         self.assertEqual(msgs_on[0]["role"], "system")
-        self.assertIn("60 字以内", msgs_on[0]["content"])
-        self.assertIn("120 字符以内", msgs_on[0]["content"])
+        self.assertIn("不超过 60 字", msgs_on[0]["content"])
+        self.assertIn("不超过 120 字符", msgs_on[0]["content"])
         self.assertIn("知的手机", msgs_on[0]["content"])
         self.assertNotIn("敏的手机", msgs_on[0]["content"])
 
@@ -275,7 +275,7 @@ class ExternalWidgetBridgeTests(unittest.IsolatedAsyncioTestCase):
 
             # 2) image_gen_enabled=True 但 ai_lock_enabled=False 时仍不生图不推送
             config.SETTINGS["image_gen_enabled"] = True
-            self.assertNotIn("[外部手机锁屏壁纸]", bridge.build_external_widget_prompt("aion"))
+            self.assertNotIn("[手机锁屏壁纸]", bridge.build_external_widget_prompt("aion"))
             out2 = await bridge.process_external_widget_commands(
                 "试试看【换锁屏:晚霞海面】", "aion",
                 http_client=client, image_generator=fake_generator,
@@ -292,7 +292,7 @@ class ExternalWidgetBridgeTests(unittest.IsolatedAsyncioTestCase):
                 ],
             })
             prompt_text = bridge.build_external_widget_prompt("aion")
-            self.assertIn("[外部手机锁屏壁纸]", prompt_text)
+            self.assertIn("[手机锁屏壁纸]", prompt_text)
             self.assertIn("【换锁屏:画面描述】", prompt_text)
 
             # 试图推敏的手机 -> 被拦

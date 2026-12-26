@@ -230,23 +230,25 @@ def build_external_widget_prompt(actor_id: str) -> str:
     text_targets = _ready_ai_targets(cfg)
     if text_targets:
         labels = "、".join(t["label"] for t in text_targets)
+        multi_note = "（如需只发给其中一台，可写【桌面小纸条:设备名|内容】）" if len(text_targets) > 1 else ""
         sections.append("\n".join([
-            "[外部手机桌面小纸条]",
-            f"当前允许自动推送的手机：{labels}。",
-            "想把一句温暖或有趣的短话送到对方外屏桌面小纸条时，可在回复末尾输出【桌面小纸条:内容】"
-            "（中文尽量控制在 60 字以内、英文 120 字符以内，自然不滥用；多台手机均开启自动推送时可用【桌面小纸条:目标名|内容】指定对象）。",
-            "系统会自动拦截并发送，不会在聊天正文显示该标记。",
+            "[手机桌面小纸条]",
+            f"当前可接收小纸条的设备：{labels}。",
+            "想在TA的手机屏幕上留一张短笺时，可在回复末尾输出：",
+            f"【桌面小纸条:内容】{multi_note}",
+            "中文建议不超过 60 字，英文不超过 120 字符。小纸条会更新到手机桌面组件中，不作为系统通知弹出；TA点亮屏幕就能看见。想写什么自己拿主意，不用每轮都贴，有想塞给TA的话再出手。",
         ]))
 
     lock_targets = _ready_ai_lock_targets(cfg) if _is_image_gen_enabled() else []
     if lock_targets:
         lock_labels = "、".join(t["label"] for t in lock_targets)
+        multi_lock = "（如需只换其中一台，可写【换锁屏:设备名|画面描述】）" if len(lock_targets) > 1 else ""
         sections.append("\n".join([
-            "[外部手机锁屏壁纸]",
-            f"当前允许你生成图片并更换锁屏的手机：{lock_labels}。",
-            "想为对方专门画一张竖屏图片换上手机锁屏时，可在回复末尾输出【换锁屏:画面描述】"
-            "（想带自己形象出镜可写【换锁屏自拍:画面描述】；多台手机均开启时可用【换锁屏:目标名|画面描述】指定对象）。",
-            "请描述健康得体、适合 9:20 竖屏外屏且画面上方留出清爽空间（避开锁屏时钟）的构图，不要滥用；系统会异步生图并悄悄换上锁屏，不会改动主桌面。",
+            "[手机锁屏壁纸]",
+            f"当前可更换锁屏的设备：{lock_labels}。",
+            "想专门为TA换一张锁屏画面时，可在回复末尾输出：",
+            f"【换锁屏:画面描述】{multi_lock}",
+            "系统会按 9:20 竖屏比例异步生成图片并更换锁屏，不改动主桌面。构图记得在画面上方留出约四分之一的干净留白，免得把锁屏时钟挡住；有兴致或应景时再换，别刷屏。",
         ]))
 
     return "\n\n".join(sections)
