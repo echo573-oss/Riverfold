@@ -389,6 +389,49 @@ class ExternalWidgetBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(dispatched[0], ("aion", "【桌面小纸条:刚翻完旧日记，想到你啦】"))
         self.assertEqual(dispatched[1], ("connor", "【换锁屏:雨后初晴的窗台与远山】"))
 
+    async def test_save_aion_private_message_skips_widget_commands_for_idempotent_delivery(self) -> None:
+        import time
+        from unittest.mock import AsyncMock, patch
+        import autonomy
+        import database
+
+        await database.init_db()
+        now = time.time()
+        async with database.get_db() as db:
+            await db.execute(
+                "INSERT OR REPLACE INTO conversations (id, title, model, created_at, updated_at) VALUES (?,?,?,?,?)",
+                ("conv_widget_merge", "合并回归", config.DEFAULT_MODEL, now, now),
+            )
+            await db.commit()
+
+        called_contents: list[str] = []
+
+        async def fake_process(content: str, actor_id: str, **_kwargs) -> str:
+            called_contents.append(f"{actor_id}:{content}")
+            return content
+
+        with patch.object(autonomy, "check_wake_delivery", AsyncMock(return_value=None)), \
+             patch.object(autonomy, "_with_link_previews", AsyncMock(return_value=[])), \
+             patch.object(autonomy.manager, "broadcast", AsyncMock(return_value=None)), \
+             patch.object(autonomy.manager, "any_tts_enabled", return_value=False), \
+             patch.object(bridge, "process_external_widget_commands", side_effect=fake_process):
+            # 带 delivery_id 的幂等投递（如委托交付）不得再次执行外部小纸条副作用指令
+            await autonomy._save_aion_private_message(
+                "委托作品已送达 【桌面小纸条:不应触发】",
+                auto_tts=False,
+                target_conversation="conv_widget_merge",
+                delivery_id="msg_dlg_delivery_1",
+            )
+            self.assertEqual(called_contents, [])
+
+            # 普通闲时私聊（无 delivery_id）仍正常触发外部小纸条指令处理
+            await autonomy._save_aion_private_message(
+                "刚想到你 【桌面小纸条:晚安】",
+                auto_tts=False,
+                target_conversation="conv_widget_merge",
+            )
+            self.assertEqual(called_contents, ["aion:刚想到你 【桌面小纸条:晚安】"])
+
 
 if __name__ == "__main__":
     unittest.main()
