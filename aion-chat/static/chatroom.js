@@ -226,11 +226,12 @@ function crSyncRoomMembersState(roomId, data, options = {}) {
   if (!roomId || !data) return false;
   const existing = (currentRoom?.id === roomId ? currentRoom : null)
     || (Array.isArray(rooms) ? rooms.find(r => r.id === roomId) : null);
-  if (options.expectedMutationSeq !== undefined
-      && crGetRoomMutationSeq(roomId) !== options.expectedMutationSeq) {
+  // 任何来源（含本地 markMutation 与远端 WS）都不得用较低 member_version 回滚已前进的权威状态。
+  if (crIsStaleRoomState(existing, data)) {
     return false;
   }
-  if (!options.markMutation && crIsStaleRoomState(existing, data)) {
+  if (options.expectedMutationSeq !== undefined
+      && crGetRoomMutationSeq(roomId) !== options.expectedMutationSeq) {
     return false;
   }
   if (options.markMutation) {
@@ -254,6 +255,8 @@ function crSyncRoomMembersState(roomId, data, options = {}) {
     if (typeof data.context_minutes === 'number') patch.context_minutes = data.context_minutes;
     if (typeof data.ai_chat_rounds === 'number') patch.ai_chat_rounds = data.ai_chat_rounds;
     if (typeof data.steward === 'boolean') patch.steward = data.steward;
+    if (data.reasoning_effort !== undefined) patch.reasoning_effort = data.reasoning_effort;
+    if (data.ai302_effort !== undefined) patch.ai302_effort = data.ai302_effort;
   }
   if (Array.isArray(rooms)) {
     rooms = rooms.map(r => r.id === roomId ? { ...r, ...patch } : r);
@@ -6613,6 +6616,7 @@ async function crSavePersona(options = {}) {
 async function saveSettings() {
   if (!currentRoom) return;
   const roomId = currentRoom.id;
+  const saveMutationSeq = typeof crGetRoomMutationSeq === 'function' ? crGetRoomMutationSeq(roomId) : undefined;
   const btn = document.getElementById('saveSettingsBtn');
   const oldText = btn?.textContent || '保存';
   if (btn) { btn.disabled = true; btn.textContent = '保存中...'; }
@@ -6661,13 +6665,40 @@ async function saveSettings() {
   let result;
   const commitRoomState = () => {
     if (!result) return;
-    currentRoom = { ...currentRoom, ...(result.room || {}), context_limit: result.room?.context_limit || payload.context_limit };
-    rooms = rooms.map(room => room.id === roomId ? { ...room, ...currentRoom } : room);
-    roomTitleEl.textContent = currentRoom.title;
-    if (typeof crApplyRoomAccess === 'function') crApplyRoomAccess();
-    updateHeaderActions();
+    const nextRoom = {
+      ...(result.room || {}),
+      context_limit: result.room?.context_limit || payload.context_limit,
+    };
+    if (typeof crSyncRoomMembersState === 'function') {
+      const applied = crSyncRoomMembersState(roomId, nextRoom, {
+        syncModelSelects: false,
+        fullRoom: true,
+        expectedMutationSeq: saveMutationSeq,
+        markMutation: true,
+        updateSnapshot: false,
+      });
+      if (!applied) {
+        // 保存期间若已有更新的成员/线路变动，仅落盘本次非成员类本地字段，绝不回滚权限与成员线路投影。
+        const safeFields = { context_limit: nextRoom.context_limit };
+        if (typeof nextRoom.ai_chat_rounds === 'number') safeFields.ai_chat_rounds = nextRoom.ai_chat_rounds;
+        if (nextRoom.reasoning_effort !== undefined) safeFields.reasoning_effort = nextRoom.reasoning_effort;
+        if (nextRoom.ai302_effort !== undefined) safeFields.ai302_effort = nextRoom.ai302_effort;
+        rooms = rooms.map(room => room.id === roomId ? { ...room, ...safeFields } : room);
+        if (currentRoom?.id === roomId) currentRoom = { ...currentRoom, ...safeFields };
+      }
+      const latest = (currentRoom?.id === roomId ? currentRoom : rooms.find(r => r.id === roomId)) || nextRoom;
+      crSaveSettingsSnapshot(latest, result.config || payload);
+    } else {
+      if (currentRoom?.id === roomId) {
+        currentRoom = { ...currentRoom, ...nextRoom };
+        roomTitleEl.textContent = currentRoom.title;
+      }
+      rooms = rooms.map(room => room.id === roomId ? { ...room, ...nextRoom } : room);
+      if (typeof crApplyRoomAccess === 'function') crApplyRoomAccess();
+      updateHeaderActions();
+      crSaveSettingsSnapshot((currentRoom?.id === roomId ? currentRoom : rooms.find(r => r.id === roomId)) || nextRoom, result.config || payload);
+    }
     renderRoomList();
-    crSaveSettingsSnapshot(currentRoom, result.config || payload);
   };
 
   try {
@@ -7307,6 +7338,7 @@ function crApplySettingsSync(data) {
     const applied = crSyncRoomMembersState(room.id, room, {
       syncModelSelects: false,
       fullRoom: true,
+      markMutation: true,
       refreshEffort: false,
       updateSnapshot: false,
     });
@@ -7578,6 +7610,7 @@ function connectWS() {
         const applied = crSyncRoomMembersState(data.data.id, data.data, {
           syncModelSelects: false,
           fullRoom: true,
+          markMutation: true,
         });
         if (applied && currentRoom?.id === data.data.id
             && document.getElementById('settingsOverlay')?.classList.contains('active')
