@@ -330,6 +330,29 @@ class DirectLifecycleTests(_DirectCase):
 
 
 class DirectBoundaryTests(_DirectCase):
+    async def test_window_route_override_reaches_next_reply_and_restores_default(self):
+        async def override(model):
+            return await room_routes.update_room_member_override(
+                self.man, MAN, room_routes.MemberOverrideUpdate(model=model))
+
+        await self.send(self.man, "默认线路")
+        changed = await override("api-che")
+        self.assertEqual(changed["resident_direct"]["model"], "api-che")
+        self.assertEqual(changed["resident_effort_routes"], ["api-che"])
+        self.assertEqual(self.socket.frames[-1]["data"]["resident_direct"], changed["resident_direct"])
+        self.assertEqual((await room_routes.get_room_settings(self.man))["room"]["resident_direct"],
+                         changed["resident_direct"])
+        self.assertEqual((await room_routes.get_room_settings(self.che))["room"]["resident_direct"]["model"], "")
+        self.assertEqual(residents.DIRECTORY.history(MAN).route, "api-man")
+        with self.assertRaises(HTTPException):
+            await override("not-a-route")
+        await self.send(self.man, "覆盖线路")
+        restored = await override("")
+        self.assertEqual(restored["resident_direct"]["model"], "")
+        self.assertGreater(restored["resident_direct"]["updated_at"], changed["resident_direct"]["updated_at"])
+        await self.send(self.man, "恢复默认")
+        self.assertEqual([c["key"] for c in self.calls], ["api-man", "api-che", "api-man"])
+
     async def test_unusable_route_fails_without_falling_back(self):
         for override in ("agy-hidden", "coding-x", "没登记的线路"):
             with self.subTest(override=override):

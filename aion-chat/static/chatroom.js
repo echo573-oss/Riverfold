@@ -177,7 +177,10 @@ function crRoomMemberVersion(room) {
 function crIsStaleRoomState(existingRoom, incomingData) {
   const prevVer = crRoomMemberVersion(existingRoom);
   const nextVer = crRoomMemberVersion(incomingData);
-  return prevVer !== null && nextVer !== null && nextVer < prevVer;
+  if (prevVer !== null && nextVer !== null && nextVer < prevVer) return true;
+  const previous = existingRoom?.resident_direct;
+  const next = incomingData?.resident_direct;
+  return !!(previous && next && previous.id === next.id && next.updated_at < previous.updated_at);
 }
 function crMergeCachedSettingsRoom(cachedRoom, liveRoom) {
   if (!cachedRoom) return liveRoom;
@@ -186,7 +189,7 @@ function crMergeCachedSettingsRoom(cachedRoom, liveRoom) {
   const merged = { ...cachedRoom };
   if (staleCache) {
     // 旧缓存的成员版本落后于内存权威状态：剥离旧权限、成员与线路投影，绝不覆盖较新房间状态。
-    for (const key of ['legacy_scene', 'current_speakers', 'resident_effort_routes', 'members', 'aion_model', 'connor_model', 'member_version', 'version']) {
+    for (const key of ['legacy_scene', 'current_speakers', 'resident_effort_routes', 'resident_direct', 'members', 'aion_model', 'connor_model', 'member_version', 'version']) {
       delete merged[key];
     }
   }
@@ -215,6 +218,7 @@ function crMergeFetchedRooms(fetched, startedSeqs = {}) {
         ...(typeof prev.legacy_scene === 'boolean' ? { legacy_scene: prev.legacy_scene } : {}),
         ...(Array.isArray(prev.current_speakers) ? { current_speakers: prev.current_speakers } : {}),
         ...(Array.isArray(prev.resident_effort_routes) ? { resident_effort_routes: prev.resident_effort_routes } : {}),
+        ...(prev.resident_direct !== undefined ? { resident_direct: prev.resident_direct } : {}),
         ...(typeof prev.aion_model === 'string' ? { aion_model: prev.aion_model } : {}),
         ...(typeof prev.connor_model === 'string' ? { connor_model: prev.connor_model } : {}),
       };
@@ -243,6 +247,7 @@ function crSyncRoomMembersState(roomId, data, options = {}) {
   if (typeof data.legacy_scene === 'boolean') patch.legacy_scene = data.legacy_scene;
   if (Array.isArray(data.current_speakers)) patch.current_speakers = data.current_speakers;
   if (Array.isArray(data.resident_effort_routes)) patch.resident_effort_routes = data.resident_effort_routes;
+  if (data.resident_direct !== undefined) patch.resident_direct = data.resident_direct;
   if (data.group_options) patch.group_options = data.group_options;
   if (typeof data.aion_model === 'string') patch.aion_model = data.aion_model;
   if (typeof data.connor_model === 'string') patch.connor_model = data.connor_model;
@@ -300,7 +305,9 @@ function crSyncRoomMembersState(roomId, data, options = {}) {
       replyOrderField.style.display = (currentRoom.type === 'connor_1v1' || !isFullAccess) ? 'none' : '';
     }
     if (options.refreshEffort !== false && typeof crModelEffort === 'function') {
-      crModelEffort(false, currentRoom);
+      const lineChanged = existing?.resident_direct?.model !== currentRoom.resident_direct?.model
+        || existing?.resident_direct?.default_route !== currentRoom.resident_direct?.default_route;
+      crModelEffort(lineChanged, currentRoom);
     }
   } else if (options.refreshEffort !== false && options.syncModelSelects && typeof crModelEffort === 'function') {
     crModelEffort(false, currentRoom);
@@ -6155,6 +6162,7 @@ function crCurrentSettingsConfig() {
 }
 
 function crModelEffort(reset = false, room = typeof currentRoom !== 'undefined' ? currentRoom : null) {
+  if (typeof window !== 'undefined') window.GroupChatUpgrade?.renderResidentRoute?.(room);
   const field = document.getElementById('fieldAi302Effort');
   if (!field) return;
   const chatOnly = typeof crRoomAccess === 'function' && crRoomAccess(room) === 'chat';

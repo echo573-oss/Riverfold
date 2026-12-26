@@ -30,6 +30,10 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       page.setDefaultTimeout(6000);
       const posted = [];
       const puts = [];
+      let residentLine = { id: MAN, model: '', default_route: 'red', updated_at: 1 };
+      const projectDirect = () => ({ ...ROOMS[1], steward: managed, legacy_scene: false, member_version: 1,
+        resident_direct: residentLine, resident_effort_routes: [residentLine.model || residentLine.default_route] });
+      let rejectRoute = false;
       let managed = false;
       let stewardMessages = [];
       let conflictOnce = false;
@@ -69,7 +73,18 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
             { type: 'done' },
           ]) });
         }
-        const json = key === '/api/chatroom/rooms' ? ROOMS.map(r => managed && r.id === 'm' ? { ...r, steward: true } : r)
+        if (key === '/api/chatroom/rooms/m/members/' + MAN && request.method() === 'PATCH') {
+          if (rejectRoute) return route.fulfill({ status: 400, json: { detail: '线路不可用' } });
+          residentLine = { ...residentLine, model: request.postDataJSON().model, updated_at: residentLine.updated_at + 1 };
+          return route.fulfill({ json: { ok: true, ...projectDirect() } });
+        }
+        const json = key === '/api/chatroom/rooms' ? ROOMS.map(r => r.id === 'm' ? projectDirect() : r)
+          : key === '/api/chatroom/rooms/m/settings' ? { room: projectDirect(), config: {} }
+          : key === '/api/models' ? [
+            { key: 'red', provider: 'deepseek', resident_compatible: true },
+            { key: 'blue', provider: '302.ai', resident_compatible: true },
+            { key: 'blocked', provider: 'coding_agent', resident_compatible: false },
+          ]
           : key === '/api/chatroom/residents' ? [{ id: 'connor', name: '乙' }, { id: MAN, name: '小满' }]
           : key === '/api/chatroom/config' ? { ai_name: '甲', connor_name: '乙', user_name: '读者' }
           : key === '/api/chatroom/rooms/m/messages' ? stewardMessages
@@ -123,6 +138,36 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       assert.deepEqual(looks[0], looks[1]);
       assert.ok(posted.some(([key, body]) => key === '/api/chatroom/rooms/m/send' && body?.content === '今天折了什么？'));
       assert.doesNotMatch(await page.locator('#messages').innerText(), new RegExp(MAN));
+
+      await page.evaluate(() => openSettings());
+      const line = page.locator('#setResidentRoute');
+      assert.equal(await line.inputValue(), '');
+      assert.equal(await line.locator('option[value="blocked"]').count(), 0);
+      await line.selectOption('blue');
+      await page.waitForFunction(() => currentRoom.resident_direct.model === 'blue');
+      assert.equal(await page.locator('#fieldReasoningEffort').isVisible(), false);
+      assert.equal(await page.locator('#fieldAi302Effort').isVisible(), true);
+
+      await page.evaluate(() => {
+        const old = { ...currentRoom, resident_direct: { ...currentRoom.resident_direct, model: '', updated_at: 1 } };
+        if (crSyncRoomMembersState('m', old, { markMutation: true })) throw new Error('旧线路状态倒灌');
+        crSyncRoomMembersState('m', { ...currentRoom, resident_direct: { ...currentRoom.resident_direct, model: 'red', updated_at: 3 },
+          resident_effort_routes: ['red'] }, { markMutation: true });
+      });
+      assert.equal(await line.inputValue(), 'red');
+      residentLine = { ...residentLine, model: 'red', updated_at: 3 };
+
+      rejectRoute = true;
+      await line.selectOption('blue');
+      await page.waitForFunction(() => !document.querySelector('#setResidentRoute').disabled);
+      assert.equal(await line.inputValue(), 'red');
+      rejectRoute = false;
+      await line.selectOption('');
+      await page.waitForFunction(() => currentRoom.resident_direct.model === '');
+      assert.equal(await page.locator('#fieldReasoningEffort').isVisible(), true);
+      await page.evaluate(() => { closeSettings(); return openSettings(); });
+      assert.equal(await line.inputValue(), '');
+      await page.evaluate(() => closeSettings());
 
       // 切回 Lumi 单聊：入口与样式照旧。
       await page.evaluate(() => selectRoom('d'));

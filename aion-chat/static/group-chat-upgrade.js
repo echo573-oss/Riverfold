@@ -248,9 +248,30 @@
     }
   }
 
-  async function updateMemberRoute(memberId, model) {
+  function renderResidentRoute(room) {
+    const field = document.getElementById('fieldResidentRoute');
+    if (!field) return;
+    const member = room?.resident_direct;
+    field.hidden = !member;
+    if (!member) return;
+    const select = document.getElementById('setResidentRoute');
+    const available = (global.crGetChatroomModels?.() || []).filter(row => row.resident_compatible).map(row => row.key);
+    const options = [
+      '<option value="">居民默认线路' + (member.default_route ? '（' + escHtml(member.default_route) + '）' : '') + '</option>',
+      ...available.map(key => '<option value="' + escHtml(key) + '">' + escHtml(key) + '</option>'),
+    ];
+    if (member.model && !available.includes(member.model)) {
+      options.push('<option value="' + escHtml(member.model) + '" disabled>' + escHtml(member.model) + '</option>');
+    }
+    select.dataset.memberId = member.id;
+    select.innerHTML = options.join('');
+    select.value = member.model;
+  }
+
+  async function updateMemberRoute(memberId, model, select = null) {
     const room = currentRoom();
-    if (!room?.id || !memberId) return;
+    if (!room?.id || !memberId || select?.disabled) return;
+    if (select) select.disabled = true;
     try {
       const resp = await fetch(`/api/chatroom/rooms/${room.id}/members/${encodeURIComponent(memberId)}`, {
         method: 'PATCH',
@@ -263,10 +284,15 @@
         ? global.crSyncRoomMembersState(room.id, data, { syncModelSelects: true, markMutation: true })
         : true;
       if (applied !== false) _membersRefreshSeq += 1;
-      showToast('已更新房内线路');
+      if (!select || currentRoom()?.id === room.id) showToast('已更新房内线路');
     } catch (err) {
-      showToast(err.message || '线路更新失败');
-      refreshRoomMembers(room.id);
+      if (!select || currentRoom()?.id === room.id) showToast(err.message || '线路更新失败');
+      if (!select) refreshRoomMembers(room.id);
+    } finally {
+      if (select) {
+        select.disabled = false;
+        renderResidentRoute(currentRoom());
+      }
     }
   }
 
@@ -555,6 +581,7 @@
     lengthPresetLabel,
     syncRoomBanner,
     renderGroupSettings,
+    renderResidentRoute,
     readGroupSettingsInputs,
     refreshRoomMembers,
     addSelectedMember,

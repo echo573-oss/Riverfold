@@ -4390,7 +4390,7 @@ async def update_room_member_override(room_id: str, member_id: str, body: Member
         "legacy_scene": payload["legacy_scene"],
         "resident_effort_routes": payload["resident_effort_routes"],
     }})
-    return {"ok": True, **payload}
+    return {"ok": True, **payload, "resident_direct": fields["resident_direct"]}
 
 
 async def _room_current_max_seq(db) -> int:
@@ -4560,10 +4560,22 @@ async def _legacy_fields_or_blank(db, room_id: str) -> dict:
     try:
         current = await scenes.roster(db, room_id)
     except residents.IdentityError:
-        return {**scenes.legacy_room_fields(None), "members": [], "legacy_scene": False, "resident_effort_routes": []}
+        return {**scenes.legacy_room_fields(None), "members": [], "legacy_scene": False,
+                "resident_effort_routes": [], "resident_direct": None}
     seen = list(dict.fromkeys(s.member for s in sorted(current.stints, key=lambda s: (s.position, s.joined_seq))))
     labels = _member_labels(seen)
+    direct = None
+    if current.kind == scenes.DIRECT and current.speakers and not resident_runtime.legacy_scene(current):
+        actor = current.speakers[0]
+        row = await (await db.execute(
+            "SELECT model, updated_at FROM chatroom_members WHERE room_id=? AND member_id=? AND left_seq IS NULL",
+            (room_id, actor),
+        )).fetchone()
+        if row is not None:
+            direct = {"id": actor, "model": row[0] or "", "default_route": residents.DIRECTORY.history(actor).route,
+                      "updated_at": row[1]}
     return {**scenes.legacy_room_fields(current),
+            "resident_direct": direct,
             **({"steward": True} if steward.designated(current) else {}),
             "member_version": current.version,
             "legacy_scene": resident_runtime.legacy_scene(current),
