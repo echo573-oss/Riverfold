@@ -223,9 +223,11 @@ async function runAndroid(opts) {
   const imeShown = /mInputShown=true/.test(adb('shell', 'dumpsys', 'input_method'));
   const insetsLines = adb('shell', 'dumpsys', 'window', 'displays').split(/\r?\n/).filter(l => /InsetsSource id=.*type=(statusBars|navigationBars|ime|displayCutout)|mDisplayCutout=DisplayCutout/.test(l)).map(l => l.trim()).slice(0, 16);
 
-  adb('forward', `tcp:${port}`, `localabstract:${match[1]}`);
+  let forwarded = false;
   let pageWs = null;
   try {
+    adb('forward', '--no-rebind', `tcp:${port}`, `localabstract:${match[1]}`);
+    forwarded = true;
     const version = await httpGetJson(`http://127.0.0.1:${port}/json/version`);
     const targets = await httpGetJson(`http://127.0.0.1:${port}/json`);
     const pageTarget = targets.find(t => t.type === 'page') || targets[0];
@@ -242,7 +244,9 @@ async function runAndroid(opts) {
     }, null, 2));
   } finally {
     if (pageWs) pageWs.close();
-    try { adb('forward', '--remove', `tcp:${port}`); } catch (_) {}
+    if (forwarded) {
+      try { adb('forward', '--remove', `tcp:${port}`); } catch (_) {}
+    }
   }
 }
 

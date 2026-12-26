@@ -92,7 +92,7 @@
   2. **内屏仍命中手机断点**：`697.85px ≤ 768px`，故外屏与内屏均命中 `@media (max-width: 768px)` 移动端样式；内屏长宽比约 `0.93:1`（接近正方形），不是传统平板横屏。
   3. **软键盘不缩小 `innerHeight` / `100dvh`**：两个屏幕弹键盘时 `window.innerHeight`、`docEl.clientHeight`、`100vh/100dvh/100svh/100lvh` **全部保持不变**，只有 `visualViewport.height` 缩小。任何依赖 `100dvh` 或 `position: fixed; bottom: 0` 的弹窗/底栏若不结合 `visualViewport`，均会被键盘遮挡。
   4. **独立子页安全区差距（现状记录）**：`chat.html` 使用 `viewport-fit=cover`，实测顶部安全区为 **`39px`**（`126 ÷ 3.25 = 38.77px`）；而 `common.css` 独立子页当前写死 `padding-top: 34px`，比外屏/内屏真实状态栏矮 `5px`。另外，`chatroom.html` 与 `home.html` 独立打开时未声明 `viewport-fit=cover`（嵌入 `chat.html` iframe 时由外壳接管），未在本文独立测量。
-  5. **未测量范围**：手机端横屏旋转（当前 App 锁定竖屏）、分屏/小窗模式、更换其他输入法（如搜狗）或调整系统字体/显示大小后的视口、以及 `com.aion.chat.acceptance` 独立复测（宿主外壳代码与日常包一致，仅包名不同）。
+  5. **未测量范围**：手机端横屏旋转（当前 App 锁定竖屏）、分屏/小窗模式、更换其他输入法（如搜狗）或调整系统字体/显示大小后的视口、以及 `com.aion.chat.acceptance` 独立复测（与日常包共用核心 WebView 显示壳，但包名与本地数据独立，禁用了后台推送、应用监督、悬浮窗、设备上下文、屏幕监督、小组件同步等原生能力，且收紧了验收入口来源与运行时权限申请）。
 
 ---
 
