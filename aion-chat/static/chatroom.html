@@ -118,8 +118,8 @@
         <button type="button" class="room-title" id="roomTitle" onclick="renameCurrentRoom()" title="点击修改房间名称" aria-label="修改房间名称">聊天室</button>
         <h2 class="room-title" id="peerDmTitle" data-peer-only tabindex="-1">他们俩</h2>
         <div class="header-actions" id="headerActions">
-          <button class="reply-once-btn aion" id="replyAionBtn" onclick="triggerReplyOnce('aion')" style="display:none">AI 说</button>
-          <button class="reply-once-btn connor" id="replyConnorBtn" onclick="triggerReplyOnce('connor')" style="display:none">第二AI 说</button>
+          <button class="reply-once-btn aion" id="replyAionBtn" data-full-access-only onclick="triggerReplyOnce('aion')" style="display:none">AI 说</button>
+          <button class="reply-once-btn connor" id="replyConnorBtn" data-full-access-only onclick="triggerReplyOnce('connor')" style="display:none">第二AI 说</button>
           <button class="ai-chat-btn" id="aiChatBtn" onclick="triggerAiChat()" style="display:none">💬 让他们聊</button>
           <button type="button" class="chat-quota-trigger" data-chat-quota aria-label="查看账号额度" title="查看账号额度" aria-haspopup="dialog"></button>
           <button type="button" class="room-settings-btn" onclick="openSettings()" aria-label="聊天室设置">&#9881;</button>
@@ -239,7 +239,7 @@
             <input id="setAiRounds" type="number" min="1" max="10" value="1">
           </div>
         </div>
-        <div class="field" id="fieldReplyOrder">
+        <div class="field" id="fieldReplyOrder" data-full-access-only>
           <label>群聊回复顺序</label>
           <select id="setReplyOrder">
             <option value="random">随机</option>
@@ -769,8 +769,8 @@
     </div>
   </div>
 
-  <script src="/static/group-chat-upgrade.js?v=20261224-2dbecf"></script>
-  <script src="/static/chatroom.js?v=20261226-43ae0d"></script>
+  <script src="/static/group-chat-upgrade.js?v=20261226-3bcc3b"></script>
+  <script src="/static/chatroom.js?v=20261226-1b3bd3"></script>
 <link rel="stylesheet" href="/static/mcp-approval.css?v=20261108-15602e">
 <script src="/static/mcp-approval.js?v=20261108-e40ead"></script>
 <script>window.McpApprovalUI.start(() => ({scope_type:'chatroom', scope_id:currentRoom?.id || ''}));</script>

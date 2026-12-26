@@ -162,9 +162,161 @@ let crConnorName = '第二AI';
 // 新居民的显示名：来自房间成员投影与可单聊居民列表（服务端按居民登记给出），不按 ID 显示。
 const crResidentNames = {};
 
-// 给分文件的群聊模块（group-chat-upgrade.js）读当前房间与模型列表；这两个是脚本级 let 变量，不在 window 上。
+// 给分文件的群聊模块（group-chat-upgrade.js）读当前房间、模型列表与同步成员/线路变更；currentRoom/chatroomModels 是脚本级 let 变量，不在 window 上。
 function crGetCurrentRoom() { return currentRoom; }
 function crGetChatroomModels() { return chatroomModels; }
+let crRoomSyncSeq = 0;
+const crRoomMutationSeq = Object.create(null);
+function crGetRoomMutationSeq(roomId) { return roomId ? (crRoomMutationSeq[roomId] || 0) : 0; }
+function crRoomMemberVersion(room) {
+  const raw = room?.member_version ?? room?.version;
+  if (raw === undefined || raw === null || raw === '') return null;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : null;
+}
+function crIsStaleRoomState(existingRoom, incomingData) {
+  const prevVer = crRoomMemberVersion(existingRoom);
+  const nextVer = crRoomMemberVersion(incomingData);
+  return prevVer !== null && nextVer !== null && nextVer < prevVer;
+}
+function crMergeCachedSettingsRoom(cachedRoom, liveRoom) {
+  if (!cachedRoom) return liveRoom;
+  if (!liveRoom) return cachedRoom;
+  const staleCache = crIsStaleRoomState(liveRoom, cachedRoom);
+  const merged = { ...cachedRoom };
+  if (staleCache) {
+    // 旧缓存的成员版本落后于内存权威状态：剥离旧权限、成员与线路投影，绝不覆盖较新房间状态。
+    for (const key of ['legacy_scene', 'current_speakers', 'resident_effort_routes', 'members', 'aion_model', 'connor_model', 'member_version', 'version']) {
+      delete merged[key];
+    }
+  }
+  for (const [k, v] of Object.entries(liveRoom)) {
+    if (v !== undefined) merged[k] = v;
+  }
+  if (!staleCache
+      && typeof liveRoom.legacy_scene === 'boolean'
+      && typeof cachedRoom.legacy_scene === 'boolean'
+      && cachedRoom.legacy_scene !== liveRoom.legacy_scene) {
+    if (liveRoom.current_speakers === undefined) delete merged.current_speakers;
+    if (liveRoom.resident_effort_routes === undefined) delete merged.resident_effort_routes;
+  }
+  return merged;
+}
+function crMergeFetchedRooms(fetched, startedSeqs = {}) {
+  const prevById = new Map((rooms || []).map(r => [r.id, r]));
+  return (fetched || []).map(room => {
+    const prev = prevById.get(room.id);
+    const mutated = crGetRoomMutationSeq(room.id) !== (startedSeqs[room.id] || 0);
+    if (prev && (mutated || crIsStaleRoomState(prev, room))) {
+      const prevVer = crRoomMemberVersion(prev);
+      return {
+        ...room,
+        ...(prevVer !== null ? { member_version: prevVer } : {}),
+        ...(typeof prev.legacy_scene === 'boolean' ? { legacy_scene: prev.legacy_scene } : {}),
+        ...(Array.isArray(prev.current_speakers) ? { current_speakers: prev.current_speakers } : {}),
+        ...(Array.isArray(prev.resident_effort_routes) ? { resident_effort_routes: prev.resident_effort_routes } : {}),
+        ...(typeof prev.aion_model === 'string' ? { aion_model: prev.aion_model } : {}),
+        ...(typeof prev.connor_model === 'string' ? { connor_model: prev.connor_model } : {}),
+      };
+    }
+    return room;
+  });
+}
+function crSyncRoomMembersState(roomId, data, options = {}) {
+  if (!roomId || !data) return false;
+  const existing = (currentRoom?.id === roomId ? currentRoom : null)
+    || (Array.isArray(rooms) ? rooms.find(r => r.id === roomId) : null);
+  // 任何来源（含本地 markMutation 与远端 WS）都不得用较低 member_version 回滚已前进的权威状态。
+  if (crIsStaleRoomState(existing, data)) {
+    return false;
+  }
+  if (options.expectedMutationSeq !== undefined
+      && crGetRoomMutationSeq(roomId) !== options.expectedMutationSeq) {
+    return false;
+  }
+  if (options.markMutation) {
+    crRoomMutationSeq[roomId] = ++crRoomSyncSeq;
+  }
+  const patch = {};
+  const ver = crRoomMemberVersion(data);
+  if (ver !== null) patch.member_version = ver;
+  if (typeof data.legacy_scene === 'boolean') patch.legacy_scene = data.legacy_scene;
+  if (Array.isArray(data.current_speakers)) patch.current_speakers = data.current_speakers;
+  if (Array.isArray(data.resident_effort_routes)) patch.resident_effort_routes = data.resident_effort_routes;
+  if (data.group_options) patch.group_options = data.group_options;
+  if (typeof data.aion_model === 'string') patch.aion_model = data.aion_model;
+  if (typeof data.connor_model === 'string') patch.connor_model = data.connor_model;
+  if (options.fullRoom) {
+    if (data.title != null) patch.title = data.title;
+    if (Array.isArray(data.members)) patch.members = data.members;
+    if (typeof data.include_cross_messages === 'boolean') patch.include_cross_messages = data.include_cross_messages;
+    if (typeof data.include_peer_dm === 'boolean') patch.include_peer_dm = data.include_peer_dm;
+    if (typeof data.context_limit === 'number') patch.context_limit = data.context_limit;
+    if (typeof data.context_minutes === 'number') patch.context_minutes = data.context_minutes;
+    if (typeof data.ai_chat_rounds === 'number') patch.ai_chat_rounds = data.ai_chat_rounds;
+    if (typeof data.steward === 'boolean') patch.steward = data.steward;
+    if (data.reasoning_effort !== undefined) patch.reasoning_effort = data.reasoning_effort;
+    if (data.ai302_effort !== undefined) patch.ai302_effort = data.ai302_effort;
+  }
+  if (Array.isArray(rooms)) {
+    rooms = rooms.map(r => r.id === roomId ? { ...r, ...patch } : r);
+  }
+  // 即使更新针对非当前窗口，也同步刷新其设置缓存，避免切回打开设置时旧缓存倒灌。
+  if (options.updateSnapshot !== false
+      && typeof crLoadSettingsSnapshot === 'function'
+      && typeof crSaveSettingsSnapshot === 'function') {
+    const cached = crLoadSettingsSnapshot(roomId);
+    if (cached?.room && !crIsStaleRoomState(cached.room, patch)) {
+      crSaveSettingsSnapshot({ ...cached.room, ...patch }, cached.config || crCurrentSettingsConfig());
+    }
+  }
+  if (currentRoom?.id !== roomId) return true;
+  const prevFullAccess = typeof crRoomAccess !== 'function' || crRoomAccess(currentRoom) === 'full';
+  currentRoom = { ...currentRoom, ...patch };
+  if (patch.title != null && typeof roomTitleEl !== 'undefined' && roomTitleEl) {
+    roomTitleEl.textContent = currentRoom.title;
+  }
+  const isFullAccess = typeof crRoomAccess !== 'function' || crRoomAccess(currentRoom) === 'full';
+  const canSyncSelects = !!options.syncModelSelects || !crSettingsDirtyAt;
+  const settingsOpen = typeof document !== 'undefined'
+    && !!document.getElementById('settingsOverlay')?.classList.contains('active');
+  if (isFullAccess && canSyncSelects) {
+    if (typeof data.aion_model === 'string') {
+      chatroomModel = data.aion_model || chatroomDefaultModel || chatroomModel;
+      const aionSel = typeof document !== 'undefined' ? document.getElementById('setAionModel') : null;
+      if (aionSel) aionSel.innerHTML = renderModelOptions(chatroomModel);
+    }
+    if (typeof data.connor_model === 'string') {
+      chatroomConnorModel = data.connor_model || chatroomDefaultConnorModel || chatroomConnorModel;
+      const connorSel = typeof document !== 'undefined' ? document.getElementById('setConnorModel') : null;
+      if (connorSel) connorSel.innerHTML = renderModelOptions(chatroomConnorModel);
+    }
+  }
+  if (typeof crApplyRoomAccess === 'function') crApplyRoomAccess();
+  if (typeof updateHeaderActions === 'function') updateHeaderActions();
+  if (settingsOpen) {
+    const replyOrderField = document.getElementById('fieldReplyOrder');
+    if (replyOrderField) {
+      replyOrderField.style.display = (currentRoom.type === 'connor_1v1' || !isFullAccess) ? 'none' : '';
+    }
+    if (options.refreshEffort !== false && typeof crModelEffort === 'function') {
+      crModelEffort(false, currentRoom);
+    }
+  } else if (options.refreshEffort !== false && options.syncModelSelects && typeof crModelEffort === 'function') {
+    crModelEffort(false, currentRoom);
+  }
+  // 传统群聊扩员为非 legacy_scene 时立即停止并释放环境侦听，避免继续采集或提交环境音频。
+  if (typeof crAmbientSyncRunning === 'function') {
+    const ambientRunning = !isFullAccess && (
+      (typeof crAmbientIsCapturing === 'function' && crAmbientIsCapturing())
+      || (typeof crAmbientOwned !== 'undefined' && crAmbientOwned)
+    );
+    if (prevFullAccess !== isFullAccess || ambientRunning) {
+      crAmbientSyncRunning().catch(() => {});
+    }
+  }
+  return true;
+}
 
 function crIsAnonymousSender(sender) {
   return typeof sender === 'string' && sender.startsWith('anon:');
@@ -1329,7 +1481,9 @@ function crAmbientOwnerLabel(listener = crAmbientOwner) {
 }
 
 function crAmbientDesired() {
-  return !crPeerDmSelected && crAmbientVoiceEnabled && crAmbientLocalArmed && currentRoom && currentRoom.type === 'group';
+  return !crPeerDmSelected && crAmbientVoiceEnabled && crAmbientLocalArmed
+    && !!currentRoom && currentRoom.type === 'group'
+    && (typeof crRoomAccess !== 'function' || crRoomAccess(currentRoom) === 'full');
 }
 
 function crAmbientIsCapturing() {
@@ -1353,7 +1507,7 @@ function crAmbientApplyListenerState(listener) {
   }
   if (!active) {
     crAmbientOwned = false;
-    if (crAmbientVoiceEnabled && crAmbientLocalArmed && currentRoom?.type === 'group') {
+    if (crAmbientDesired()) {
       crAmbientSyncRunning();
     } else if (crAmbientVoiceEnabled && !crAmbientLocalArmed) {
       crAmbientSetStatus('本端未开启', 'warn');
@@ -1382,7 +1536,7 @@ async function crAmbientClaim(takeover = false) {
     if (result.claimed) {
       crAmbientOwner = result.listener;
       crAmbientOwned = true;
-      if (crPeerDmSelected) {
+      if (!crAmbientDesired()) {
         await crAmbientRelease();
         return false;
       }
@@ -1647,7 +1801,8 @@ async function crAmbientSyncRunning(options = {}) {
     crAmbientUpdateToggleView();
     return;
   }
-  if (crPeerDmSelected || !currentRoom || currentRoom.type !== 'group') {
+  if (crPeerDmSelected || !currentRoom || currentRoom.type !== 'group'
+      || (typeof crRoomAccess === 'function' && crRoomAccess(currentRoom) !== 'full')) {
     await crAmbientRelease();
     crAmbientStop(false);
     crAmbientSetStatus('切到群聊后生效', 'warn');
@@ -1681,7 +1836,7 @@ async function crAmbientStart() {
     crAmbientStream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
-    if (_crVoiceRecording || _crVoiceFinishing) {
+    if (_crVoiceRecording || _crVoiceFinishing || !crAmbientCanRun()) {
       crAmbientStream.getTracks().forEach(track => track.stop());
       crAmbientStream = null;
       return;
@@ -1923,6 +2078,7 @@ async function crAmbientHandleBlob(blob, duration) {
   if (!crAmbientCanRun() || duration < 0.55 || !blob || blob.size < 800) return;
   crAmbientSetStatus('识别中', 'on');
   const text = await crAmbientTranscribe(blob);
+  if (!crAmbientCanRun()) return;
   if (!text) {
     crAmbientSetStatus('侦听中', 'on');
     return;
@@ -2018,7 +2174,9 @@ async function crAmbientHandleTranscript(text) {
 }
 
 async function crAmbientEvaluate(transcript, forced) {
-  if (crPeerDmSelected || !currentRoom || currentRoom.type !== 'group' || crAmbientEvaluating) return;
+  if (crPeerDmSelected || !currentRoom || currentRoom.type !== 'group'
+      || (typeof crRoomAccess === 'function' && crRoomAccess(currentRoom) !== 'full')
+      || crAmbientEvaluating) return;
   if (!crAmbientOwned) {
     crAmbientSetStatus('等待接管', 'warn');
     return;
@@ -3087,11 +3245,13 @@ function renderModelOptions(selected) {
 
 function updateHeaderActions() {
   const isGroup = currentRoom && currentRoom.type === 'group';
-  const manualMode = isGroup && chatroomReplyOrder === 'manual';
+  const isLegacyFull = typeof crRoomAccess !== 'function' || crRoomAccess(currentRoom) === 'full';
+  const manualMode = isGroup && isLegacyFull && chatroomReplyOrder === 'manual';
   const anonActive = !!(isGroup && currentRoom?.group_options?.anonymous?.active);
+  const speakers = Array.isArray(currentRoom?.current_speakers) ? currentRoom.current_speakers.map(m => m?.id) : null;
   if (aiChatBtn) aiChatBtn.style.display = isGroup ? '' : 'none';
-  if (replyAionBtn) replyAionBtn.style.display = (manualMode && !anonActive) ? '' : 'none';
-  if (replyConnorBtn) replyConnorBtn.style.display = (manualMode && !anonActive) ? '' : 'none';
+  if (replyAionBtn) replyAionBtn.style.display = (manualMode && !anonActive && (!speakers || speakers.includes('aion'))) ? '' : 'none';
+  if (replyConnorBtn) replyConnorBtn.style.display = (manualMode && !anonActive && (!speakers || speakers.includes('connor'))) ? '' : 'none';
   const reflectItem = document.getElementById('gcReflectPlusMenuItem');
   if (reflectItem) reflectItem.style.display = isGroup ? '' : 'none';
   if (typeof window !== 'undefined') window.GroupChatUpgrade?.syncRoomBanner?.(currentRoom);
@@ -3102,13 +3262,20 @@ function updateHeaderActions() {
 // ══════════════════════════════════════════════════
 
 async function loadRooms() {
-  rooms = await api('/rooms');
-  for (const room of rooms) crRememberResidentNames(room.members);
-  if (currentRoom) {
-    const matched = rooms.find(r => r.id === currentRoom.id);
-    if (matched) {
-      currentRoom = matched;
-      if (typeof roomTitleEl !== 'undefined' && roomTitleEl && matched.title) roomTitleEl.textContent = matched.title;
+  const startedSeqs = typeof crRoomMutationSeq !== 'undefined' ? { ...crRoomMutationSeq } : {};
+  const fetched = await api('/rooms');
+  for (const room of fetched) crRememberResidentNames(room.members);
+  rooms = typeof crMergeFetchedRooms === 'function' ? crMergeFetchedRooms(fetched, startedSeqs) : fetched;
+  for (const room of rooms) {
+    if (typeof crSyncRoomMembersState === 'function') {
+      crSyncRoomMembersState(room.id, room, {
+        syncModelSelects: false,
+        fullRoom: true,
+        expectedMutationSeq: startedSeqs[room.id] || 0,
+      });
+    } else if (currentRoom?.id === room.id) {
+      currentRoom = room;
+      if (typeof roomTitleEl !== 'undefined' && roomTitleEl && room.title) roomTitleEl.textContent = room.title;
     }
   }
   renderRoomList();
@@ -3126,15 +3293,15 @@ function crToggleStewardMode() {
   toast(crRecordOnly() ? '只保存，不回复' : '管家会回复');
 }
 
-function crApplyRoomAccess() {
+function crApplyRoomAccess(room = currentRoom) {
   const mode = document.getElementById('stewardMode');
   if (mode) {
-    mode.hidden = !currentRoom?.steward;
+    mode.hidden = !room?.steward;
     mode.textContent = crRecordOnly() ? '记一笔' : '问管家';
     mode.setAttribute('aria-pressed', String(crRecordOnly()));
     mode.title = crRecordOnly() ? '切换到问管家' : '切换到记一笔';
   }
-  document.body.dataset.roomAccess = crRoomAccess(currentRoom);
+  document.body.dataset.roomAccess = crRoomAccess(room);
 }
 
 let activeTab = 'group';
@@ -3534,21 +3701,21 @@ async function refreshCurrentChatroomFromServer(options = {}) {
   const roomId = currentRoom.id;
   const messagePromise = crFetchRoomMessages(options);
   const load = crRoomMessageLoad;
+  const startedSeqs = typeof crRoomMutationSeq !== 'undefined' ? { ...crRoomMutationSeq } : {};
   api('/rooms', { cache: 'no-store' }).then(result => {
     if (currentRoom?.id === roomId && load.generation === crRoomMessageGeneration) {
-      rooms = result;
-      const room = rooms.find(r => r.id === roomId);
-      if (room) {
-        currentRoom = room;
-        crRememberResidentNames(room.members);
-        crApplyRoomAccess();
-        roomTitleEl.textContent = room.title;
-        if (activeTab !== room.type) switchTab(room.type);
-        else renderRoomList();
-        updateHeaderActions();
-      } else {
-        renderRoomList();
+      rooms = crMergeFetchedRooms(result, startedSeqs);
+      for (const item of rooms) {
+        crRememberResidentNames(item.members);
+        crSyncRoomMembersState(item.id, item, {
+          syncModelSelects: false,
+          fullRoom: true,
+          expectedMutationSeq: startedSeqs[item.id] || 0,
+        });
       }
+      const room = rooms.find(r => r.id === roomId);
+      if (room && activeTab !== room.type) switchTab(room.type);
+      else renderRoomList();
     }
   }).catch(e => console.warn('[chatroom] refresh rooms failed:', e));
   return messagePromise;
@@ -4118,9 +4285,13 @@ function crDirectPartner(room = currentRoom) {
   return partner?.id || 'connor';
 }
 
-// 新居民单聊只开放聊天（与服务端的缩减范围一致）；群聊与 Lumi 单聊保持原样。
+// 权限边界统一复用后端 resident_runtime.legacy_scene() 投影：
+// 含任意新居民的房间（单聊、扩员群聊、纯新居民群聊）统一走 chat 档，不按原两人全权限渲染。
 function crRoomAccess(room = currentRoom) {
-  return crIsResident(crDirectPartner(room)) ? 'chat' : 'full';
+  if (!room) return 'full';
+  if (typeof room.legacy_scene === 'boolean') return room.legacy_scene ? 'full' : 'chat';
+  const participants = [...(room.current_speakers || []), ...(room.members || [])];
+  return participants.some(member => member && crIsResident(member.id)) ? 'chat' : 'full';
 }
 
 // Android 离线聊天副本目前只识别原两人的发送者标识与房型投影；含新居民的房间不写入离线副本，避免离线时认错人。
@@ -5989,7 +6160,7 @@ function crModelEffort(reset = false, room = typeof currentRoom !== 'undefined' 
       ? ['setConnorModel']
       : ['setAionModel', 'setConnorModel'].filter(id => !speakers || speakers.includes(id === 'setAionModel' ? 'aion' : 'connor'))
   );
-  const residentRoutes = Array.isArray(room?.resident_effort_routes) ? room.resident_effort_routes : [];
+  const residentRoutes = chatOnly && Array.isArray(room?.resident_effort_routes) ? room.resident_effort_routes : [];
   const modelKeys = [...ids.map(id => document.getElementById(id)?.value), ...residentRoutes].filter(Boolean);
   const rows = modelKeys.map(key => chatroomModels.find(m => m.key === key));
   const native = rows.find(m => m?.provider === '302.ai');
@@ -6007,6 +6178,10 @@ function crModelEffort(reset = false, room = typeof currentRoom !== 'undefined' 
 
 function crPopulateSettings(room, cfg = {}) {
   if (!room) return;
+  // 只按传入房间渲染面板，不借此回写 currentRoom（防止旧本地缓存覆盖权威房间状态）。
+  if (typeof crApplyRoomAccess === 'function' && typeof currentRoom !== 'undefined' && currentRoom?.id === room.id) {
+    crApplyRoomAccess(room);
+  }
   applyChatroomNames(cfg);
   if (cfg.tts_enabled !== undefined) crTtsEnabled = !!cfg.tts_enabled;
   if (cfg.tts_aion_voice !== undefined) crTtsAionVoice = cfg.tts_aion_voice || '';
@@ -6040,9 +6215,10 @@ function crPopulateSettings(room, cfg = {}) {
   updateHeaderActions();
 
   const isConnor1v1 = room.type === 'connor_1v1';
+  const isFullAccess = typeof crRoomAccess !== 'function' || crRoomAccess(room) === 'full';
   document.getElementById('settingsOverlay').classList.toggle('is-private-room', isConnor1v1);
   document.getElementById('fieldAiRounds').style.display = isConnor1v1 ? 'none' : '';
-  document.getElementById('fieldReplyOrder').style.display = isConnor1v1 ? 'none' : '';
+  document.getElementById('fieldReplyOrder').style.display = (isConnor1v1 || !isFullAccess) ? 'none' : '';
   document.getElementById('fieldAionModel').style.display = isConnor1v1 ? 'none' : '';
   document.getElementById('setAi302Effort').dataset.windowEffort = cfg.ai302_effort || '';
   crModelEffort(true, room);
@@ -6078,21 +6254,49 @@ async function openSettings() {
   });
   crSyncIntimacy(roomId);
   const cached = crLoadSettingsSnapshot(roomId);
-  const syncResidentEffortRoutes = room => {
-    if (Array.isArray(room?.resident_effort_routes)) {
-      currentRoom.resident_effort_routes = room.resident_effort_routes;
-    }
-  };
-  syncResidentEffortRoutes(cached?.room);
-  crPopulateSettings(cached?.room || currentRoom, cached?.config || crCurrentSettingsConfig());
+  const openMutationSeq = typeof crGetRoomMutationSeq === 'function' ? crGetRoomMutationSeq(roomId) : undefined;
+  const previewRoom = cached?.room
+    ? (typeof crMergeCachedSettingsRoom === 'function'
+      ? crMergeCachedSettingsRoom(cached.room, currentRoom)
+      : { ...cached.room, ...currentRoom })
+    : currentRoom;
+  crPopulateSettings(previewRoom, cached?.config || crCurrentSettingsConfig());
   crLoadTTSVoices(); // 音色慢也不阻塞主要设置。
   if (!chatroomModels.length) fetchChatroomModels().catch(e => toast(e.message || '模型列表刷新失败'));
 
   try {
     const result = await api(`/rooms/${roomId}/settings`, { timeoutMs: 10000 });
     if (crSettingsLoadingRoomId !== roomId || currentRoom?.id !== roomId) return;
+    const applied = typeof crSyncRoomMembersState === 'function'
+      ? crSyncRoomMembersState(roomId, result.room, {
+          syncModelSelects: false,
+          fullRoom: true,
+          expectedMutationSeq: openMutationSeq,
+          refreshEffort: false,
+          updateSnapshot: false,
+        })
+      : (() => {
+          if (result.room) {
+            if (typeof result.room.legacy_scene === 'boolean') currentRoom.legacy_scene = result.room.legacy_scene;
+            if (Array.isArray(result.room.current_speakers)) currentRoom.current_speakers = result.room.current_speakers;
+            if (Array.isArray(result.room.resident_effort_routes)) {
+              currentRoom.resident_effort_routes = result.room.resident_effort_routes;
+            }
+          }
+          return true;
+        })();
+    if (!applied) {
+      const effortEl302 = document.getElementById('setAi302Effort');
+      if (effortEl302 && !effortEl302.dataset.windowEffort && result.config?.ai302_effort) {
+        effortEl302.dataset.windowEffort = result.config.ai302_effort;
+        if (!crSettingsDirtyAt && effortEl302.value === effortEl302.dataset.initial) {
+          effortEl302.value = effortEl302.dataset.initial = result.config.ai302_effort;
+        }
+      }
+      crModelEffort(false, currentRoom);
+      return;
+    }
     crSaveSettingsSnapshot(result.room, result.config);
-    syncResidentEffortRoutes(result.room);
     if (!crSettingsDirtyAt || crSettingsDirtyAt <= openStartedAt) {
       crPopulateSettings(result.room, result.config);
     } else {
@@ -6100,7 +6304,7 @@ async function openSettings() {
       if (effortEl302 && !effortEl302.dataset.windowEffort && result.config?.ai302_effort) {
         effortEl302.dataset.windowEffort = result.config.ai302_effort;
       }
-      crModelEffort(false, result.room);
+      crModelEffort(false, currentRoom);
     }
   } catch(e) {
     if (!cached) toast(e.message || '设置刷新失败，当前显示本地值');
@@ -6412,6 +6616,7 @@ async function crSavePersona(options = {}) {
 async function saveSettings() {
   if (!currentRoom) return;
   const roomId = currentRoom.id;
+  const saveMutationSeq = typeof crGetRoomMutationSeq === 'function' ? crGetRoomMutationSeq(roomId) : undefined;
   const btn = document.getElementById('saveSettingsBtn');
   const oldText = btn?.textContent || '保存';
   if (btn) { btn.disabled = true; btn.textContent = '保存中...'; }
@@ -6431,7 +6636,7 @@ async function saveSettings() {
     next302.fable_cache = cache.value;
   const nextCodexVerbosity = document.getElementById('setCodexVerbosity')?.value || '';
   const ambient = crAmbientReadInputs();
-  const chatOnly = crRoomAccess(currentRoom) === 'chat';
+  const chatOnly = typeof crRoomAccess === 'function' && crRoomAccess(currentRoom) === 'chat';
   const contextLimit = parseInt(document.getElementById('setContextLimit').value) || 30;
   const groupUpgradeInputs = (currentRoom?.type === 'group' && typeof window !== 'undefined' && window.GroupChatUpgrade?.readGroupSettingsInputs)
     ? window.GroupChatUpgrade.readGroupSettingsInputs()
@@ -6460,11 +6665,40 @@ async function saveSettings() {
   let result;
   const commitRoomState = () => {
     if (!result) return;
-    currentRoom = { ...currentRoom, ...(result.room || {}), context_limit: result.room?.context_limit || payload.context_limit };
-    rooms = rooms.map(room => room.id === roomId ? { ...room, ...currentRoom } : room);
-    roomTitleEl.textContent = currentRoom.title;
+    const nextRoom = {
+      ...(result.room || {}),
+      context_limit: result.room?.context_limit || payload.context_limit,
+    };
+    if (typeof crSyncRoomMembersState === 'function') {
+      const applied = crSyncRoomMembersState(roomId, nextRoom, {
+        syncModelSelects: false,
+        fullRoom: true,
+        expectedMutationSeq: saveMutationSeq,
+        markMutation: true,
+        updateSnapshot: false,
+      });
+      if (!applied) {
+        // 保存期间若已有更新的成员/线路变动，仅落盘本次非成员类本地字段，绝不回滚权限与成员线路投影。
+        const safeFields = { context_limit: nextRoom.context_limit };
+        if (typeof nextRoom.ai_chat_rounds === 'number') safeFields.ai_chat_rounds = nextRoom.ai_chat_rounds;
+        if (nextRoom.reasoning_effort !== undefined) safeFields.reasoning_effort = nextRoom.reasoning_effort;
+        if (nextRoom.ai302_effort !== undefined) safeFields.ai302_effort = nextRoom.ai302_effort;
+        rooms = rooms.map(room => room.id === roomId ? { ...room, ...safeFields } : room);
+        if (currentRoom?.id === roomId) currentRoom = { ...currentRoom, ...safeFields };
+      }
+      const latest = (currentRoom?.id === roomId ? currentRoom : rooms.find(r => r.id === roomId)) || nextRoom;
+      crSaveSettingsSnapshot(latest, result.config || payload);
+    } else {
+      if (currentRoom?.id === roomId) {
+        currentRoom = { ...currentRoom, ...nextRoom };
+        roomTitleEl.textContent = currentRoom.title;
+      }
+      rooms = rooms.map(room => room.id === roomId ? { ...room, ...nextRoom } : room);
+      if (typeof crApplyRoomAccess === 'function') crApplyRoomAccess();
+      updateHeaderActions();
+      crSaveSettingsSnapshot((currentRoom?.id === roomId ? currentRoom : rooms.find(r => r.id === roomId)) || nextRoom, result.config || payload);
+    }
     renderRoomList();
-    crSaveSettingsSnapshot(currentRoom, result.config || payload);
   };
 
   try {
@@ -7101,19 +7335,22 @@ function crApplySettingsSync(data) {
     updateHeaderActions();
   }
   if (room?.id) {
-    rooms = rooms.map(item => item.id === room.id ? { ...item, ...room } : item);
-    if (currentRoom?.id === room.id) {
-      currentRoom = { ...currentRoom, ...room };
-      roomTitleEl.textContent = currentRoom.title;
-    }
-    crSaveSettingsSnapshot(room, cfg || crCurrentSettingsConfig());
+    const applied = crSyncRoomMembersState(room.id, room, {
+      syncModelSelects: false,
+      fullRoom: true,
+      markMutation: true,
+      refreshEffort: false,
+      updateSnapshot: false,
+    });
+    if (applied) crSaveSettingsSnapshot(room, cfg || crCurrentSettingsConfig());
   } else if (currentRoom && cfg) {
     crSaveSettingsSnapshot(currentRoom, cfg);
   }
   if (document.getElementById('settingsOverlay').classList.contains('active')
       && !crSettingsDirtyAt
       && (!data?.room_id || data.room_id === currentRoom?.id)) {
-    crPopulateSettings(room || currentRoom, cfg || crCurrentSettingsConfig());
+    const viewRoom = (currentRoom?.id && (!room?.id || currentRoom.id === room.id)) ? currentRoom : room;
+    crPopulateSettings(viewRoom, cfg || crCurrentSettingsConfig());
   }
   renderRoomList();
 }
@@ -7370,24 +7607,23 @@ function connectWS() {
           selectRoom(currentRoom.id);
         }
       } else if (data.type === 'chatroom_room_updated' && data.data) {
-        rooms = rooms.map(room => room.id === data.data.id ? { ...room, ...data.data } : room);
-        if (currentRoom?.id === data.data.id) {
-          currentRoom = { ...currentRoom, ...data.data };
-          if (data.data.title != null && typeof roomTitleEl !== 'undefined' && roomTitleEl) {
-            roomTitleEl.textContent = currentRoom.title;
+        const applied = crSyncRoomMembersState(data.data.id, data.data, {
+          syncModelSelects: false,
+          fullRoom: true,
+          markMutation: true,
+        });
+        if (applied && currentRoom?.id === data.data.id
+            && document.getElementById('settingsOverlay')?.classList.contains('active')
+            && !crSettingsDirtyAt) {
+          const crossToggle = document.getElementById('setIncludeCrossMessages');
+          if (crossToggle) crossToggle.checked = currentRoom.include_cross_messages !== false;
+          const peerDmToggle = document.getElementById('setIncludePeerDm');
+          if (peerDmToggle) {
+            peerDmToggle.checked = typeof currentRoom.include_peer_dm === 'boolean'
+              ? currentRoom.include_peer_dm
+              : currentRoom.include_cross_messages !== false;
           }
-          updateHeaderActions();
-          if (document.getElementById('settingsOverlay').classList.contains('active') && !crSettingsDirtyAt) {
-            const crossToggle = document.getElementById('setIncludeCrossMessages');
-            if (crossToggle) crossToggle.checked = currentRoom.include_cross_messages !== false;
-            const peerDmToggle = document.getElementById('setIncludePeerDm');
-            if (peerDmToggle) {
-              peerDmToggle.checked = typeof currentRoom.include_peer_dm === 'boolean'
-                ? currentRoom.include_peer_dm
-                : currentRoom.include_cross_messages !== false;
-            }
-            if (typeof window !== 'undefined') window.GroupChatUpgrade?.renderGroupSettings?.(currentRoom);
-          }
+          if (typeof window !== 'undefined') window.GroupChatUpgrade?.renderGroupSettings?.(currentRoom);
         }
         renderRoomList();
       }

@@ -253,12 +253,25 @@ class SwitchedSourceTests(IsolatedDb):
         other_id = "7f1f6b1e-2d1c-4a5e-9b3c-1e2f3a4b5c6d"
         broken_id = "8f1f6b1e-2d1c-4a5e-9b3c-1e2f3a4b5c6d"
         stints = {
+            r.PRIMARY: SimpleNamespace(member=r.PRIMARY, model="Legacy-Aion-302"),
+            r.COMPANION: SimpleNamespace(member=r.COMPANION, model=""),
             new_id: SimpleNamespace(member=new_id, model="Alias · Override"),
             other_id: SimpleNamespace(member=other_id, model=""),
             broken_id: SimpleNamespace(member=broken_id, model=""),
         }
-        roster = SimpleNamespace(
+        expanded_roster = SimpleNamespace(
+            ids=("user", r.PRIMARY, r.COMPANION, new_id, other_id, broken_id),
             speakers=(r.PRIMARY, r.COMPANION, new_id, other_id, broken_id),
+            stint=lambda member_id: stints[member_id],
+        )
+        pure_new_roster = SimpleNamespace(
+            ids=("user", new_id, other_id, broken_id),
+            speakers=(new_id, other_id, broken_id),
+            stint=lambda member_id: stints[member_id],
+        )
+        legacy_roster = SimpleNamespace(
+            ids=("user", r.PRIMARY, r.COMPANION),
+            speakers=(r.PRIMARY, r.COMPANION),
             stint=lambda member_id: stints[member_id],
         )
         fake_dir = r.Directory([
@@ -271,18 +284,30 @@ class SwitchedSourceTests(IsolatedDb):
         models = {
             "Canonical-Override": {"provider": "siwc", "model": "m1"},
             "Native-302": {"provider": "302.ai", "model": "m2"},
+            "Legacy-Aion-302": {"provider": "302.ai", "model": "m3"},
+            "Hidden-Agy": {"provider": "antigravity_cli", "model": "m4"},
         }
         with (patch.object(r, "DIRECTORY", fake_dir),
               patch.dict(config.MODELS, models, clear=True),
-              patch.dict(config._LEGACY_MODEL_KEY_ALIASES, {"Alias · Override": "Canonical-Override"})):
+              patch.dict(config._LEGACY_MODEL_KEY_ALIASES, {"Alias · Override": "Canonical-Override"}),
+              patch.object(routes, "load_chatroom_config", return_value={"aion_model": "Canonical-Override", "connor_model": "Hidden-Agy"})):
+            # 混合扩员房：岚的有效隔离线路（require_scene_route）与新居民线路一并纳入；Lumi 走了未过隔离核验的 Hidden-Agy 被跳过，不阻塞设置。
             self.assertEqual(
-                routes._resident_effort_routes(roster),
+                routes._resident_effort_routes(expanded_roster),
                 [
-                    resident_runtime.resident_route(roster, new_id),
-                    resident_runtime.resident_route(roster, other_id),
+                    resident_runtime.require_scene_route("Legacy-Aion-302"),
+                    resident_runtime.resident_route(expanded_roster, new_id),
+                    resident_runtime.resident_route(expanded_roster, other_id),
                 ],
             )
-            self.assertEqual(routes._resident_effort_routes(roster), ["Canonical-Override", "Native-302"])
+            self.assertEqual(
+                routes._resident_effort_routes(expanded_roster),
+                ["Legacy-Aion-302", "Canonical-Override", "Native-302"],
+            )
+            # 纯新居民房：仅解析在场新居民有效线路。
+            self.assertEqual(routes._resident_effort_routes(pure_new_roster), ["Canonical-Override", "Native-302"])
+            # 传统原两人房由可见下拉框实时驱动，返回空列表；None 也返回空列表。
+            self.assertEqual(routes._resident_effort_routes(legacy_roster), [])
             self.assertEqual(routes._resident_effort_routes(None), [])
 
     async def test_room_reasoning_effort_reaches_final_provider_for_resident_rooms(self):

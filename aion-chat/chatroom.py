@@ -2041,21 +2041,31 @@ def _direct_note(labels: dict) -> str:
     )
 
 
-async def _recall_anonymous_safe_memories(actor: str, room_id: str, query_text: str, *, limit: int = 5) -> list[dict]:
-    """匿名讨论期间保留每位居民自己的独立记忆召回，仅按权限过滤，不借当前匿名轮反推身份。"""
+async def _recall_scene_safe_memories(
+    actor: str,
+    room_id: str,
+    query_text: str,
+    *,
+    limit: int | None = None,
+) -> list[dict]:
+    """场景安全记忆召回（非匿名扩员群聊、新居民单聊与匿名讨论共用）：
+    仅召回本人记忆并经 memory_audience 受众核对，不带入私聊记忆、他人不可见历史或无精确来源旧记忆。"""
+    if actor not in residents.LEGACY_IDS:
+        import resident_memory
+        if limit is None:
+            return await resident_memory.scene_memories(actor, room_id, query_text)
+        return await resident_memory.scene_memories(actor, room_id, query_text, limit=limit)
     text = str(query_text or "").strip()
     if not text:
         return []
-    if actor not in residents.LEGACY_IDS:
-        import resident_memory
-        return await resident_memory.scene_memories(actor, room_id, text, limit=limit)
+    cap = 5 if limit is None else max(1, int(limit))
     import memory_audience
     if actor == residents.PRIMARY:
-        found = await recall_main_chat_memories(text, top_k=limit * 2)
+        found = await recall_main_chat_memories(text, top_k=cap * 2)
     else:
-        found = await recall_chatroom_memories(text, room_id, residents.COMPANION, top_k=limit * 2, min_results=0)
+        found = await recall_chatroom_memories(text, room_id, residents.COMPANION, top_k=cap * 2, min_results=0)
     admitted = await memory_audience.admit(actor, found, room_id)
-    return admitted[:limit]
+    return admitted[:cap]
 
 
 @timed("scene_context")
@@ -2079,8 +2089,8 @@ async def scene_group_context(
 
     scene 是调用方要回复的房型：群聊写群聊说明、读本房群聊记录；单聊写单聊说明、只读这个单聊房。
     不带跨窗与私聊、全家感知、工具能力、互动玩法和联想；成员默认不补看加入前的历史。
-    非匿名群聊按读者在场区间带入已压缩的本房滚动目录（不越界）；匿名期间只用匿名代号与本房记录，
-    同时保留居民自身人格与独立记忆库召回。返回 (history, digest_result)。
+    所有在场居民均按 memory_audience 受众核对安全召回本人记忆；非匿名群聊另按读者在场区间带入
+    已压缩的本房滚动目录（不越界）；匿名期间只用匿名代号与本房记录，不注入滚动目录。返回 (history, digest_result)。
     """
     import group_anonymous
     import group_room_options as gro
@@ -2137,28 +2147,21 @@ async def scene_group_context(
         latest_user_text=latest_user_text,
         scope_key=f"room:{room_id}:{actor}",
     ) or [])
-    if anon_active:
-        remembered = await _recall_anonymous_safe_memories(actor, room_id, query_text or latest_text)
-        block = context_message(CTX_MEMORY, "[你记得的事]\n" + "\n".join(f"- {m['content']}" for m in remembered)) \
-            if remembered else None
-        if block is not None:
-            data.insert(0, block)
-    else:
-        if actor not in residents.LEGACY_IDS:
-            import resident_memory
-            remembered = await resident_memory.scene_memories(actor, room_id, query_text or latest_user_text)
-            block = context_message(CTX_MEMORY, "[你记得的事]\n" + "\n".join(f"- {m['content']}" for m in remembered)) \
-                if remembered else None
-            if block is not None:
-                data.insert(0, block)
-        if scene == scenes.GROUP and room_id:
-            # 复用本房窗口滚动压缩目录（window_toc 内部已按 _reader_chapter_ids 严格校验本人整段在场）。
-            toc_block, _, _ = await _build_merged_room_background_with_revision(
-                room_id, actor=actor, merged=merged, mem_result={"surfaced_memories": [], "recalled_memories": []},
-            )
-            toc_msg = context_message(CTX_MEMORY, toc_block) if toc_block else None
-            if toc_msg is not None:
-                data.insert(0, toc_msg)
+    recall_query = (query_text or latest_text) if anon_active else (query_text or latest_user_text)
+    recall_limit = 5 if anon_active else None
+    remembered = await _recall_scene_safe_memories(actor, room_id, recall_query, limit=recall_limit)
+    block = context_message(CTX_MEMORY, "[你记得的事]\n" + "\n".join(f"- {m['content']}" for m in remembered)) \
+        if remembered else None
+    if block is not None:
+        data.insert(0, block)
+    if not anon_active and scene == scenes.GROUP and room_id:
+        # 复用本房窗口滚动压缩目录（window_toc 内部已按 _reader_chapter_ids 严格校验本人整段在场）。
+        toc_block, _, _ = await _build_merged_room_background_with_revision(
+            room_id, actor=actor, merged=merged, mem_result={"surfaced_memories": [], "recalled_memories": []},
+        )
+        toc_msg = context_message(CTX_MEMORY, toc_block) if toc_block else None
+        if toc_msg is not None:
+            data.insert(0, toc_msg)
     transcript_note = render_transcript_note()
     if transcript_note is not None:
         timeline_history.insert(0, transcript_note)

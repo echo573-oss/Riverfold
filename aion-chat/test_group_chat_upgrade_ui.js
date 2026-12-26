@@ -229,3 +229,75 @@ test('chatroom.html and chatroom.js wire free grouping, anonymous, independent S
   }
   assert.doesNotMatch(UPGRADE_JS, /\b(?:alert|confirm|prompt)\s*\(/, 'group-chat-upgrade.js must not use native dialogs');
 });
+
+test('member add, remove and route switch forward updated effort routes and legacy_scene to chatroom.js sync', async () => {
+  const room = { id: 'g9', type: 'group', legacy_scene: false };
+  const addSelect = makeElement('gcAddMemberSelect');
+  addSelect.value = 'm2';
+  const els = {
+    gcMembersList: makeElement('gcMembersList'),
+    gcAddMemberSelect: addSelect,
+    gcAddMemberBtn: makeElement('gcAddMemberBtn'),
+    gcAnonymousBanner: makeElement('gcAnonymousBanner'),
+    gcAnonymousBannerInfo: makeElement('gcAnonymousBannerInfo'),
+  };
+  const ctx = loadUpgrade(els);
+  const synced = [];
+  ctx.crGetCurrentRoom = () => room;
+  ctx.crGetChatroomModels = () => [{ key: 'std' }, { key: 'native' }];
+  ctx.crSyncRoomMembersState = (roomId, data, opts) => synced.push({ roomId, data, opts });
+  ctx.loadRooms = async () => {};
+  ctx.aionConfirm = async () => true;
+
+  const responses = [
+    { ok: true, members: [{ id: 'aion', name: '岚', model: 'std' }, { id: 'm2', name: '小满', model: 'native' }], available: [], legacy_scene: false, resident_effort_routes: ['std', 'native'] },
+    { ok: true, members: [{ id: 'aion', name: '岚', model: 'native' }, { id: 'm2', name: '小满', model: 'native' }], available: [], legacy_scene: false, resident_effort_routes: ['native'] },
+    { ok: true, members: [{ id: 'aion', name: '岚', model: 'native' }], available: [], legacy_scene: true, resident_effort_routes: [] },
+  ];
+  ctx.fetch = async () => {
+    const payload = responses.shift();
+    return { ok: true, json: async () => payload };
+  };
+
+  await ctx.GroupChatUpgrade.addSelectedMember();
+  await ctx.GroupChatUpgrade.updateMemberRoute('aion', 'native');
+  await ctx.GroupChatUpgrade.removeMember('m2', '小满');
+
+  assert.equal(synced.length, 3);
+  assert.deepEqual(synced.map(s => s.data.resident_effort_routes), [['std', 'native'], ['native'], []]);
+  assert.deepEqual(synced.map(s => s.data.legacy_scene), [false, false, true]);
+  assert.ok(synced.every(s => s.roomId === 'g9' && s.opts?.syncModelSelects === true && s.opts?.markMutation === true));
+});
+
+test('stale in-flight refreshRoomMembers response is ignored after a newer member route mutation', async () => {
+  const room = { id: 'g10', type: 'group', legacy_scene: false };
+  const els = {
+    gcMembersList: makeElement('gcMembersList'),
+    gcAddMemberSelect: makeElement('gcAddMemberSelect'),
+    gcAddMemberBtn: makeElement('gcAddMemberBtn'),
+  };
+  const ctx = loadUpgrade(els);
+  let mutSeq = 0;
+  const synced = [];
+  let resolveSlowGet;
+  ctx.crGetCurrentRoom = () => room;
+  ctx.crGetChatroomModels = () => [{ key: 'std' }, { key: 'native' }];
+  ctx.crGetRoomMutationSeq = () => mutSeq;
+  ctx.crSyncRoomMembersState = (roomId, data, opts) => {
+    if (opts?.markMutation) mutSeq += 1;
+    synced.push({ roomId, data, opts });
+  };
+  ctx.api = () => new Promise(resolve => { resolveSlowGet = resolve; });
+  ctx.fetch = async () => ({
+    ok: true,
+    json: async () => ({ ok: true, members: [{ id: 'm1', name: '小满', model: 'native' }], available: [], legacy_scene: false, resident_effort_routes: ['native'] }),
+  });
+
+  const slowRefresh = ctx.GroupChatUpgrade.refreshRoomMembers('g10');
+  await ctx.GroupChatUpgrade.updateMemberRoute('m1', 'native');
+  resolveSlowGet({ members: [{ id: 'm1', name: '小满', model: 'std' }], available: [], legacy_scene: false, resident_effort_routes: ['std'] });
+  await slowRefresh;
+
+  assert.equal(synced.length, 1);
+  assert.deepEqual(synced[0].data.resident_effort_routes, ['native']);
+});
