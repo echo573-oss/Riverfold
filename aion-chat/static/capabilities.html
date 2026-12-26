@@ -158,6 +158,15 @@
 #cacl section p { margin:5px 0; color:var(--text2) }
 #cacl input[type=number], #cacl select { width:auto; padding:5px 8px }
 #cacl section { white-space:pre-wrap }
+#externalWidgetCard > :not(summary) { padding: 10px 12px 12px }
+#externalWidgetCard summary { cursor: pointer }
+.ext-widget-form { display: grid; gap: 10px }
+.ext-widget-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
+.ext-widget-target { border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 8px; background: var(--surface2) }
+.ext-widget-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text) }
+.ext-widget-push-box { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 4px; display: grid; gap: 8px }
+.ext-widget-targets-checks { display: flex; flex-wrap: wrap; gap: 12px }
+@media (max-width: 760px) { .ext-widget-row { grid-template-columns: 1fr } }
 </style>
 </head>
 <body>
@@ -223,6 +232,53 @@
       <div class="proactive-card-title">主动陪伴</div>
       <div class="cap-empty">加载中...</div>
     </div>
+    <details class="proactive-card" id="externalWidgetCard">
+      <summary class="proactive-card-title">外部手机桌面小纸条（双机配置与编辑推送）</summary>
+      <form class="ext-widget-form" id="extWidgetForm">
+        <label class="ext-widget-check">
+          <input type="checkbox" id="extWidgetEnabled">
+          启用外部桌面小纸条桥接
+        </label>
+        <div class="ext-widget-row">
+          <input class="form-input" type="text" id="extWidgetUrl" placeholder="独立服务地址（例 http://192.168.3.162:8765）">
+          <input class="form-input" type="password" id="extWidgetToken" placeholder="设备 Bearer Token（不回显）">
+        </div>
+        <div class="ext-widget-row">
+          <select class="form-input" id="extWidgetBg">
+            <option value="translucent">半透明卡片（translucent）</option>
+            <option value="transparent">透明底（transparent）</option>
+            <option value="solid">实色浅底（solid）</option>
+          </select>
+          <button class="cap-action" type="button" id="extWidgetLoadDevices">读取远程已注册设备</button>
+        </div>
+        <div id="extWidgetTargets"></div>
+        <div class="btn-row">
+          <button class="btn-save" type="submit">保存桥接配置</button>
+        </div>
+        <div class="ext-widget-push-box">
+          <div style="font-size:13px;font-weight:700">编辑内容并推送到手机（支持单机 / 双机）</div>
+          <textarea class="form-input" id="extWidgetPushText" rows="2" maxlength="500" placeholder="写一句想发到手机外屏小纸条的话..."></textarea>
+          <select class="form-input" id="extWidgetPushChannel">
+            <option value="widget">频道：我和敏（widget）</option>
+            <option value="widget:aion">频道：岚（widget:aion）</option>
+            <option value="widget:connor">频道：Lumi（widget:connor）</option>
+          </select>
+          <div class="ext-widget-targets-checks" id="extWidgetPushTargets"></div>
+          <div class="btn-row">
+            <button class="cap-action" type="button" id="extWidgetPushBtn">推送短句到已勾选手机</button>
+          </div>
+        </div>
+        <div class="ext-widget-push-box">
+          <div style="font-size:13px;font-weight:700">AI 生成竖屏图片并换锁屏（不动主桌面）</div>
+          <textarea class="form-input" id="extWidgetLockPrompt" rows="2" maxlength="500" placeholder="描述你想让 AI 画的锁屏画面（例：清晨阳光洒在窗台上的小猫，上方天空留白）..."></textarea>
+          <div class="btn-row">
+            <label class="ext-widget-check"><input type="checkbox" id="extWidgetLockSelfie">带主角色自拍锚点</label>
+            <button class="cap-action" type="button" id="extWidgetLockPushBtn">AI 生图并推到已勾选手机锁屏</button>
+          </div>
+        </div>
+        <div class="form-hint" id="extWidgetStatus" role="status"></div>
+      </form>
+    </details>
     <div class="cap-groups" id="capGroups">
       <div class="cap-empty">加载中...</div>
     </div>
@@ -230,6 +286,7 @@
 </div>
 
 <script src="/static/cacl.js?v=20261214-7e878f"></script>
+<script src="/static/external-widget-bridge.js?v=20261226-b92766"></script>
 <script src="/static/theme.js?v=20261222-89673f"></script>
 <script src="/static/common.js?v=20261222-95dba2"></script>
 <script>

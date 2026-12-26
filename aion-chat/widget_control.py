@@ -225,6 +225,8 @@ async def process_widget_control_commands(text: str, actor_id: str) -> str:
     after = await widget_control_store.get_state()
     if after["revision"] != before["revision"]:
         await broadcast_widget_state_changed(after)
+    from external_widget_bridge import process_external_widget_commands
+    cleaned = await process_external_widget_commands(cleaned, actor_id)
     return cleaned
 
 
