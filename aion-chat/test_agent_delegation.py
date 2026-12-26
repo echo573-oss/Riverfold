@@ -425,6 +425,47 @@ class TestAgentDelegationCore(unittest.IsolatedAsyncioTestCase):
             )
             follow_active.assert_not_awaited()
 
+    async def test_delivery_retry_after_commit_does_not_write_a_second_message(self):
+        from autonomy import manager
+        from database import DB_PATH, get_db, init_db
+
+        for path in (config.DATA_DIR, config.DB_PATH, DB_PATH):
+            self.assertTrue(Path(path).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()))
+        await init_db()
+        now = time.time()
+        async with get_db() as db:
+            await db.execute(
+                "INSERT INTO conversations (id,title,model,created_at,updated_at) VALUES (?,?,?,?,?)",
+                ("delivery-retry", "原窗口", "", now, now),
+            )
+            await db.commit()
+        task, _ = self.mgr.create_task(
+            actor="aion", title="待交付", intent="测试断线", source_id="delivery-retry",
+        )
+        with patch.object(dlg, "_is_enabled", return_value=True):
+            self.mgr.poll_next_dispatch()
+            report = self.mgr.receive_report(task["id"], status="done", summary="好了", trigger_review=False)
+            with (
+                patch.object(self.mgr, "_review_with_actor", AsyncMock(return_value={
+                    "decision": "accept", "notify_user": True, "user_message": "已完成。",
+                })),
+                patch.object(manager, "broadcast", AsyncMock(side_effect=OSError("提交后断线"))),
+            ):
+                with self.assertRaises(OSError):
+                    await self.mgr._review_and_finalize(task["id"], report["report_id"])
+            reopened = dlg.AgentDelegationManager(base_dir=self.base_dir, uploads_dir=self.uploads_dir)
+            pending = reopened.get_task(task["id"])
+            self.assertEqual(pending["status"], "delivery_pending")
+            with patch.object(manager, "broadcast", AsyncMock()) as broadcast:
+                await reopened._finish_delivery(pending, report["report_id"])
+                broadcast.assert_not_awaited()
+            self.assertEqual(reopened.get_task(task["id"])["status"], "done")
+        async with get_db() as db:
+            rows = await (await db.execute(
+                "SELECT id, conv_id FROM messages WHERE conv_id=?", ("delivery-retry",),
+            )).fetchall()
+        self.assertEqual([tuple(row) for row in rows], [(f"msg_{task['id']}", "delivery-retry")])
+
     def test_two_mode_cancellation_queued_vs_running(self):
         # 1) 取消排队任务：立即生效，不会被派发
         t_queued, _ = self.mgr.create_task(actor="aion", title="排队任务", intent="写首诗配图")
