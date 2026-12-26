@@ -72,7 +72,7 @@ final class SharedAssetCache {
 
     SharedAssetCache(Context context) {
         this.context = context.getApplicationContext();
-        this.rootDir = new File(this.context.getFilesDir(), "client-assets");
+        this.rootDir = new File(this.context.getFilesDir(), "client-assets" + AcceptanceEndpoint.cacheSuffix(this.context));
         this.objectDir = new File(rootDir, "objects");
         if (!objectDir.exists() && !objectDir.mkdirs()) {
             android.util.Log.w(TAG, "Unable to create persistent asset directory");

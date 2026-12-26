@@ -18,10 +18,19 @@ android {
         targetSdk 34
         versionCode 29
         versionName "1.28"
+        buildConfigField 'boolean', 'AION_ACCEPTANCE', 'false'
         buildConfigField 'String', 'AION_CLOUDFLARE_HOST', "\"${cloudflarePresetHost}\""
     }
 
     buildTypes {
+        acceptance {
+            initWith debug
+            applicationIdSuffix '.acceptance'
+            versionNameSuffix '-acceptance'
+            matchingFallbacks = ['debug']
+            buildConfigField 'boolean', 'AION_ACCEPTANCE', 'true'
+            buildConfigField 'String', 'AION_CLOUDFLARE_HOST', '""'
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'

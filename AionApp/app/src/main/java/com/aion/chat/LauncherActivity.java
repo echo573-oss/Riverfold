@@ -38,6 +38,11 @@ public class LauncherActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        if (BuildConfig.AION_ACCEPTANCE) {
+            showAcceptanceConnection();
+            return;
+        }
+
         boolean forceAddressPicker = getIntent().getBooleanExtra(
                 EXTRA_FORCE_ADDRESS_PICKER, false);
         HomecomingModeStore homecomingMode = new HomecomingModeStore(this);
@@ -139,6 +144,40 @@ public class LauncherActivity extends AppCompatActivity {
         btnOfflineVoice.setOnClickListener(v -> startActivity(new Intent(this, OfflineVoiceActivity.class)));
     }
 
+    private void showAcceptanceConnection() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        EditText address = new EditText(this);
+        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        address.setSingleLine(true);
+        address.setContentDescription("隔离测试地址");
+        address.setText(prefs.getString(KEY_URL, ""));
+        address.setHint("http://127.0.0.1:18083/chat");
+        FrameLayout wrapper = new FrameLayout(this);
+        int padding = Math.round(24 * getResources().getDisplayMetrics().density);
+        wrapper.setPadding(padding, 0, padding, 0);
+        wrapper.addView(address);
+        AlertDialog dialog = new AlertDialog.Builder(this, R.style.Theme_AionChat_Dialog)
+                .setTitle("小家验收")
+                .setMessage("输入已连接的隔离测试地址，不会连接日常小家。")
+                .setView(wrapper)
+                .setPositiveButton("连接", null)
+                .setNegativeButton("退出", (d, w) -> finish())
+                .create();
+        dialog.setOnCancelListener(d -> finish());
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    String url = AcceptanceEndpoint.parse(address.getText().toString());
+                    if (url == null) {
+                        address.setError("请输入 127.0.0.1 的 HTTP 地址，带测试端口（不能用 8080）");
+                        return;
+                    }
+                    prefs.edit().putString(KEY_URL, url).apply();
+                    dialog.dismiss();
+                    launchWebView(url);
+                }));
+        dialog.show();
+    }
+
     private String cloudflareAddress(SharedPreferences prefs) {
         return ConnectionEndpoint.resolveCloudflarePageUrl(
                 prefs.getString(ConnectionEndpoint.PREF_CLOUDFLARE_URL, null),
@@ -226,8 +265,8 @@ public class LauncherActivity extends AppCompatActivity {
 
     private void launchWebView(String url) {
         url = ConnectionEndpoint.normalizePageUrl(url);
-        // 启动前台推送服务
-        startPushService(url);
+        // 验收包只测独立 WebView，不启动手机后台推送。
+        if (!BuildConfig.AION_ACCEPTANCE) startPushService(url);
 
         Intent intent = new Intent(this, WebViewActivity.class);
         intent.putExtra("url", url);

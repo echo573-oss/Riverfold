@@ -167,19 +167,28 @@ public class WebViewActivity extends AppCompatActivity
 
         SharedPreferences launchPrefs =
                 getSharedPreferences("aion_prefs", MODE_PRIVATE);
-        configuredCloudflareUrl = ConnectionEndpoint.resolveCloudflarePageUrl(
-                launchPrefs.getString(ConnectionEndpoint.PREF_CLOUDFLARE_URL, null),
-                BuildConfig.AION_CLOUDFLARE_HOST);
-        pairedLanUrl = ConnectionEndpoint.parseHttpsPageUrl(
-                launchPrefs.getString(ConnectionEndpoint.PREF_LAN_HTTPS_URL, null));
-        String savedUrl = launchPrefs.getString("saved_url", null);
-        android.net.ConnectivityManager connectivity = getSystemService(android.net.ConnectivityManager.class);
-        boolean reopenCached = savedUrl != null && connectivity != null && connectivity.getActiveNetwork() == null;
-        String launchUrl = WebViewLaunchPolicy.resolveUrl(
-                getIntent().getStringExtra("url"),
-                launchPrefs.getBoolean("auto_connect", false) || reopenCached,
-                launchPrefs.getString(
-                        "saved_url", "http://192.168.3.39:8080/chat"));
+        String launchUrl;
+        if (BuildConfig.AION_ACCEPTANCE) {
+            launchUrl = AcceptanceEndpoint.parse(getIntent().getStringExtra("url"));
+            // 不允许旧缓存、日常地址或公开域名配置接管验收入口。
+            if (!AcceptanceEndpoint.sameOrigin(launchPrefs.getString("saved_url", null), launchUrl)) {
+                launchUrl = null;
+            }
+        } else {
+            configuredCloudflareUrl = ConnectionEndpoint.resolveCloudflarePageUrl(
+                    launchPrefs.getString(ConnectionEndpoint.PREF_CLOUDFLARE_URL, null),
+                    BuildConfig.AION_CLOUDFLARE_HOST);
+            pairedLanUrl = ConnectionEndpoint.parseHttpsPageUrl(
+                    launchPrefs.getString(ConnectionEndpoint.PREF_LAN_HTTPS_URL, null));
+            String savedUrl = launchPrefs.getString("saved_url", null);
+            android.net.ConnectivityManager connectivity = getSystemService(android.net.ConnectivityManager.class);
+            boolean reopenCached = savedUrl != null && connectivity != null && connectivity.getActiveNetwork() == null;
+            launchUrl = WebViewLaunchPolicy.resolveUrl(
+                    getIntent().getStringExtra("url"),
+                    launchPrefs.getBoolean("auto_connect", false) || reopenCached,
+                    launchPrefs.getString(
+                            "saved_url", LauncherActivity.URL_HOME));
+        }
         if (launchUrl == null) {
             Intent launcherIntent = new Intent(this, LauncherActivity.class);
             launcherIntent.putExtra(
@@ -188,7 +197,8 @@ public class WebViewActivity extends AppCompatActivity
             finish();
             return;
         }
-        targetUrl = ConnectionEndpoint.normalizePageUrl(launchUrl);
+        targetUrl = BuildConfig.AION_ACCEPTANCE
+                ? WebViewLaunchPolicy.toShellUrl(launchUrl) : ConnectionEndpoint.normalizePageUrl(launchUrl);
         if (targetUrl == null || targetUrl.isEmpty()) {
             targetUrl = "http://192.168.3.39:8080/chat";
         }
@@ -210,12 +220,14 @@ public class WebViewActivity extends AppCompatActivity
         setContentView(webView);
         installOfflineChatBridge();
 
-        AppSupervisionRuntime.start(this);
-        webView.addJavascriptInterface(
-                new AppSupervisionBridge(this, AppSupervisionRuntime.get()),
-                "AionAppSupervision");
-        webView.addJavascriptInterface(new DeviceContextBridge(this), "AionDeviceContext");
-        webView.addJavascriptInterface(new FloatingChatBridge(this), "AionFloatingChat");
+        if (!BuildConfig.AION_ACCEPTANCE) {
+            AppSupervisionRuntime.start(this);
+            webView.addJavascriptInterface(
+                    new AppSupervisionBridge(this, AppSupervisionRuntime.get()),
+                    "AionAppSupervision");
+            webView.addJavascriptInterface(new DeviceContextBridge(this), "AionDeviceContext");
+            webView.addJavascriptInterface(new FloatingChatBridge(this), "AionFloatingChat");
+        }
         privateMemoBridge = new PrivateMemoBridge(this, webView);
         webView.addJavascriptInterface(privateMemoBridge, "AionPrivateMemos");
         ttsAudioBridge = new TtsAudioBridge(this, webView);
@@ -247,63 +259,65 @@ public class WebViewActivity extends AppCompatActivity
         }, "AionStatusBar");
 
         // 手机屏幕监督桥接：用户显式授权后，后台服务可在监控提示音后抓取一帧屏幕。
-        webView.addJavascriptInterface(new Object() {
-            @JavascriptInterface
-            public void requestPermission() {
-                mainHandler.post(() -> {
-                    MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-                    if (mpm == null) {
-                        Toast.makeText(WebViewActivity.this, "此设备不支持屏幕捕获", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    phoneScreenLauncher.launch(mpm.createScreenCaptureIntent());
-                });
-            }
-
-            @JavascriptInterface
-            public void stop() {
-                Intent serviceIntent = new Intent(WebViewActivity.this, AionPushService.class);
-                serviceIntent.putExtra("action", AionPushService.ACTION_STOP_PHONE_SCREEN);
-                startService(serviceIntent);
-                getSharedPreferences("aion_prefs", MODE_PRIVATE)
-                        .edit().putBoolean("phone_screen_supervision", false).apply();
-                mainHandler.post(() -> Toast.makeText(WebViewActivity.this, "手机屏幕监督已关闭", Toast.LENGTH_SHORT).show());
-            }
-
-            @JavascriptInterface
-            public boolean isEnabled() {
-                return getSharedPreferences("aion_prefs", MODE_PRIVATE)
-                        .getBoolean("phone_screen_supervision", false);
-            }
-
-            @JavascriptInterface
-            public void openAccessibilitySettings() {
-                mainHandler.post(() -> {
-                    Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-                    startActivity(intent);
-                    Toast.makeText(WebViewActivity.this,
-                            "请在无障碍里开启 " + getString(R.string.app_name),
-                            Toast.LENGTH_LONG).show();
-                });
-            }
-
-            @JavascriptInterface
-            public boolean isAccessibilityEnabled() {
-                return isAionAccessibilityEnabled();
-            }
-
-            @JavascriptInterface
-            public void testAccessibilityCapture() {
-                Intent serviceIntent = new Intent(WebViewActivity.this, AionPushService.class);
-                serviceIntent.putExtra("action", AionPushService.ACTION_TEST_ACCESSIBILITY_SCREEN);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(serviceIntent);
-                } else {
-                    startService(serviceIntent);
+        if (!BuildConfig.AION_ACCEPTANCE) {
+            webView.addJavascriptInterface(new Object() {
+                @JavascriptInterface
+                public void requestPermission() {
+                    mainHandler.post(() -> {
+                        MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+                        if (mpm == null) {
+                            Toast.makeText(WebViewActivity.this, "此设备不支持屏幕捕获", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        phoneScreenLauncher.launch(mpm.createScreenCaptureIntent());
+                    });
                 }
-                mainHandler.post(() -> Toast.makeText(WebViewActivity.this, "已触发无障碍截图测试", Toast.LENGTH_SHORT).show());
-            }
-        }, "AionPhoneScreen");
+
+                @JavascriptInterface
+                public void stop() {
+                    Intent serviceIntent = new Intent(WebViewActivity.this, AionPushService.class);
+                    serviceIntent.putExtra("action", AionPushService.ACTION_STOP_PHONE_SCREEN);
+                    startService(serviceIntent);
+                    getSharedPreferences("aion_prefs", MODE_PRIVATE)
+                            .edit().putBoolean("phone_screen_supervision", false).apply();
+                    mainHandler.post(() -> Toast.makeText(WebViewActivity.this, "手机屏幕监督已关闭", Toast.LENGTH_SHORT).show());
+                }
+
+                @JavascriptInterface
+                public boolean isEnabled() {
+                    return getSharedPreferences("aion_prefs", MODE_PRIVATE)
+                            .getBoolean("phone_screen_supervision", false);
+                }
+
+                @JavascriptInterface
+                public void openAccessibilitySettings() {
+                    mainHandler.post(() -> {
+                        Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                        startActivity(intent);
+                        Toast.makeText(WebViewActivity.this,
+                                "请在无障碍里开启 " + getString(R.string.app_name),
+                                Toast.LENGTH_LONG).show();
+                    });
+                }
+
+                @JavascriptInterface
+                public boolean isAccessibilityEnabled() {
+                    return isAionAccessibilityEnabled();
+                }
+
+                @JavascriptInterface
+                public void testAccessibilityCapture() {
+                    Intent serviceIntent = new Intent(WebViewActivity.this, AionPushService.class);
+                    serviceIntent.putExtra("action", AionPushService.ACTION_TEST_ACCESSIBILITY_SCREEN);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(serviceIntent);
+                    } else {
+                        startService(serviceIntent);
+                    }
+                    mainHandler.post(() -> Toast.makeText(WebViewActivity.this, "已触发无障碍截图测试", Toast.LENGTH_SHORT).show());
+                }
+            }, "AionPhoneScreen");
+        }
 
         // 原生麦克风桥接（绕过 getUserMedia 的 HTTPS 限制）
         AudioBridge audioBridge = new AudioBridge(webView);
@@ -468,6 +482,12 @@ public class WebViewActivity extends AppCompatActivity
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 String requestUrl = request.getUrl().toString();
+                if (BuildConfig.AION_ACCEPTANCE
+                        && ("http".equals(request.getUrl().getScheme()) || "https".equals(request.getUrl().getScheme()))
+                        && !AcceptanceEndpoint.sameOrigin(targetUrl, requestUrl)) {
+                    return new WebResourceResponse("text/plain", "UTF-8",
+                            new java.io.ByteArrayInputStream(new byte[0]));
+                }
                 boolean offlineMode = isDeviceOffline() || preferCachedMainDocument;
                 // 内网配对的顶层页面在线时要向服务器确认，别让缓存盖住首次配对或撤销提示；离线时回退本机已验证副本。
                 if (!offlineMode && request.isForMainFrame() && ConnectionEndpoint.isPairedLanUrl(targetUrl, pairedLanUrl)
@@ -510,7 +530,7 @@ public class WebViewActivity extends AppCompatActivity
                     pageLoaded = true;
                     retryCount = 0;
                     // 页面加载成功后，延迟请求权限（串行，不阻塞页面）
-                    if (!permissionsRequested) {
+                    if (!BuildConfig.AION_ACCEPTANCE && !permissionsRequested) {
                         permissionsRequested = true;
                         mainHandler.postDelayed(() -> requestPermissionsSequentially(0), 1500);
                     }
@@ -684,6 +704,7 @@ public class WebViewActivity extends AppCompatActivity
 
     private boolean handleExternalNavigation(Uri uri) {
         if (uri == null) return false;
+        if (BuildConfig.AION_ACCEPTANCE) return !AcceptanceEndpoint.sameOrigin(targetUrl, uri.toString());
         if (isAllowedInWebViewHost(uri.getHost())) {
             return false;
         }
@@ -698,6 +719,10 @@ public class WebViewActivity extends AppCompatActivity
             uri = Uri.parse(url);
         } catch (Exception e) {
             return false;
+        }
+        if (BuildConfig.AION_ACCEPTANCE) {
+            if (AcceptanceEndpoint.sameOrigin(targetUrl, url)) webView.loadUrl(url);
+            return true;
         }
         if (isAllowedInWebViewHost(uri.getHost())) {
             webView.loadUrl(uri.toString());
@@ -979,6 +1004,15 @@ public class WebViewActivity extends AppCompatActivity
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (BuildConfig.AION_ACCEPTANCE) {
+            String requested = intent.getStringExtra("url");
+            if (AcceptanceEndpoint.sameOrigin(
+                    getSharedPreferences("aion_prefs", MODE_PRIVATE).getString("saved_url", null), requested)) {
+                setIntent(intent);
+                recreate();
+            }
+            return;
+        }
         if (openOfflineShortcut(intent.getAction())) return;
         String destination = StewardReminder.destination(targetUrl, intent.getStringExtra(StewardReminder.EXTRA));
         if (destination != null && webView != null) {
@@ -1142,7 +1176,7 @@ public class WebViewActivity extends AppCompatActivity
                     "window.onAionAppForegroundChanged?.(true)", null);
         }
         if (privateMemoBridge != null) privateMemoBridge.sync();
-        WidgetStateSyncClient.sync(this);
+        if (!BuildConfig.AION_ACCEPTANCE) WidgetStateSyncClient.sync(this);
         maybeRefreshClientAssets(false);
     }
 
@@ -1218,6 +1252,7 @@ public class WebViewActivity extends AppCompatActivity
     }
 
     private void notifyServiceForeground(boolean active) {
+        if (BuildConfig.AION_ACCEPTANCE) return;
         Intent intent = new Intent(this, AionPushService.class);
         intent.putExtra("action", PushServiceStartPolicy.ACTION_SET_FOREGROUND);
         intent.putExtra("active", active);
@@ -1226,6 +1261,7 @@ public class WebViewActivity extends AppCompatActivity
     }
 
     private void startPushService(String url) {
+        if (BuildConfig.AION_ACCEPTANCE) return;
         Intent serviceIntent = new Intent(this, AionPushService.class);
         serviceIntent.putExtra("url", url);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

@@ -1,6 +1,5 @@
-// 真机（现役小家 APK 的 WebView）聊天页前后对照与折叠屏烟测。
-// 隔离：手机经 adb reverse 只访问本机临时端口；页面与接口全是合成数据。不装包、不卸载、不清数据、不改系统设置，
-// 结束后移除端口转发，并按桌面图标方式重新打开小家（按它自己保存的地址连回平时的服务）。
+// 真机验收包的 WebView 聊天页前后对照与折叠屏烟测。
+// 操作者在验收包打开指定地址；脚本只做 USB 转发、读取状态和截图，不启动或切换任何 APK。
 //
 // node scripts/device-visual/chat-device-diff.js --before origin/main [--after <目录或提交>] [--out <目录>] [--only <场景正则>] [--serial <设备>]
 // node scripts/device-visual/chat-device-diff.js --fold-watch lan-dark [--changes 2] [--after ...]
@@ -21,12 +20,18 @@ const OUT = opts.out || fx.defaultOut('device');
 fs.mkdirSync(OUT, { recursive: true });
 const ADB = fx.findAdb();
 const PORT = Number(opts.port);
-const PKG = 'com.aion.chat';
+const PKG = 'com.aion.chat.acceptance';
+if (!Number.isInteger(PORT) || PORT < 1024 || PORT > 65535 || PORT === 8080) {
+  throw new Error('请选择非 8080 的测试端口（1024–65535）');
+}
+const waitMs = Number(opts.wait) * 1000;
+if (!Number.isFinite(waitMs) || waitMs <= 0) throw new Error('--wait 必须是大于 0 的秒数');
 const adb = (...args) => execFileSync(ADB, [...(opts.serial ? ['-s', opts.serial] : []), ...args], { timeout: 60000, maxBuffer: 64 * 1024 * 1024 });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 let state = { root: BEFORE, scene: null };
 let lastReport = null;
+let loadId = 0;
 
 // 页面加载后：设主题 → 按场景加状态/组件/弹层 → 暂停动画 → 回报视口、输入框位置与实际加载的样式表。
 const SCENE_SCRIPT = scene => `<script>
@@ -45,7 +50,7 @@ window.addEventListener('load', () => setTimeout(async () => {
     const input = document.getElementById('input');
     const r = input ? input.getBoundingClientRect() : null;
     const sheets = [...document.styleSheets].map(s => s.href || '').filter(Boolean).map(h => { const u = new URL(h); return u.pathname + u.search; });
-    fetch('/report', { method: 'POST', body: JSON.stringify({ dpr: devicePixelRatio, w: innerWidth, h: innerHeight, sheets,
+    fetch('/report', { method: 'POST', body: JSON.stringify({ loadId: new URLSearchParams(location.search).get('visual'), dpr: devicePixelRatio, w: innerWidth, h: innerHeight, sheets,
       scrollW: document.documentElement.scrollWidth, input: r && { x: r.x, y: r.y, w: r.width, h: r.height } }) });
   };
   report();
@@ -99,16 +104,25 @@ function checkPair(scene, entry) {
 
 const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.woff2': 'font/woff2', '.json': 'application/json' };
 const server = http.createServer((req, res) => {
-  const p = new URL(req.url, 'http://127.0.0.1').pathname;
+  const url = new URL(req.url, 'http://127.0.0.1');
+  const p = url.pathname;
   const send = (status, body, type) => { res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' }); res.end(body); };
   if (req.method === 'POST' && p === '/report') {
     let body = '';
     req.on('data', c => { body += c; });
-    req.on('end', () => { try { lastReport = JSON.parse(body); } catch (_) {} send(200, '{}', 'application/json'); });
+    req.on('end', () => {
+      try {
+        const report = JSON.parse(body);
+        if (report.loadId === String(loadId)) lastReport = report;
+      } catch (_) {}
+      send(200, '{}', 'application/json');
+    });
     return;
   }
   if (req.method === 'POST') return send(200, '{}', 'application/json');
-  if (p === '/visual/chat' || p === '/visual/chatroom') return send(200, sceneHtml(p.slice('/visual/'.length)), 'text/html; charset=utf-8');
+  if (p === '/chat' && state.scene && url.searchParams.get('visual') === String(loadId)) {
+    return send(200, sceneHtml(fx.PAGES[state.scene.pageKey].file), 'text/html; charset=utf-8');
+  }
   if (fx.FIXTURE_FILES[p]) return send(200, fx.FIXTURE_FILES[p], 'image/svg+xml');
   for (const [prefix, dir] of [['/vstatic/', state.root], ['/static/', state.root], ['/public/', fx.PUBLIC]]) {
     if (!p.startsWith(prefix)) continue;
@@ -159,14 +173,29 @@ function grab(file) {
   return { w: png.readUInt32BE(16), h: png.readUInt32BE(20), screen: closed ? 'outer' : 'inner' };
 }
 
+function ensureAcceptanceForeground() {
+  ensureUnlocked();
+  if (!/mCurrentFocus=[^\n]*com\.aion\.chat\.acceptance\//.test(adb('shell', 'dumpsys', 'window').toString())) {
+    throw new Error('验收包不在前台，未保存截图');
+  }
+}
+
+async function waitFor(check) {
+  const deadline = Date.now() + waitMs;
+  while (!check() && Date.now() < deadline) await sleep(500);
+  return Boolean(check());
+}
+
 async function load(scene) {
   lastReport = null;
-  adb('shell', 'am', 'start', '-S', '-W', '-n', `${PKG}/.WebViewActivity`, '--es', 'url', `http://127.0.0.1:${PORT}/visual${fx.PAGES[scene.pageKey].url}`);
-  for (let i = 0; i < 40 && !lastReport; i++) await sleep(250);
+  loadId++;
+  const query = new URL(fx.PAGES[scene.pageKey].url, 'http://127.0.0.1').searchParams;
+  query.set('visual', String(loadId));
+  const url = `http://127.0.0.1:${PORT}/chat?${query}`;
+  console.log(`${scene.name}：请在「小家验收」打开 ${url}（${opts.wait} 秒内）`);
+  if (!await waitFor(() => lastReport)) throw new Error(`${scene.name}：未收到本轮页面回报`);
   await sleep(700);
-  ensureUnlocked();
-  if (!/mCurrentFocus=[^\n]*com\.aion\.chat/.test(adb('shell', 'dumpsys', 'window').toString())) throw new Error('小家不在前台，未保存截图');
-  if (!lastReport) throw new Error(`${scene.name}：页面没有回报，可能没加载成功`);
+  ensureAcceptanceForeground();
 }
 
 async function capture(scene, tag) {
@@ -176,17 +205,15 @@ async function capture(scene, tag) {
   const px = grab(name(''));
   const info = { report: lastReport, screen, png: `${px.w}x${px.h}` };
   if (scene.keyboard && lastReport.input) {
-    const r = lastReport.input, dpr = lastReport.dpr;
-    // WebView 贴底铺满时，页面顶部到屏幕顶部的差即状态栏高度
-    const offsetY = Math.max(0, px.h - Math.round(lastReport.h * dpr));
-    adb('shell', 'input', 'tap', String(Math.round((r.x + r.w / 2) * dpr)), String(Math.round((r.y + r.h / 2) * dpr) + offsetY));
-    await sleep(1600);
-    info.keyboardAfterTap = keyboardShown();
+    console.log('请点聊天输入框，弹出键盘。');
+    info.keyboardAfterTap = await waitFor(keyboardShown);
+    if (!info.keyboardAfterTap) return info;
+    ensureAcceptanceForeground();
     grab(name('-kbd-open'));
-    adb('shell', 'input', 'keyevent', '4');
-    await sleep(1200);
-    info.keyboardAfterBack = keyboardShown();
-    grab(name('-kbd-closed'));
+    console.log('请按返回键收起键盘，停留在当前验收页。');
+    info.keyboardAfterBack = !await waitFor(() => !keyboardShown());
+    ensureAcceptanceForeground();
+    if (!info.keyboardAfterBack) grab(name('-kbd-closed'));
   }
   return info;
 }
@@ -200,6 +227,7 @@ async function foldWatch(sceneName) {
   let closed = isClosed();
   let prev = null;
   const shot = n => {
+    ensureAcceptanceForeground();
     const px = grab(path.join(OUT, `fold-${n}-${closed ? 'outer' : 'inner'}-${scene.name}.png`));
     const r = lastReport;
     const issues = [];
@@ -236,7 +264,7 @@ async function foldWatch(sceneName) {
     }
     for (let i = 0; i < 40 && !lastReport; i++) await sleep(250);
     await sleep(1500);
-    if (!/mCurrentFocus=[^\n]*com\.aion\.chat/.test(adb('shell', 'dumpsys', 'window').toString())) {
+    if (!/mCurrentFocus=[^\n]*com\.aion\.chat\.acceptance\//.test(adb('shell', 'dumpsys', 'window').toString())) {
       log.push({ n, issues: ['切屏/解锁后小家不在前台'] });
       console.log(`INVALID 第 ${n} 张：切屏/解锁后小家不在前台，未截图`);
       continue;
@@ -246,17 +274,18 @@ async function foldWatch(sceneName) {
   return log;
 }
 
-// 收尾只做一次：移除端口转发、关掉本机临时服务、写日志，并按桌面图标方式重新打开小家。
+// 收尾只做一次：移除本工具建立的转发、关闭临时服务并写日志。
 let cleaned = false;
-let touched = false; // 还没动过手机（参数错误、没设备）时，收尾不重启小家
+let reversed = false;
 let log = [];
 function cleanup() {
-  if (cleaned || !touched) return;
+  if (cleaned) return;
   cleaned = true;
-  try { adb('reverse', '--remove', `tcp:${PORT}`); } catch (_) {}
+  if (reversed) {
+    try { adb('reverse', '--remove', `tcp:${PORT}`); } catch (_) {}
+  }
   try { server.closeAllConnections?.(); server.close(); } catch (_) {}
   try { fs.writeFileSync(path.join(OUT, 'device-log.json'), JSON.stringify(log, null, 1)); } catch (_) {}
-  try { adb('shell', 'am', 'force-stop', PKG); adb('shell', 'monkey', '-p', PKG, '-c', 'android.intent.category.LAUNCHER', '1'); } catch (_) {}
   console.log(`截图与 device-log.json 在 ${OUT}`);
 }
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { console.error(`收到 ${sig}，收尾后退出`); cleanup(); process.exit(130); });
@@ -265,11 +294,17 @@ for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { console.error(`
   const selected = SCENES.filter(s => !opts.only || new RegExp(opts.only).test(s.name));
   if (!opts.foldWatch && !selected.length) throw new Error(`--only ${opts.only} 没有匹配到任何场景。可用：${SCENES.map(s => s.name).join(' ')}`);
   if (!/\tdevice\b/.test(adb('devices').toString())) throw new Error('没有已授权的设备，请在手机上允许 USB 调试。');
-  await new Promise(r => server.listen(PORT, '127.0.0.1', r));
+  if (!adb('shell', 'pm', 'path', PKG).toString().includes('package:')) {
+    throw new Error('请先安装独立的「小家验收」APK，脚本不会使用现役 APK');
+  }
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(PORT, '127.0.0.1', resolve);
+  });
   let invalid = 0;
-  touched = true;
   try {
-    adb('reverse', `tcp:${PORT}`, `tcp:${PORT}`);
+    adb('reverse', '--no-rebind', `tcp:${PORT}`, `tcp:${PORT}`);
+    reversed = true;
     ensureUnlocked();
     if (opts.foldWatch) {
       log = await foldWatch(opts.foldWatch);

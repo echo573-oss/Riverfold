@@ -16,7 +16,8 @@ final class SharedJsonStore {
     private final File directory;
 
     SharedJsonStore(Context context) {
-        directory = new File(context.getApplicationContext().getFilesDir(), "shared-json-v1");
+        directory = new File(context.getApplicationContext().getFilesDir(),
+                "shared-json-v1" + AcceptanceEndpoint.cacheSuffix(context));
         if (!directory.exists()) directory.mkdirs();
     }
 
