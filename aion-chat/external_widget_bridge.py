@@ -48,7 +48,7 @@ def _default_config() -> dict[str, Any]:
                 "id": "zhi",
                 "label": "知的手机",
                 "device_id": "",
-                "channel_id": "widget:aion",
+                "channel_id": "auto",
                 "ai_auto_enabled": True,
                 "ai_lock_enabled": False,
             },
@@ -56,7 +56,7 @@ def _default_config() -> dict[str, Any]:
                 "id": "husband",
                 "label": "敏的手机",
                 "device_id": "",
-                "channel_id": "widget:aion",
+                "channel_id": "auto",
                 "ai_auto_enabled": False,
                 "ai_lock_enabled": False,
             },
@@ -92,9 +92,9 @@ def _normalize_target(item: Any, fallback_id: str) -> dict[str, Any]:
     tid = re.sub(r"[^a-zA-Z0-9_-]", "", str(item.get("id") or fallback_id).strip()) or fallback_id
     label = str(item.get("label") or tid).strip()[:32] or tid
     device_id = str(item.get("device_id") or "").strip()[:64]
-    channel_id = str(item.get("channel_id") or "widget:aion").strip()
-    if not WIDGET_CHANNEL_RE.match(channel_id):
-        channel_id = "widget:aion"
+    channel_id = str(item.get("channel_id") or "auto").strip()
+    if channel_id != "auto" and not WIDGET_CHANNEL_RE.match(channel_id):
+        channel_id = "auto"
     return {
         "id": tid,
         "label": label,
@@ -349,6 +349,12 @@ async def _deliver_to_device(
     return dlv_resp.json()
 
 
+def resolve_actor_widget_channel(actor_id: str) -> str:
+    """按居民稳定标识映射到独立桌面组件频道（岚->widget:aion，Lumi->widget:connor）。"""
+    safe = re.sub(r"[^a-zA-Z0-9_-]", "", str(actor_id or "").strip())
+    return f"widget:{safe}" if safe else "widget"
+
+
 async def push_note(
     text_body: str,
     *,
@@ -357,6 +363,7 @@ async def push_note(
     bg_mode: str | None = None,
     source: str = "manual",
     ai_auto_only: bool = False,
+    actor_id: str = "",
     http_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     """将编辑后的短句推送到一个或多个已配置手机（支持单机或双机同时推送）。"""
@@ -400,7 +407,13 @@ async def push_note(
     client = http_client or httpx.AsyncClient(timeout=8.0)
     try:
         for target in selected:
-            ch = ch_ov or target.get("channel_id") or "widget:aion"
+            raw_target_ch = str(target.get("channel_id") or "auto").strip()
+            if ch_ov:
+                ch = ch_ov
+            elif raw_target_ch == "auto":
+                ch = resolve_actor_widget_channel(actor_id) if actor_id else "widget"
+            else:
+                ch = raw_target_ch
             if ai_auto_only and not WIDGET_CHANNEL_RE.match(ch):
                 results.append({
                     "target_id": target["id"],
@@ -716,6 +729,7 @@ async def process_external_widget_commands(
                     target_ids=[t["id"] for t in matched_targets],
                     source=f"ai:{actor_id}",
                     ai_auto_only=True,
+                    actor_id=actor_id,
                     http_client=http_client,
                 )
             except Exception as exc:

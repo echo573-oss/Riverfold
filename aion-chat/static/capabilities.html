@@ -258,6 +258,11 @@
         <div class="ext-widget-push-box">
           <div style="font-size:13px;font-weight:700">编辑内容并推送到手机（支持单机 / 双机）</div>
           <textarea class="form-input" id="extWidgetPushText" rows="2" maxlength="500" placeholder="写一句想发到手机外屏小纸条的话..."></textarea>
+          <select class="form-input" id="extWidgetPushChannel">
+            <option value="widget">频道：我和敏（widget）</option>
+            <option value="widget:aion">频道：岚（widget:aion）</option>
+            <option value="widget:connor">频道：Lumi（widget:connor）</option>
+          </select>
           <div class="ext-widget-targets-checks" id="extWidgetPushTargets"></div>
           <div class="btn-row">
             <button class="cap-action" type="button" id="extWidgetPushBtn">推送短句到已勾选手机</button>
@@ -281,7 +286,7 @@
 </div>
 
 <script src="/static/cacl.js?v=20261214-7e878f"></script>
-<script src="/static/external-widget-bridge.js?v=20261226-ff5152"></script>
+<script src="/static/external-widget-bridge.js?v=20261226-b92766"></script>
 <script src="/static/theme.js?v=20261222-89673f"></script>
 <script src="/static/common.js?v=20261222-95dba2"></script>
 <script>

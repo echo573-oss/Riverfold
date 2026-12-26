@@ -33,7 +33,7 @@
         <div class="ext-widget-target" data-idx="${idx}">
           <div class="ext-widget-row">
             <input class="form-input" type="text" data-field="label" value="${escapeText(t.label)}" placeholder="显示名称（如 知的手机 / 敏的手机）">
-            <input class="form-input" type="text" data-field="channel_id" value="${escapeText(t.channel_id || 'widget:aion')}" placeholder="频道（如 widget:aion）">
+            <input class="form-input" type="text" data-field="channel_id" value="${escapeText(t.channel_id || 'auto')}" placeholder="auto（岚/Lumi 自动分频道）">
           </div>
           <div class="ext-widget-row">
             <input class="form-input" type="text" data-field="device_id" value="${escapeText(t.device_id || '')}" placeholder="目标 device_id（点「读取设备」可自动选）">
@@ -82,7 +82,7 @@
         id: orig.id,
         label: (row.querySelector('input[data-field="label"]')?.value || orig.label).trim() || orig.label,
         device_id: (row.querySelector('input[data-field="device_id"]')?.value || '').trim(),
-        channel_id: (row.querySelector('input[data-field="channel_id"]')?.value || 'widget:aion').trim() || 'widget:aion',
+        channel_id: (row.querySelector('input[data-field="channel_id"]')?.value || 'auto').trim() || 'auto',
         ai_auto_enabled: Boolean(row.querySelector('input[data-field="ai_auto_enabled"]')?.checked),
         ai_lock_enabled: Boolean(row.querySelector('input[data-field="ai_lock_enabled"]')?.checked),
       };
@@ -170,6 +170,7 @@
         body: JSON.stringify({
           text_body: text,
           target_ids: checked,
+          channel_id: byId('extWidgetPushChannel')?.value || 'widget',
           bg_mode: byId('extWidgetBg')?.value || 'translucent',
         }),
       });

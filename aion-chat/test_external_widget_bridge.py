@@ -319,6 +319,34 @@ class ExternalWidgetBridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sent_deliveries[0]["target_device_id"], "dev_zhi")
             self.assertEqual(sent_deliveries[0]["channel_id"], "lock_wallpaper")
 
+    async def test_auto_channel_splits_lan_and_lumi_independently(self) -> None:
+        import json
+
+        sent: list[dict] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/cards":
+                return httpx.Response(201, json={"card_id": "crd_split"})
+            if request.url.path == "/v1/deliveries":
+                sent.append(json.loads(request.read().decode("utf-8")))
+                return httpx.Response(201, json={"delivery_id": f"dlv_{len(sent)}", "revision": len(sent), "status": "server_accepted"})
+            return httpx.Response(404)
+
+        capabilities.set_capability_enabled("external_widget_bridge", True)
+        bridge.save_bridge_config({
+            "enabled": True,
+            "server_url": "http://127.0.0.1:8765",
+            "token": "tok_split",
+            "targets": [
+                {"id": "zhi", "label": "知的手机", "device_id": "dev_zhi", "channel_id": "auto", "ai_auto_enabled": True, "ai_lock_enabled": False},
+            ],
+        })
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport) as client:
+            await bridge.process_external_widget_commands("晚安【桌面小纸条:来自岚的晚安】", "aion", http_client=client)
+            await bridge.process_external_widget_commands("早安【桌面小纸条:来自Lumi的早安】", "connor", http_client=client)
+        self.assertEqual([s["channel_id"] for s in sent], ["widget:aion", "widget:connor"])
+
 
 if __name__ == "__main__":
     unittest.main()
