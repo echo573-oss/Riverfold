@@ -123,6 +123,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Suite
 - **勿裸连 `sqlite3.connect(config.DB_PATH)`**：测试进程里的临时库还没有 schema，需先 `await init_db()` 并走 `database.get_db()`（守卫：`guard-check.py` `bare_sqlite_db_path`）。
 - **图片合并测试窗口**：测试窗口已放宽到 2.0s，避免慢机器假失败。
 
+### Android 真机验收
+
+- 涉及 Android 聊天、附件、媒体播放、UI、缓存等真机验收时，优先复用独立包名（`com.aion.chat.acceptance`）的「小家验收」APK，通过隔离测试实例完成验证；不随意切换现役 App 的连接地址，不重复建设同类测试入口。
+- 仅服务端或 Web 前端变更时，优先切换测试地址；涉及 Android 原生代码变更时，按需重新构建验收 APK。
+- 验收包不能替代生产推送等被禁用原生服务的专项测试。
+- 操作方法统一参见 [scripts/device-visual/README.md](scripts/device-visual/README.md) 和 [scripts/android-acceptance.ps1](scripts/android-acceptance.ps1)。
+
 ## 数据安全（最重要）
 
 - `aion-chat/data/` 是本机**真实聊天记录、记忆与照片**。严禁重置、清空、迁移或顺手整理；实验先复制到临时目录。
