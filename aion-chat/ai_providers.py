@@ -52,6 +52,7 @@ import tempfile
 
 from http_pool import acquire_http_client
 
+from work_review_media import ReviewAttachment
 from config import get_key, MODELS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, SETTINGS, get_sentinel_config, DATA_DIR, resolve_model_key, is_model_deprecated, get_siwc_base_url, normalize_codex_verbosity
 from codex_app_server import (
     CodexAppServerEvent,
@@ -408,7 +409,9 @@ def _attachment_file_ref(att) -> str:
 
 
 def _resolve_attachment_path(att) -> Path | None:
-    """根据附件 URL 路径解析到本地文件"""
+    """根据附件 URL 路径解析文件；内部验收使用已鉴权的作品文件。"""
+    if isinstance(att, ReviewAttachment):
+        return att.path
     att = _attachment_file_ref(att)
     if not att:
         return None
@@ -1655,7 +1658,9 @@ def _collect_cli_image_paths(messages: list) -> tuple[str, ...]:
     return _collect_cli_media_paths(messages, "image/")
 
 
-def _collect_cli_media_paths(messages: list, mime_prefix: str) -> tuple[str, ...]:
+def _collect_cli_media_paths(
+    messages: list, mime_prefix: str, *, allowed_roots: tuple[Path, ...] | None = None,
+) -> tuple[str, ...]:
     """Collect unique local user attachments, including structured voice messages."""
     found: dict[str, str] = {}
     for message in messages:
@@ -1679,7 +1684,11 @@ def _collect_cli_media_paths(messages: list, mime_prefix: str) -> tuple[str, ...
                 continue
             if not (mime.startswith(mime_prefix) or (mime_prefix == "audio/" and is_voice)):
                 continue
-            resolved = str(fpath.resolve())
+            local_path = fpath.resolve()
+            if (allowed_roots is not None and not isinstance(attachment, ReviewAttachment)
+                    and not any(local_path.is_relative_to(root) for root in allowed_roots)):
+                continue
+            resolved = str(local_path)
             found[os.path.normcase(resolved)] = resolved
     return tuple(found.values())
 
@@ -2132,8 +2141,8 @@ def _cli_media_roots():
 
 
 def _prepare_acp_images(messages: list, media_roots: tuple[Path, ...]):
-    image_paths = tuple(path for path in _collect_cli_image_paths(messages)
-                        if any(Path(path).is_relative_to(root) for root in media_roots) and Path(path).is_file())
+    image_paths = tuple(path for path in _collect_cli_media_paths(messages, "image/", allowed_roots=media_roots)
+                        if Path(path).is_file())
     if not image_paths:
         return messages, ()
     allowed_images = set(image_paths)
@@ -2152,10 +2161,7 @@ async def call_antigravity_acp(messages: list, model: str, meta: dict | None = N
     effort = str((meta or {}).get("reasoning_effort") or SETTINGS.get("siwc_reasoning_effort") or "medium").lower()
     media_roots = _cli_media_roots()
     prompt_messages, image_paths = _prepare_acp_images(messages, media_roots)
-    video_paths = tuple(
-        path for path in _collect_cli_media_paths(prompt_messages, "video/")
-        if any(Path(path).is_relative_to(root) for root in media_roots)
-    )
+    video_paths = _collect_cli_media_paths(prompt_messages, "video/", allowed_roots=media_roots)
     if video_paths:
         annotated_messages = []
         for message in prompt_messages:
@@ -2172,8 +2178,7 @@ async def call_antigravity_acp(messages: list, model: str, meta: dict | None = N
     if antigravity_model_supports_audio(model):
         current_user_messages = [m for m in current_turn_messages(messages)
                                  if m.get("_timeline_sender") in (None, "", "user")]
-        audio_paths = tuple(path for path in _collect_cli_media_paths(current_user_messages, "audio/")
-                            if any(Path(path).is_relative_to(root) for root in media_roots))
+        audio_paths = _collect_cli_media_paths(current_user_messages, "audio/", allowed_roots=media_roots)
     prompt = _build_cli_prompt(prompt_messages, include_image_refs=False, include_audio_refs=False)
     resolver = None
     scope = None

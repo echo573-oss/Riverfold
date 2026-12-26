@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import residents
+
 from dataclasses import dataclass, field
 import json
 import os
@@ -251,7 +253,9 @@ def is_actor_executor_allowed(
 
     actor_policy = (config.get("actor_policies") or {}).get(actor) or {}
     if isinstance(actor_policy, dict):
-        if actor_policy.get("enabled") is False:
+        if actor_policy.get("enabled") is False or (
+            actor and actor not in residents.LEGACY_IDS and actor_policy.get("enabled") is not True
+        ):
             return False, f"人格 {actor} 的外部委托权限已关闭"
         allowed_executors = actor_policy.get("allowed_executors")
         if isinstance(allowed_executors, list) and executor_id not in allowed_executors:

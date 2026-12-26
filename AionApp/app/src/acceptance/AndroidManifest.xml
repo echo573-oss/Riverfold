@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application android:allowBackup="false" android:label="小家验收" tools:replace="android:allowBackup,android:label">
+        <activity android:name=".LauncherActivity" android:exported="true" tools:replace="android:exported">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".WebViewActivity" android:exported="false" tools:replace="android:exported">
+            <intent-filter tools:node="removeAll" />
+            <meta-data android:name="android.app.shortcuts" tools:node="remove" />
+        </activity>
+        <service android:name=".AionPushService" android:enabled="false" />
+        <service android:name=".AionNotificationListenerService" android:enabled="false" />
+        <service android:name=".AionAccessibilityService" android:enabled="false" />
+        <service android:name=".FloatingChatService" android:enabled="false" />
+        <service android:name=".homecoming.HomecomingBackupJobService" android:enabled="false" />
+        <service android:name=".homecoming.HomecomingForegroundService" android:enabled="false" />
+        <receiver android:name=".widget.CompanionWidgetProvider" android:enabled="false" />
+        <receiver android:name=".homecoming.HomecomingAlarmReceiver" android:enabled="false" />
+        <receiver android:name=".homecoming.HomecomingBootReceiver" android:enabled="false" tools:replace="android:enabled" />
+    </application>
+</manifest>

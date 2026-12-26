@@ -88,6 +88,7 @@ class TestAgentDelegationCore(unittest.IsolatedAsyncioTestCase):
             require_actor={"nova": "nova"}.__getitem__,
         )
         self.mgr.record_heartbeat(dlg.DEFAULT_EXECUTOR_ID)
+        self.mgr.update_config({"actor_policies": {"nova": {"enabled": True}}})
         self.mgr.registry.register(_MockCodexAdapter())
         self.mgr.record_heartbeat("codex_app_server")
 
@@ -155,13 +156,18 @@ class TestAgentDelegationCore(unittest.IsolatedAsyncioTestCase):
         async def _save_sys(msg: str):
             sys_msgs.append(msg)
 
-        cleaned = await self.mgr.process_commands(
-            "晚点给你看个好东西 [委托任务:surprise|晚安纪念册|做一页星空晚安小动画]",
-            sender="connor",
-            source_type="chatroom",
-            source_id="room_1",
-            save_system_message=_save_sys,
-        )
+        # 这套测试只模拟宿主房间查询，不替换真实队列、取消、回传或验收状态。
+        from types import SimpleNamespace
+        with patch("resident_scenes.roster", AsyncMock(
+            return_value=SimpleNamespace(version=3, require=lambda actor: actor),
+        )):
+            cleaned = await self.mgr.process_commands(
+                "晚点给你看个好东西 [委托任务:surprise|晚安纪念册|做一页星空晚安小动画]",
+                sender="connor",
+                source_type="chatroom",
+                source_id="room_1",
+                save_system_message=_save_sys,
+            )
         self.assertEqual(cleaned, "晚点给你看个好东西")
         # 惊喜不提前剧透
         self.assertEqual(sys_msgs, [])
@@ -213,6 +219,7 @@ class TestAgentDelegationCore(unittest.IsolatedAsyncioTestCase):
             task_id,
             status="done",
             summary="已调亮星空并优化过渡",
+            round_num=2,
             image_path=str(preview_png),
             artifact_dir=str(task_dir),
             trigger_review=False,
@@ -250,6 +257,313 @@ class TestAgentDelegationCore(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(open_job)
         self.assertEqual(open_job["action"], "open_display")
         self.assertTrue(open_job["target"].startswith("file://"))
+
+    async def test_flow_replays_and_work_isolation(self):
+        task, err = self.mgr.create_task(
+            actor="aion", kind="flow_video", title="冬夜窗灯", intent="冬夜的窗灯和蒸汽",
+            source_id="original",
+        )
+        self.assertEqual(err, "")
+        task_id = task["id"]
+        with patch.object(dlg, "_is_enabled", return_value=True):
+            job = self.mgr.poll_next_dispatch()
+            self.assertIn("--claim-generation <页面报价>", job["prompt"])
+            with self.assertRaises(ValueError):
+                self.mgr.claim_generation(task_id, 1, None)
+            self.mgr.claim_generation(task_id, 1, 24)
+            with self.assertRaises(ValueError):
+                self.mgr.claim_generation(task_id, 1, 24)
+            self.mgr.mark_dispatched(task_id, ok=True, external_session_id="smoke-session")
+            path = Path(task["artifact_dir"]) / "clip.mp4"
+            path.write_bytes(b"\0\0\0\x18ftypmp42" + b"\0" * 16)
+            with self.assertRaises(ValueError):
+                self.mgr.receive_report(
+                    task_id, status="done", summary="异轮次", files=[str(path)],
+                    round_num=2, trigger_review=False,
+                )
+            foreign = self.tmp / "outside.mp4"
+            foreign.write_bytes(path.read_bytes())
+            with self.assertRaises(ValueError):
+                self.mgr.receive_report(
+                    task_id, status="done", summary="目录外", files=[str(foreign)],
+                    trigger_review=False,
+                )
+            report = self.mgr.receive_report(
+                task_id, status="done", summary="已生成", files=[str(path)], trigger_review=False,
+            )
+            late = self.mgr.mark_dispatched(task_id, ok=True, external_session_id="late")
+            self.assertEqual(late["status"], "reviewing")
+            with self.assertRaises(ValueError):
+                self.mgr.receive_report(
+                    task_id, status="done", summary="重复", files=[str(path)], trigger_review=False,
+                )
+            with patch.object(self.mgr, "_review_with_actor", AsyncMock(return_value={})):
+                with self.assertRaises(ValueError):
+                    await self.mgr._review_and_finalize(task_id, report["report_id"])
+            self.assertEqual(self.mgr.get_task(task_id)["status"], "reviewing")
+            with (
+                patch.object(self.mgr, "_review_with_actor", AsyncMock(return_value={"decision": "keep"})),
+                patch.object(self.mgr, "_deliver_actor_message", AsyncMock()) as send,
+                patch("recent_thoughts.create_long_term_thought_card", AsyncMock()) as card,
+                patch("recent_thoughts.save_recent_thought", AsyncMock()) as recent,
+            ):
+                await self.mgr._review_and_finalize(task_id, report["report_id"])
+                send.assert_not_awaited()
+                card.assert_not_awaited()
+                recent.assert_not_awaited()
+            self.assertIn("冬夜窗灯", self.mgr.work_context("aion", "又聊到冬夜"))
+            self.assertNotIn("冬夜窗灯", self.mgr.work_context("connor", "又聊到冬夜"))
+            self.assertNotIn("冬夜窗灯", " ".join(self.mgr.recent_history_for_variety("connor")))
+            req = f"给你看。[分享作品:{task_id}]"
+            self.assertEqual(self.mgr.work_attachments(req, actor="connor", message_id="m", private=True)[1], [])
+            self.assertEqual(self.mgr.work_attachments(req, actor="aion", message_id="m", private=False)[1], [])
+            self.assertEqual(
+                self.mgr.work_attachments(req, actor="aion", message_id="m", private=True),
+                ("给你看。", [f"/api/delegation-media/m/{task_id}/work.mp4"]),
+            )
+            self.assertFalse(path.exists())
+            self.assertTrue(self.mgr.media_path(task_id, "work.mp4").is_file())
+
+    async def test_only_chosen_thoughts_link_the_finished_work_without_sending(self):
+        task, err = self.mgr.create_task(
+            actor="aion", kind="flow_music", title="木吉他练习", intent="原创纯音乐", source_id="original",
+        )
+        self.assertTrue(task, err)
+        task_id = task["id"]
+        card_id = "mem_lan_thought_linked"
+        with (
+            patch.object(dlg, "_is_enabled", return_value=True),
+            patch("recent_thoughts.create_long_term_thought_card", AsyncMock(return_value={"id": card_id})) as card,
+            patch("recent_thoughts.save_recent_thought", AsyncMock(return_value={"id": "thought_linked"})) as recent,
+            patch.object(self.mgr, "_deliver_actor_message", AsyncMock()) as send,
+        ):
+            self.mgr.poll_next_dispatch()
+            self.mgr.mark_dispatched(task_id, ok=True, external_session_id="music")
+            self.mgr.claim_generation(task_id, 1, None)
+            path = Path(task["artifact_dir"]) / "clip.mp3"
+            path.write_bytes(b"ID3" + b"\0" * 24)
+            report = self.mgr.receive_report(
+                task_id, status="done", summary="完成", files=[str(path)], trigger_review=False,
+            )
+            with patch.object(self.mgr, "_review_with_actor", AsyncMock(return_value={
+                "decision": "keep",
+                "thought_card": {"content": "我喜欢简洁的节奏", "keywords": "节奏,木吉他"},
+                "recent_thought": f"下次聊到旅行时，可以考虑分享。[分享作品:{task_id}]",
+            })):
+                await self.mgr._review_and_finalize(task_id, report["report_id"])
+            card.assert_awaited_once_with(
+                "aion", "我喜欢简洁的节奏", keywords="节奏,木吉他", source_ref=task_id, idempotency_key=task_id,
+            )
+            recent.assert_awaited_once_with(
+                "aion", "下次聊到旅行时，可以考虑分享。", source_action="delegation_work", source_ref=task_id,
+            )
+        send.assert_not_awaited()
+        self.assertEqual("", self.mgr.work_context("aion", "午餐"))
+        self.assertIn(task_id, self.mgr.work_context("aion", "午餐", recalled_card_ids={card_id}))
+        self.assertIn(task_id, self.mgr.work_context("aion", work_refs={task_id}))
+        self.assertEqual("", self.mgr.work_context("connor", recalled_card_ids={card_id}, work_refs={task_id}))
+        self.mgr.media_path(task_id, "work.mp3").unlink()
+        self.assertEqual("", self.mgr.work_context("aion", recalled_card_ids={card_id}))
+
+    async def test_music_resumes_same_window_without_inventing_a_quote_or_permitting_retry(self):
+        with patch.object(dlg, "_is_enabled", return_value=True):
+            task, err = self.mgr.create_task(
+                actor="aion", kind="flow_music", title="雾里的琴声", intent="原创纯音乐", source_id="session",
+            )
+            self.assertTrue(task, err)
+            task_id = task["id"]
+            job = self.mgr.poll_next_dispatch()
+            self.assertIn("--status needs_window", job["prompt"])
+            self.assertIn("--resume-in-window", job["prompt"])
+            self.assertIn("--claim-generation\n", job["prompt"])
+            report = self.mgr.receive_report(
+                task_id, status="needs_window", summary="浏览器需要打开原来的 Hub 窗口",
+                trigger_review=False,
+            )
+            late_ack = self.mgr.mark_dispatched(task_id, ok=True, external_session_id="music-window")
+            self.assertEqual(late_ack["status"], "reviewing")
+            self.assertEqual(late_ack["external_session_id"], "music-window")
+            with patch.object(self.mgr, "_deliver_actor_message", AsyncMock()) as notify:
+                await self.mgr._review_and_finalize(task_id, report["report_id"])
+            self.assertIn("回复‘继续’", notify.await_args.args[1])
+            self.assertEqual(self.mgr.get_task(task_id)["status"], "awaiting_window")
+            self.assertIsNone(self.mgr.poll_next_dispatch())
+            self.assertEqual(self.mgr.resume_in_window(task_id, 1), 2)
+            self.assertEqual(self.mgr.get_task(task_id)["external_session_id"], "music-window")
+            with self.assertRaises(ValueError):
+                self.mgr.claim_generation(task_id, 1, None)
+            self.mgr.claim_generation(task_id, 2, None)
+            claimed = self.mgr.get_task(task_id)
+            self.assertIsNone(claimed["generation_quote"])
+            self.assertEqual(claimed["generation_claimed"], 1)
+            with self.assertRaises(ValueError):
+                self.mgr.claim_generation(task_id, 2, None)
+            result = self.mgr.receive_report(
+                task_id, status="needs_window", summary="提交后浏览器断开", round_num=2,
+                trigger_review=False,
+            )
+            self.assertEqual(result["status"], "consumption_unknown")
+            with self.assertRaises(ValueError):
+                self.mgr.resume_in_window(task_id, 2)
+
+    def test_flow_does_not_repeat_an_uncertain_submission(self):
+        with patch.object(dlg, "_is_enabled", return_value=True):
+            task, _ = self.mgr.create_task(actor="aion", kind="flow_music", title="雨声", intent="原创雨声音乐")
+            start = time.time()
+            self.mgr.poll_next_dispatch(now=start)
+            self.mgr.mark_dispatched(task["id"], ok=True, now=start)
+            self.mgr.claim_generation(task["id"], 1, 5)
+            result = self.mgr.receive_report(
+                task["id"], status="failed", summary="点击后断线", trigger_review=False,
+            )
+            self.assertEqual(result["status"], "consumption_unknown")
+            waiting, _ = self.mgr.create_task(actor="connor", kind="flow_music", title="午后", intent="原创木吉他")
+            recreated = dlg.AgentDelegationManager(
+                base_dir=self.base_dir, uploads_dir=self.uploads_dir,
+            )
+            self.assertIsNone(recreated.poll_next_dispatch())
+            self.assertEqual(recreated.get_task(waiting["id"])["status"], "queued")
+            with self.assertRaises(ValueError):
+                recreated.claim_generation(task["id"], 1, 5)
+
+    async def test_media_requires_authenticated_resident_message_not_just_task_id(self):
+        from httpx import ASGITransport, AsyncClient
+        from database import get_db, init_db, DB_PATH
+        from home_authorization import AccessPolicy, HomeAuthorizationMiddleware
+        from routes.agent_delegation import media_router
+
+        for path in (config.DATA_DIR, config.DB_PATH, DB_PATH):
+            self.assertTrue(Path(path).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()))
+        await init_db()
+        task, _ = self.mgr.create_task(actor="aion", title="播放验证", intent="原创视频", kind="flow_video")
+        task_id = task["id"]
+        path = Path(task["artifact_dir"]) / "test.mp4"
+        payload = b"\0\0\0\x18ftypmp42" + b"\0" * 16
+        path.write_bytes(payload)
+        with patch.object(dlg, "_is_enabled", return_value=True):
+            self.mgr.poll_next_dispatch()
+            self.mgr.claim_generation(task_id, 1, 0)
+            self.mgr.receive_report(
+                task_id, status="done", summary="已生成", files=[str(path)], trigger_review=False,
+            )
+        app = FastAPI()
+        app.include_router(media_router)
+        app.add_middleware(HomeAuthorizationMiddleware, policy=AccessPolicy())
+        url = f"/api/delegation-media/authorized-message/{task_id}/work.mp4"
+        with patch("routes.agent_delegation.agent_delegation_mgr", self.mgr):
+            async with AsyncClient(
+                transport=ASGITransport(app=app, client=("127.0.0.1", 50200)),
+                base_url="http://127.0.0.1:8080",
+            ) as client:
+                self.assertEqual((await client.get(url)).status_code, 404)
+                async with get_db() as db:
+                    now = time.time()
+                    await db.execute(
+                        "INSERT INTO conversations (id,title,model,created_at,updated_at) VALUES (?,?,?,?,?)",
+                        ("media-fixture", "播放测试", "", now, now),
+                    )
+                    await db.execute(
+                        "INSERT INTO messages (id,conv_id,role,content,created_at,attachments) VALUES (?,?,?,?,?,?)",
+                        ("authorized-message", "media-fixture", "user", "伪造附件", now, json.dumps([url])),
+                    )
+                    await db.commit()
+                self.assertEqual((await client.get(url)).status_code, 404)
+                async with get_db() as db:
+                    await db.execute("UPDATE messages SET role='assistant' WHERE id='authorized-message'")
+                    await db.commit()
+                partial = await client.get(url, headers={"Range": "bytes=0-7"})
+                self.assertEqual(partial.status_code, 206)
+                self.assertEqual(partial.content, payload[:8])
+            async with AsyncClient(
+                transport=ASGITransport(app=app, client=("192.0.2.1", 50200)),
+                base_url="http://127.0.0.1:8080",
+            ) as client:
+                self.assertEqual((await client.get(url)).status_code, 403)
+
+    def test_flow_creation_cannot_be_explicitly_requested_through_generic_task(self):
+        task, reason = self.mgr.create_task(
+            actor="aion", kind="creative", title="出一首歌", intent="请进 Flow Music 生成",
+        )
+        self.assertIsNone(task)
+        self.assertIn("专门", reason)
+        research, err = self.mgr.create_task(
+            actor="aion", kind="research", title="Flow 调研", intent="只读核实 Google Flow 的公开规格",
+        )
+        self.assertTrue(research, err)
+
+    def test_flow_quota_is_shared_until_confirmed_reset(self):
+        with patch.object(dlg, "_is_enabled", return_value=True):
+            first, _ = self.mgr.create_task(actor="aion", kind="flow_video", title="暮色", intent="原创短片")
+            self.mgr.poll_next_dispatch()
+            self.mgr.receive_report(
+                first["id"], status="quota_exhausted", summary="当期已用完",
+                quota_reset_at=time.time() + 86400, trigger_review=False,
+            )
+            task, reason = self.mgr.create_task(
+                actor="connor", kind="flow_video", title="试验", intent="原创影像",
+            )
+            self.assertIsNone(task)
+            self.assertIn("保存创意", reason)
+            self.assertIn("保存创意", self.mgr.build_ability_prompt(actor="connor"))
+            music, err = self.mgr.create_task(
+                actor="connor", kind="flow_music", title="另一个服务", intent="原创音乐",
+            )
+            self.assertTrue(music, err)
+
+    async def test_delivery_uses_exact_window_and_stable_id(self):
+        task, _ = self.mgr.create_task(
+            actor="aion", title="原窗口", intent="画贺卡", source_id="original",
+        )
+        with (
+            patch("autonomy._save_aion_private_message", AsyncMock()) as deliver,
+            patch("autonomy._save_private_message", AsyncMock()) as follow_active,
+        ):
+            await self.mgr._deliver_actor_message(task, "结果")
+            deliver.assert_awaited_once_with(
+                "结果", None, target_conversation="original", delivery_id=f"msg_{task['id']}",
+            )
+            follow_active.assert_not_awaited()
+
+    async def test_delivery_retry_after_commit_does_not_write_a_second_message(self):
+        from autonomy import manager
+        from database import DB_PATH, get_db, init_db
+
+        for path in (config.DATA_DIR, config.DB_PATH, DB_PATH):
+            self.assertTrue(Path(path).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()))
+        await init_db()
+        now = time.time()
+        async with get_db() as db:
+            await db.execute(
+                "INSERT INTO conversations (id,title,model,created_at,updated_at) VALUES (?,?,?,?,?)",
+                ("delivery-retry", "原窗口", "", now, now),
+            )
+            await db.commit()
+        task, _ = self.mgr.create_task(
+            actor="aion", title="待交付", intent="测试断线", source_id="delivery-retry",
+        )
+        with patch.object(dlg, "_is_enabled", return_value=True):
+            self.mgr.poll_next_dispatch()
+            report = self.mgr.receive_report(task["id"], status="done", summary="好了", trigger_review=False)
+            with (
+                patch.object(self.mgr, "_review_with_actor", AsyncMock(return_value={
+                    "decision": "accept", "notify_user": True, "user_message": "已完成。",
+                })),
+                patch.object(manager, "broadcast", AsyncMock(side_effect=OSError("提交后断线"))),
+            ):
+                with self.assertRaises(OSError):
+                    await self.mgr._review_and_finalize(task["id"], report["report_id"])
+            reopened = dlg.AgentDelegationManager(base_dir=self.base_dir, uploads_dir=self.uploads_dir)
+            pending = reopened.get_task(task["id"])
+            self.assertEqual(pending["status"], "delivery_pending")
+            with patch.object(manager, "broadcast", AsyncMock()) as broadcast:
+                await reopened._finish_delivery(pending, report["report_id"])
+                broadcast.assert_not_awaited()
+            self.assertEqual(reopened.get_task(task["id"])["status"], "done")
+        async with get_db() as db:
+            rows = await (await db.execute(
+                "SELECT id, conv_id FROM messages WHERE conv_id=?", ("delivery-retry",),
+            )).fetchall()
+        self.assertEqual([tuple(row) for row in rows], [(f"msg_{task['id']}", "delivery-retry")])
 
     def test_two_mode_cancellation_queued_vs_running(self):
         # 1) 取消排队任务：立即生效，不会被派发

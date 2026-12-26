@@ -96,7 +96,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.artifacts_dir
         else (AION_CHAT_DIR / "data" / "agent_delegation" / "artifacts").resolve()
     )
-    artifacts_dir.mkdir(parents=True, exist_ok=True)
     daemon_target = target_dir / "bridge_daemon.py"
     report_script = (AION_CHAT_DIR / "scripts" / "agent_delegation_report.py").resolve()
     cfg = build_sidecar_config(
@@ -112,11 +111,12 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(cfg, ensure_ascii=False, indent=2))
         return 0
 
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
     target_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(SCRIPT_DIR / "bridge_daemon.py", daemon_target)
     (target_dir / "sidecar.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"已安装 Sidecar 到：{target_dir}")
-    print("请重启或重载桌面端 Antigravity 生效。")
+    print("请在桌面端 Antigravity 的「自动化」打开该 Sidecar，并核对工作区与授权。")
     return 0
 
 

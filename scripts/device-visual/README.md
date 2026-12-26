@@ -5,12 +5,31 @@
 | 文件 | 作用 |
 | --- | --- |
 | `chat-browser-diff.js` | 浏览器对照：岚私聊、Lumi 私聊、圆桌群聊、新居民私聊 × 桌面/手机 × 昼/夜 × 默认/自定义皮肤，外加多行输入与待发附件状态、共享组件陈列和弹层、减少动画。比较全部元素（含 `::before/::after`）的计算样式与布局，并截图。 |
-| `chat-device-diff.js` | 真机对照：现役 APK 的 WebView 经 `adb reverse` 加载合成页面，自动识别折叠屏内外屏，截图前后各一张；可点输入框验证软键盘弹出/收起；`--fold-watch` 在折叠/展开后各截一张，检查布局能否恢复。 |
+| `chat-device-diff.js` | 真机对照：用「小家验收」APK 的真实 WebView 经 `adb reverse` 加载合成页面。操作者打开脚本提示的地址；脚本只做转发、读状态和截图，不启动 App。支持软键盘检查及 `--fold-watch` 折叠屏对照。 |
 | `pixel-diff.py` | 比较上面两者输出的每对 `*.before.png` / `*.after.png`，生成差异图。 |
 | `chat-fixtures.js` | 公共部分：合成消息/房间/皮肤、组件陈列、弹层、接口替身，以及依赖定位。新场景或新组件加在这里。 |
 | `capture.py`、`scene.*` | 更早的单场景真机截图（信笺主题），与上面互不依赖。 |
 
-## 怎么跑
+## 小家验收 APK（聊天、附件、缓存等共用）
+
+包名 `com.aion.chat.acceptance`，桌面图标「小家验收」。与日常小家共存，复用实际聊天 WebView，不启动后台推送，也不沿用现役地址、数据或缓存。用一份 APK 就能测试不同施工实例；不同实例用不同 USB 转发端口，避免复用旧缓存。界面返回时选择「切换地址」即可改接下一个实例。
+
+在仓库根目录执行（多台设备时加 `-Serial`）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/android-acceptance.ps1 -Action Build
+powershell -ExecutionPolicy Bypass -File scripts/android-acceptance.ps1 -Action Install
+# 先让本轮隔离测试实例监听 127.0.0.1，下面以 18083 为例；不要转发现役 8080。
+powershell -ExecutionPolicy Bypass -File scripts/android-acceptance.ps1 -Action Connect -Port 18083
+# 在手机手动打开「小家验收」，填脚本打印的地址。连接地址可以包含具体页面和会话参数。
+powershell -ExecutionPolicy Bypass -File scripts/android-acceptance.ps1 -Action Disconnect -Port 18083
+# 不再需要时才做；只卸载验收包和它的数据。
+powershell -ExecutionPolicy Bypass -File scripts/android-acceptance.ps1 -Action Uninstall
+```
+
+手头已有验收 APK 时可跳过构建，用 `-Apk <文件>`；安装前脚本核对包名。已有离线 Gradle 环境可给构建传 `-Offline -Gradle <gradle.bat>`。验收只使用隔离合成数据或明确授权的成品副本；验收包并不验证生产推送。
+
+## 视觉回归怎么跑
 
 ```powershell
 # 浏览器（Playwright 与 scripts/run-tests.ps1 -Profile browser 用同一套；找不到时设 PLAYWRIGHT_PATH）
@@ -19,7 +38,7 @@ node scripts/device-visual/chat-browser-diff.js --before origin/main --only "^lu
 node scripts/device-visual/chat-browser-diff.js --before origin/main --self-check --only "^lan-mobile-light-gallery$"
 python scripts/device-visual/pixel-diff.py <输出目录>
 
-# 真机（先解锁并保持亮屏；adb 依次从 ADB、ANDROID_HOME、AionApp/local.properties 查找）
+# 真机（先安装「小家验收」并解锁；按输出提示在手机打开对应地址）
 node scripts/device-visual/chat-device-diff.js --before origin/main --only "^(lan-dark|lumi-light-keyboard)$"
 node scripts/device-visual/chat-device-diff.js --fold-watch lan-dark --changes 2 --wait 120   # 每次在 120 秒内展开/合上手机
 python scripts/device-visual/pixel-diff.py <输出目录> --device
@@ -43,7 +62,7 @@ python scripts/device-visual/pixel-diff.py <输出目录> --device
 
 ## 限制
 
-- 场景针对 `chat.html` / `chatroom.html`；其他页面要先在 `chat-fixtures.js` 里补页面与接口替身。
+- 场景针对 `chat.html` / `chatroom.html`；其他页面要先在 `chat-fixtures.js` 里补页面与接口替身。默认监听 18765，`--port` 可换未被占用的端口；截图结束时脚本只清理自己建立的端口映射。
 - **JS 动态加载的资源不会绕过 APK 缓存**：只有页面 HTML 里写死的 `/static/` 引用改走 `/vstatic/`；页面脚本运行时再请求的 `/static/*.js`、`/static/*.html` 等仍可能被换成手机上的现役版本。所以真机对照只适合验证样式（CSS 来自 `<link>`），改动 JS 时以浏览器对照为准。
 - 内外屏判断按 `device_state` 是否为 `CLOSED` 与 SurfaceFlinger 的 HWC 编号，已在 OPPO Find N3 上验证；其他折叠屏需复核。
 - 不覆盖真实流式生成、语音播放与系统键盘以外的输入法联动；需要时请在真实环境手动走查。

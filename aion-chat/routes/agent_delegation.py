@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from agent_delegation import CAPABILITY_KEY, DEFAULT_EXECUTOR_ID, agent_delegation_mgr
 from agent_delegation_policy import PERMISSION_TIERS, evaluate_action_safety
 from capabilities import is_capability_enabled
 from local_http import require_local_request
+from residents import IdentityError
 
 
 router = APIRouter(
@@ -47,6 +50,71 @@ class ReportBody(BaseModel):
     artifact_dir: str = Field(default="", max_length=1000)
     url: str = Field(default="", max_length=1000)
     files: list[str] = Field(default_factory=list)
+    round_num: int | None = Field(default=None, ge=1)
+    quota_reset_at: float | None = Field(default=None, gt=0, lt=253402214400)
+
+
+class DelegationRound(BaseModel):
+    round_num: int = Field(ge=1)
+
+
+class GenerationClaim(DelegationRound):
+    quote: int | None = Field(default=None, ge=0)
+
+
+@router.post("/tasks/{task_id}/resume-in-window")
+async def resume_in_window(task_id: str, body: DelegationRound):
+    try:
+        round_num = agent_delegation_mgr.resume_in_window(task_id, body.round_num)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="task not found")
+    except IdentityError:
+        raise HTTPException(status_code=403, detail="delegation not authorized")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "round_num": round_num}
+
+
+@router.post("/tasks/{task_id}/claim-generation")
+async def claim_generation(task_id: str, body: GenerationClaim):
+    try:
+        agent_delegation_mgr.claim_generation(task_id, body.round_num, body.quote)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="task not found")
+    except IdentityError:
+        raise HTTPException(status_code=403, detail="delegation not authorized")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True}
+
+
+media_router = APIRouter()
+
+
+@media_router.get("/api/delegation-media/{message_id}/{task_id}/{filename}")
+async def delegation_media(request: Request, message_id: str, task_id: str, filename: str):
+    from database import get_db
+
+    if not getattr(request.state, "home_verified_origin", None):
+        raise HTTPException(403)
+    url = f"/api/delegation-media/{message_id}/{task_id}/{filename}"
+    task = agent_delegation_mgr.get_task(task_id)
+    path = agent_delegation_mgr.media_path(task_id, filename) if task else None
+    if path:
+        from residents import PRIMARY
+
+        actor = task["actor"]
+        async with get_db() as db:
+            row = await (await db.execute(
+                "SELECT m.attachments FROM messages m JOIN conversations c ON c.id=m.conv_id "
+                "WHERE m.id=? AND m.role='assistant' AND ?=? "
+                "UNION ALL SELECT m.attachments FROM chatroom_messages m JOIN chatroom_rooms r "
+                "ON r.id=m.room_id WHERE m.id=? AND m.sender=?",
+                (message_id, actor, PRIMARY, message_id, actor),
+            )).fetchone()
+        if row and url in json.loads(row[0] or "[]"):
+            return FileResponse(path, headers={"Cache-Control": "private, no-store"})
+    raise HTTPException(404)
 
 
 class CancelRequestBody(BaseModel):
@@ -76,6 +144,7 @@ async def bridge_poll(body: PollBody | None = None):
     exec_id = (body.executor_id if body else DEFAULT_EXECUTOR_ID).strip() or DEFAULT_EXECUTOR_ID
     agent_delegation_mgr.record_heartbeat(exec_id)
     job = agent_delegation_mgr.poll_next_dispatch(executor_id=exec_id)
+    agent_delegation_mgr.resume_reviews(exec_id)
     cfg = agent_delegation_mgr.get_config()
     return {
         "ok": True,
@@ -128,12 +197,29 @@ async def report_task(task_id: str, body: ReportBody):
             artifact_dir=body.artifact_dir,
             url=body.url,
             files=body.files,
+            round_num=body.round_num,
+            quota_reset_at=body.quota_reset_at,
             trigger_review=True,
         )
     except KeyError:
         raise HTTPException(status_code=404, detail="task not found")
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    except IdentityError:
+        raise HTTPException(status_code=403, detail="delegation not authorized")
+
+
+@router.post("/tasks/{task_id}/resume-after-login")
+async def resume_after_login(task_id: str):
+    try:
+        agent_delegation_mgr.resume_after_login(task_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="task not found")
+    except IdentityError:
+        raise HTTPException(status_code=403, detail="delegation not authorized")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True}
 
 
 @router.post("/tasks/{task_id}/cancel")

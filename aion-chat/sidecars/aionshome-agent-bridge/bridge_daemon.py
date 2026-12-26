@@ -216,7 +216,7 @@ def abort_running_task(
     endpoint: str = DEFAULT_ENDPOINT,
     executor_id: str = DEFAULT_EXECUTOR_ID,
 ) -> tuple[bool, str]:
-    """真正中止桌面端正在执行的任务，并向小家确认取消完成。"""
+    """尝试中止对应会话，区分中止成功与仅送达请求。"""
     conv_id = (session_id or _ACTIVE_SESSIONS.get(task_id) or "").strip()
     agentapi = resolve_agentapi_cmd()
     ok = False
@@ -239,15 +239,14 @@ def abort_running_task(
             try:
                 proc = _run_agentapi(cmd, timeout=15)
                 if proc.returncode == 0:
-                    ok = True
-                    detail = f"stopped via {' '.join(cmd[-2:])}"
+                    ok = "send-message" not in cmd
+                    detail = "执行器已确认中止" if ok else "已送达中止请求，未确认停止"
                     break
                 detail = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()
             except Exception as exc:
                 detail = str(exc)
     else:
-        ok = True
-        detail = "no active external session"
+        detail = "未知执行器会话，未确认停止"
 
     _ACTIVE_SESSIONS.pop(task_id, None)
     ack_url = f"{endpoint.rstrip('/')}/api/agent-delegation/bridge/cancelled"
@@ -306,7 +305,7 @@ def dispatch_job(
             return False, "", str(exc)
 
     conv_id = str(job.get("external_session_id") or job.get("agy_conversation_id") or "").strip()
-    prompt = str(job.get("prompt") or "")
+    prompt = str(job.get("prompt") or "").replace("{bridge_endpoint}", endpoint.rstrip("/"))
 
     agentapi = resolve_agentapi_cmd()
     ok = False
@@ -317,23 +316,9 @@ def dispatch_job(
         if action == "revise" and conv_id:
             cmd = agentapi + ["send-message", "--as-user", conv_id, prompt]
             proc = _run_agentapi(cmd)
-            if proc.returncode == 0:
-                ok = True
-            else:
-                fallback_cmd = agentapi + [
-                    "new-conversation",
-                    f"--title=小家委托：{title[:30]}",
-                    "--",
-                    prompt,
-                ]
-                proc2 = _run_agentapi(fallback_cmd)
-                if proc2.returncode == 0:
-                    ok = True
-                    parsed = parse_conversation_id(proc2.stdout)
-                    if parsed:
-                        returned_conv_id = parsed
-                else:
-                    error = (proc2.stderr or proc2.stdout or proc.stderr or proc.stdout or f"exit={proc2.returncode}").strip()
+            ok = proc.returncode == 0
+            if not ok:
+                error = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()
         else:
             cmd = agentapi + [
                 "new-conversation",

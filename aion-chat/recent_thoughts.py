@@ -39,6 +39,7 @@ LAN_THOUGHT_TYPE = "lan_thought"
 LUMI_THOUGHT_KIND = "lumi_thought"
 LAN_THOUGHT_PREFIX = "岚的想法："
 THOUGHT_SOURCE = "autonomy:"
+WORK_THOUGHT_ACTION = "delegation_work"
 
 REVIEW_ACTIONS = {"keep", "update", "done", "fade", "promote"}
 PROMOTE_TARGETS = {"memory_card", "private_note"}
@@ -53,6 +54,7 @@ _ACTION_LABELS = {
     "wish_pool": "许愿池",
     "room_visit": "回房间读日记",
     "diary_browse": "重读旧日记",
+    WORK_THOUGHT_ACTION: "作品留念",
 }
 
 
@@ -176,7 +178,8 @@ async def save_recent_thought(
     if actor not in ACTORS:
         return None
     body = _normalize_thought(content)
-    if len(body) < 8:
+    is_work = source_action == WORK_THOUGHT_ACTION
+    if len(body) < 8 or (is_work and not source_ref):
         return None
     now = time.time()
     async with get_db() as db:
@@ -184,15 +187,20 @@ async def save_recent_thought(
         await ensure_recent_thoughts_table(db)
         if await _recover_stale_promoting_thoughts(db, now):
             await db.commit()
-        cursor = await db.execute(
-            "SELECT id FROM recent_thoughts WHERE actor=? AND content=? "
-            "AND created_at>=? AND status!='archived' LIMIT 1",
-            (actor, body, now - 3 * 86400),
-        )
-        if await cursor.fetchone():
-            return None
+        if is_work:
+            # 回传验收恢复时，同一件作品不会重复留下两条近期想法。
+            suffix = uuid.uuid5(uuid.NAMESPACE_URL, f"riverfold:work-thought:{actor}:{source_ref}").hex
+        else:
+            row = await (await db.execute(
+                "SELECT id FROM recent_thoughts WHERE actor=? AND content=? "
+                "AND created_at>=? AND status!='archived' LIMIT 1",
+                (actor, body, now - 3 * 86400),
+            )).fetchone()
+            if row:
+                return None
+            suffix = uuid.uuid4().hex
         item = {
-            "id": "thought_" + uuid.uuid4().hex,
+            "id": "thought_" + suffix,
             "actor": actor,
             "content": body,
             "source_action": str(source_action or "")[:80],
@@ -208,12 +216,13 @@ async def save_recent_thought(
             "promoted_ref_id": "",
             "review_note": "",
         }
-        await db.execute(
+        cursor = await db.execute(
             "INSERT INTO recent_thoughts "
             "(id,actor,content,source_action,source_ref,status,shown_count,"
             "last_presented_at,created_at,expires_at,updated_at,last_reviewed_at,"
             "promoted_target,promoted_ref_id,review_note) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            + (" ON CONFLICT(id) DO NOTHING" if is_work else ""),
             tuple(
                 item[key]
                 for key in (
@@ -225,8 +234,30 @@ async def save_recent_thought(
             ),
         )
         await db.commit()
+        if not cursor.rowcount:
+            return None
     await _broadcast_recent_thoughts_changed(actor)
     return item
+
+
+async def promoted_work_refs(actor: str, card_ids: set[str]) -> set[str]:
+    """近期想法由居民升格后，继续沿用原来的作品关联。"""
+    if actor not in ACTORS or not card_ids:
+        return set()
+    placeholders = ",".join("?" for _ in card_ids)
+    async with get_db() as db:
+        try:
+            rows = await (await db.execute(
+                "SELECT source_ref FROM recent_thoughts WHERE actor=? AND source_action=? "
+                "AND status='promoted' AND promoted_target='memory_card' "
+                f"AND promoted_ref_id IN ({placeholders})",
+                (actor, WORK_THOUGHT_ACTION, *card_ids),
+            )).fetchall()
+        except aiosqlite.OperationalError as exc:
+            if "no such table: recent_thoughts" not in str(exc):
+                raise
+            return set()
+    return {row[0] for row in rows if row[0]}
 
 
 async def _find_existing_promoted_target(db, actor: str, thought_id: str) -> tuple[str, str] | None:
@@ -363,7 +394,9 @@ def _study_thought_matches(content: str, query: str) -> bool:
                 re.search(r"书房|共读|最近读|读了什么|读过什么", query))
 
 
-async def take_recent_thoughts_for_chat(actor: str = "aion", limit: int = 5, *, query: str = "") -> str:
+async def take_recent_thoughts_for_chat(
+    actor: str = "aion", limit: int = 5, *, query: str = "", work_refs: set[str] | None = None,
+) -> str:
     """Return active short-term thoughts as gentle conversational state (default injected)."""
     if actor not in ACTORS:
         return ""
@@ -372,7 +405,12 @@ async def take_recent_thoughts_for_chat(actor: str = "aion", limit: int = 5, *, 
     rows = []
     added_reading = False
     for row in candidates:
-        if row.get("source_action") == "study_visit":
+        action = row.get("source_action")
+        if action == WORK_THOUGHT_ACTION:
+            if work_refs is None:
+                continue
+            work_refs.add(row["source_ref"])
+        if action == "study_visit":
             if added_reading or not _study_thought_matches(row.get("content", ""), query):
                 continue
             added_reading = True
@@ -387,9 +425,10 @@ async def take_recent_thoughts_for_chat(actor: str = "aion", limit: int = 5, *, 
         date = time.strftime("%m-%d", time.localtime(ts))
         action = _ACTION_LABELS.get(row.get("source_action") or "", row.get("source_action") or "闲时活动")
         lines.append(f"- {date}（{action}）{row['content']}")
+    occasions = "闲时活动或作品验收" if work_refs else "闲时活动"
     return (
         "[你近期留在心里的想法]\n"
-        "（说明：下面是你最近在闲时活动里留下的几条个人念头，属于你自己的近况与好奇心，不是用户交给你的任务。"
+        f"（说明：下面是你最近在{occasions}里留下的几条个人念头，属于你自己的近况与好奇心，不是用户交给你的任务。"
         "如果聊到相关内容、或你想自己带起新话题，可以顺势自然地说；"
         "如果刚才最近几轮对话里你已经提过或聊得差不多了，就不要重复再提；和当前话题不搭边时也完全不用硬拐。）\n"
         + "\n".join(lines)
@@ -506,6 +545,7 @@ async def create_long_term_thought_card(
     importance: float = 0.8,
     source_ref: str = "",
     study_source: str = "",
+    idempotency_key: str = "",
 ) -> dict | None:
     """Create a long-term thought card directly in `memories` or `chatroom_memories`."""
     if actor not in ACTORS:
@@ -528,8 +568,13 @@ async def create_long_term_thought_card(
     emb_blob = _pack_embedding(vec) if vec else None
     emb_model = embedding_model_of(vec, pre_model) if vec else ""
 
+    card_suffix = (
+        uuid.uuid5(uuid.NAMESPACE_URL, f"riverfold:thought:{actor}:{idempotency_key}").hex
+        if idempotency_key else uuid.uuid4().hex
+    )
+    conflict = " ON CONFLICT(id) DO NOTHING" if idempotency_key else ""
     if actor == "aion":
-        card_id = "mem_lan_thought_" + uuid.uuid4().hex
+        card_id = "mem_lan_thought_" + card_suffix
         origin = f"{THOUGHT_SOURCE}{source_ref}" if source_ref else "room_thought_card"
         async with get_db() as db:
             await _ensure_embedding_stale_column(db, "memories")
@@ -547,11 +592,13 @@ async def create_long_term_thought_card(
             if "embedding_model" in cols:
                 insert_cols.append("embedding_model")
                 insert_vals.append(emb_model)
-            await db.execute(
-                f"INSERT INTO memories ({','.join(insert_cols)}) VALUES({','.join('?' for _ in insert_cols)})",
+            cursor = await db.execute(
+                f"INSERT INTO memories ({','.join(insert_cols)}) VALUES({','.join('?' for _ in insert_cols)}){conflict}",
                 tuple(insert_vals),
             )
             await db.commit()
+        if not cursor.rowcount:
+            return {"id": card_id}
         item = {
             "id": card_id,
             "actor": "aion",
@@ -575,7 +622,7 @@ async def create_long_term_thought_card(
         return item
 
     room_id = "connor_unified"
-    card_id = "cr_lumi_thought_" + uuid.uuid4().hex
+    card_id = "cr_lumi_thought_" + card_suffix
     async with get_db() as db:
         await _ensure_embedding_stale_column(db, "chatroom_memories")
         cols = await table_columns(db, "chatroom_memories")
@@ -592,11 +639,13 @@ async def create_long_term_thought_card(
         if "embedding_model" in cols:
             insert_cols.append("embedding_model")
             insert_vals.append(emb_model)
-        await db.execute(
-            f"INSERT INTO chatroom_memories ({','.join(insert_cols)}) VALUES({','.join('?' for _ in insert_cols)})",
+        cursor = await db.execute(
+            f"INSERT INTO chatroom_memories ({','.join(insert_cols)}) VALUES({','.join('?' for _ in insert_cols)}){conflict}",
             tuple(insert_vals),
         )
         await db.commit()
+    if not cursor.rowcount:
+        return {"id": card_id}
     item = {
         "id": card_id,
         "actor": "connor",

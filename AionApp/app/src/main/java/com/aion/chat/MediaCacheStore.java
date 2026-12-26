@@ -45,29 +45,39 @@ final class MediaCacheStore {
     private final File cacheDir;
     private final SharedPreferences preferences;
     private final OkHttpClient client;
-    private final ExecutorService maintenance = Executors.newSingleThreadExecutor();
-    private final ExecutorService audioDownloads = Executors.newFixedThreadPool(2);
+    private final ExecutorService maintenance;
+    private final ExecutorService audioDownloads;
+    private final boolean appOwned;
     private final Map<String, List<java.util.function.Consumer<File>>> pendingAudio = new HashMap<>();
     private final Object[] downloadLocks = new Object[16];
-    private static MediaCacheStore shared;
+    private static final Map<String, MediaCacheStore> sharedStores = new HashMap<>();
+
+    private static class AppWorkers {
+        static final ExecutorService MAINTENANCE = Executors.newSingleThreadExecutor();
+        static final ExecutorService DOWNLOADS = Executors.newFixedThreadPool(2);
+    }
 
     static synchronized MediaCacheStore shared(Context context) {
-        if (shared == null) shared = new MediaCacheStore(context);
-        return shared;
+        // 端口不同仅隔离文件和任务队列，切换时不打断上一个实例仍在收尾的下载。
+        return sharedStores.computeIfAbsent(AcceptanceEndpoint.cacheSuffix(context),
+                key -> new MediaCacheStore(context));
     }
 
     MediaCacheStore(Context context) {
         this(resolveStorageDir(context.getApplicationContext()),
-                context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE),
+                context.getApplicationContext().getSharedPreferences(
+                        PREFS + AcceptanceEndpoint.cacheSuffix(context), Context.MODE_PRIVATE),
                 new OkHttpClient.Builder().connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
                     .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-                    .callTimeout(25, java.util.concurrent.TimeUnit.SECONDS).build());
+                    .callTimeout(25, java.util.concurrent.TimeUnit.SECONDS).build(), true);
     }
 
     private static File resolveStorageDir(Context appContext) {
         // 放到 no_backup 目录避免被系统“清理缓存”抹掉离线语音，同时不进入云备份。
-        File target = new File(appContext.getNoBackupFilesDir(), "media-v1");
+        String suffix = AcceptanceEndpoint.cacheSuffix(appContext);
+        File target = new File(appContext.getNoBackupFilesDir(), "media-v1" + suffix);
         if (!target.exists()) target.mkdirs();
+        if (!suffix.isEmpty()) return target;
         File legacy = new File(appContext.getCacheDir(), "media-v1");
         if (legacy.isDirectory() && !legacy.equals(target)) {
             File[] files = legacy.listFiles();
@@ -83,6 +93,13 @@ final class MediaCacheStore {
     }
 
     MediaCacheStore(File directory, SharedPreferences prefs, OkHttpClient httpClient) {
+        this(directory, prefs, httpClient, false);
+    }
+
+    private MediaCacheStore(File directory, SharedPreferences prefs, OkHttpClient httpClient, boolean appOwned) {
+        this.appOwned = appOwned;
+        maintenance = appOwned ? AppWorkers.MAINTENANCE : Executors.newSingleThreadExecutor();
+        audioDownloads = appOwned ? AppWorkers.DOWNLOADS : Executors.newFixedThreadPool(2);
         cacheDir = directory;
         if (!cacheDir.exists()) cacheDir.mkdirs();
         preferences = prefs;
@@ -208,7 +225,7 @@ final class MediaCacheStore {
     }
 
     void shutdown() {
-        if (this == shared) return; // App-level cache is also owned by the push service.
+        if (appOwned) return; // App 进程的下载线程由各隔离地址共用。
         maintenance.shutdown();
         audioDownloads.shutdown();
     }

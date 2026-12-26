@@ -138,7 +138,7 @@ THEATER_ITEM_PATTERN = re.compile(r'\[剧场道具[：:]([^\]]+)\]')
 _SYSTEM_MSG_CONTEXT_KEYWORDS = ('查看了监控', '搜索了', '点歌', '点了一首', '推荐了', '查看了动态', '视频通话', '本条为微信消息')
 from context_builder import (
     fetch_merged_timeline, render_merged_timeline, build_health_summary,
-    build_context_segments, render_transcript_note, append_message_meta,
+    build_context_segments, recalled_work_hint, render_transcript_note, append_message_meta,
     WISH_CMD_PATTERN, _build_recall_query, strip_tool_commands,
     BAND_VIBRATE_CMD_PATTERN,
 )
@@ -2380,6 +2380,10 @@ async def _build_private_reply_prompt(turn: _PrivateTurn, model_key: str, merged
             detail_text=detail_text,
             recall_trace=recall_trace,
         )
+        if not turn.whisper_mode:
+            work_hint = await recalled_work_hint(residents.PRIMARY, recalled)
+            if work_hint is not None:
+                history.insert(cap_idx + inject_offset, work_hint)
 
     return _PrivatePrompt(
         history=history, merged=merged, worldbook=wb, surfaced=surfaced, recalled=recalled,
@@ -2789,7 +2793,13 @@ async def _run_private_reply(
         # 将音乐点歌信息存入 attachments，刷新后可显示胶囊
         music_atts = [{"type": "music", "name": s["name"], "artist": s["artist"], "id": s["id"]} for s in music_cards] if music_cards else []
         full_text, image_atts = _extract_reply_image_attachments(full_text)
-        reply_atts = _dedupe_attachments(music_atts + luckin_payment_attachments(luckin_results) + image_atts + kitchen_atts)
+        from agent_delegation import agent_delegation_mgr
+        full_text, work_atts = agent_delegation_mgr.work_attachments(
+            full_text, actor="aion", message_id=ai_msg_id, private=not turn.whisper_mode,
+        )
+        reply_atts = _dedupe_attachments(
+            music_atts + luckin_payment_attachments(luckin_results) + image_atts + kitchen_atts + work_atts,
+        )
         reply_atts = await _with_link_previews(full_text, reply_atts)
         full_text = strip_urls_for_message(full_text)
         reply_atts = await with_band_vibration_attachment(ai_msg_id, reply_atts)

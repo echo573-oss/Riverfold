@@ -1105,6 +1105,16 @@ async def _process_chatroom_commands(
         full_text, source_type="chatroom", source_id=room_id,
         sender=who_identity, source_msg_id=msg_id,
     )
+    from agent_delegation import SHARE_WORK_RE, agent_delegation_mgr
+    if SHARE_WORK_RE.search(full_text):
+        async with get_db() as db:
+            audience = await scenes.roster(db, room_id)
+        full_text, work_atts = agent_delegation_mgr.work_attachments(
+            full_text, actor=who_identity, message_id=msg_id,
+            private=audience.kind == scenes.DIRECT and who_identity in audience.ids,
+        )
+        if work_atts:
+            triggered["delegation_works"] = work_atts
     full_text = await process_band_vibration(
         full_text,
         source_type="chatroom",
@@ -6713,6 +6723,7 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
     attachments = (
         saved_imgs + _music_attachments_from_triggered(triggered)
         + _luckin_attachments_from_triggered(triggered) + _toy_attachments_from_triggered(triggered)
+        + triggered.get("delegation_works", [])
         + _private_whisper_attachments(triggered) + kitchen_atts
     )
     debug_payload = _chatroom_debug_payload(

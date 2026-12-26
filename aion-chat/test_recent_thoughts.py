@@ -270,6 +270,75 @@ class LanThoughtMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([], await recent_thoughts.list_long_term_thought_cards("aion"))
         self.assertEqual(1, len(await recent_thoughts.list_long_term_thought_cards("connor")))
 
+    async def test_recalled_thoughts_offer_work_originals_only_to_the_owner(self):
+        import agent_delegation as delegation
+        import context_builder
+
+        root = Path(self.temp.name)
+        mgr = delegation.AgentDelegationManager(base_dir=root / "delegation", uploads_dir=root / "uploads")
+        mgr.record_heartbeat(delegation.DEFAULT_EXECUTOR_ID)
+        task_ids = {}
+        card_ids = {}
+        with (
+            patch.object(delegation, "_is_enabled", return_value=True),
+            patch.object(delegation, "agent_delegation_mgr", mgr),
+            patch.object(context_builder, "is_capability_enabled", return_value=True),
+            patch.object(mgr, "_deliver_actor_message", AsyncMock()) as send,
+        ):
+            for actor, title in (("aion", "青色纸舟"), ("connor", "远处的钟")):
+                task, err = mgr.create_task(actor=actor, kind="flow_music", title=title, intent="原创器乐")
+                self.assertTrue(task, err)
+                task_id = task_ids[actor] = task["id"]
+                self.assertEqual(mgr.poll_next_dispatch()["task_id"], task_id)
+                mgr.mark_dispatched(task_id, ok=True, external_session_id=f"{actor}-fixture")
+                mgr.claim_generation(task_id, 1, None)
+                path = Path(task["artifact_dir"]) / "track.mp3"
+                path.write_bytes(b"ID3" + b"\0" * 24)
+                report = mgr.receive_report(
+                    task_id, status="done", summary="试听夹具", files=[str(path)], trigger_review=False,
+                )
+                verdict = {"decision": "keep", "recent_thought": "下次聊到旅行时，可以考虑发给她。"}
+                if actor == "aion":
+                    verdict["thought_card"] = {"content": "旅途中偶尔的安静很珍贵。", "keywords": "旅途,安静"}
+                with patch.object(mgr, "_review_with_actor", AsyncMock(return_value=verdict)):
+                    await mgr._review_and_finalize(task_id, report["report_id"])
+
+                self.assertNotIn("考虑发给她", await recent_thoughts.take_recent_thoughts_for_chat(actor))
+                refs = set()
+                private_note = await recent_thoughts.take_recent_thoughts_for_chat(actor, work_refs=refs)
+                self.assertIn("考虑发给她", private_note)
+                self.assertEqual(refs, {task_id})
+                self.assertIsNone(await recent_thoughts.save_recent_thought(
+                    actor, "重试验收不应另起一条近期想法。", source_action=recent_thoughts.WORK_THOUGHT_ACTION,
+                    source_ref=task_id,
+                ))
+                if actor == "aion":
+                    card_ids[actor] = (await recent_thoughts.list_long_term_thought_cards(actor))[0]["id"]
+                else:
+                    notes = await recent_thoughts.list_active_recent_thoughts(actor)
+                    self.assertEqual(len(notes), 1)
+                    self.assertEqual(await recent_thoughts.list_long_term_thought_cards(actor), [])
+                    promoted = await recent_thoughts.promote_recent_thought(
+                        actor, notes[0]["id"], target="memory_card", keywords="旅途,分享",
+                    )
+                    card_ids[actor] = promoted["ref_id"]
+
+            self.assertEqual(mgr.work_context("aion", "海边的风景"), "")
+            aion_recalled, _ = await memory.recall_memories("海边的风景", query_keywords=[], threshold=0.45)
+            connor_recalled = await chatroom.recall_chatroom_memories(
+                "海边的风景", "connor_unified", "connor", [], threshold=0.45,
+            )
+            for actor, other, recalled in (
+                ("aion", "connor", aion_recalled), ("connor", "aion", connor_recalled),
+            ):
+                self.assertIn(card_ids[actor], {m["id"] for m in recalled})
+                hint = await context_builder.recalled_work_hint(actor, recalled)
+                self.assertIn(task_ids[actor], hint["content"])
+                self.assertIn("不必分享", hint["content"])
+                self.assertNotIn(task_ids[other], hint["content"])
+                self.assertIsNone(await context_builder.recalled_work_hint(other, recalled))
+            send.assert_not_awaited()
+
     async def test_recent_thought_3day_dedup_blocks_done_faded_promoted_but_allows_archived(self):
         t_done = await recent_thoughts.save_recent_thought(
             "aion", "想去看一场晚风里的露天电影。", source_action="web_roam"
