@@ -244,28 +244,135 @@ class SwitchedSourceTests(IsolatedDb):
         self.assertEqual([("新线",)], self.rows(
             "SELECT model FROM chatroom_members WHERE room_id='g1' AND member_id=?", (r.COMPANION,)))
 
-    def test_resident_effort_routes_uses_override_and_skips_legacy(self):
+    def test_resident_effort_routes_reuses_resident_route_and_skips_invalid(self):
         from types import SimpleNamespace
+        import config
+        import resident_runtime
         from routes import chatroom as routes
         new_id = "6f1f6b1e-2d1c-4a5e-9b3c-1e2f3a4b5c6d"
         other_id = "7f1f6b1e-2d1c-4a5e-9b3c-1e2f3a4b5c6d"
-        missing_id = "8f1f6b1e-2d1c-4a5e-9b3c-1e2f3a4b5c6d"
-        roster = SimpleNamespace(current=(
-            SimpleNamespace(member=scenes.OWNER, model=""),
-            SimpleNamespace(member=r.PRIMARY, model="aion-line"),
-            SimpleNamespace(member=r.COMPANION, model="connor-line"),
-            SimpleNamespace(member=new_id, model="override-line"),
-            SimpleNamespace(member=other_id, model=""),
-            SimpleNamespace(member=missing_id, model=""),
-        ))
-        def fake_history(member_id):
-            if member_id == missing_id:
-                raise r.IdentityError()
-            return SimpleNamespace(route="default-line" if member_id == other_id else "ignored-line")
-        fake_dir = SimpleNamespace(history=fake_history)
-        with patch.object(r, "DIRECTORY", fake_dir):
-            self.assertEqual(routes._resident_effort_routes(roster), ["override-line", "default-line"])
+        broken_id = "8f1f6b1e-2d1c-4a5e-9b3c-1e2f3a4b5c6d"
+        stints = {
+            new_id: SimpleNamespace(member=new_id, model="Alias · Override"),
+            other_id: SimpleNamespace(member=other_id, model=""),
+            broken_id: SimpleNamespace(member=broken_id, model=""),
+        }
+        roster = SimpleNamespace(
+            speakers=(r.PRIMARY, r.COMPANION, new_id, other_id, broken_id),
+            stint=lambda member_id: stints[member_id],
+        )
+        fake_dir = r.Directory([
+            r.Resident("AI", r.PRIMARY),
+            r.Resident("第二AI", r.COMPANION),
+            r.Resident("小满", new_id, True, "人设", "Std-Default"),
+            r.Resident("小暑", other_id, True, "人设", "Native-302"),
+            r.Resident("断线", broken_id, True, "人设", "Unknown-Route"),
+        ])
+        models = {
+            "Canonical-Override": {"provider": "siwc", "model": "m1"},
+            "Native-302": {"provider": "302.ai", "model": "m2"},
+        }
+        with (patch.object(r, "DIRECTORY", fake_dir),
+              patch.dict(config.MODELS, models, clear=True),
+              patch.dict(config._LEGACY_MODEL_KEY_ALIASES, {"Alias · Override": "Canonical-Override"})):
+            self.assertEqual(
+                routes._resident_effort_routes(roster),
+                [
+                    resident_runtime.resident_route(roster, new_id),
+                    resident_runtime.resident_route(roster, other_id),
+                ],
+            )
+            self.assertEqual(routes._resident_effort_routes(roster), ["Canonical-Override", "Native-302"])
             self.assertEqual(routes._resident_effort_routes(None), [])
+
+    async def test_room_reasoning_effort_reaches_final_provider_for_resident_rooms(self):
+        import asyncio
+        import ai_providers
+        import anthropic_messages
+        import config
+        from routes import chatroom as routes
+
+        r1 = "6f1f6b1e-2d1c-4a5e-9b3c-1e2f3a4b5c6d"
+        r2 = "7f1f6b1e-2d1c-4a5e-9b3c-1e2f3a4b5c6d"
+        fake_dir = r.Directory([
+            r.Resident("AI", r.PRIMARY),
+            r.Resident("第二AI", r.COMPANION),
+            r.Resident("小满", r1, True, "我是小满", "Test-SIWC"),
+            r.Resident("小暑", r2, True, "我是小暑", "Test-302"),
+        ])
+        fake_models = {
+            "Test-SIWC": {"provider": "siwc", "model": "gpt-test", "vision": True},
+            "Test-302": {
+                "provider": "302.ai",
+                "model": "claude-test",
+                "max_tokens": 256,
+                "adaptive": True,
+                "vision": True,
+            },
+        }
+        recorded: list[tuple[str, str, str]] = []
+
+        async def fake_call_siwc(messages, model, meta=None, temperature=None, max_tokens=None, request_timeout=120):
+            recorded.append(("siwc", (meta or {}).get("_room_log", {}).get("room_id", ""), (meta or {}).get("reasoning_effort", "")))
+            yield "收到。"
+
+        async def fake_call_302(messages, cfg, meta, max_tokens, cancel_event, request_timeout):
+            body = anthropic_messages.build_request(messages, cfg, meta, max_tokens)
+            recorded.append(("302.ai", (meta or {}).get("_room_log", {}).get("room_id", ""), body["output_config"]["effort"]))
+            yield "明白。"
+
+        async with self.database.get_db() as db:
+            for room_id, kind, members in (
+                ("direct-new", scenes.DIRECT, (r1,)),
+                ("group-mixed", scenes.GROUP, (r.PRIMARY, r2)),
+                ("group-new", scenes.GROUP, (r1, r2)),
+            ):
+                await db.execute(
+                    "INSERT INTO chatroom_rooms(id,title,type,context_minutes,created_at,updated_at) VALUES(?,?,?,30,1,1)",
+                    (room_id, room_id, kind),
+                )
+                with patch.object(r, "DIRECTORY", fake_dir):
+                    if kind == scenes.DIRECT:
+                        await scenes.open_direct(db, room_id, members[0])
+                    else:
+                        await scenes.open_group(db, room_id, members)
+            await db.commit()
+
+        effort_settings = {
+            "siwc_reasoning_effort": "low",
+            "ai302_effort": "low",
+            "window_reasoning_efforts": {
+                "room:direct-new": "xhigh",
+                "room:group-mixed": "high",
+                "302:room:group-mixed": "max",
+                "room:group-new": "high",
+                "302:room:group-new": "xhigh",
+            },
+        }
+        msgs = [{"id": "u1", "sender": "user", "content": "测试推理强度", "created_at": 1.0, "seq": 1}]
+        with (patch.object(r, "DIRECTORY", fake_dir),
+              patch.dict(config.MODELS, fake_models, clear=True),
+              patch.dict(ai_providers.MODELS, fake_models, clear=True),
+              patch.dict(config.SETTINGS, effort_settings, clear=False),
+              patch.dict(ai_providers.SETTINGS, effort_settings, clear=False),
+              patch.object(ai_providers, "call_siwc", fake_call_siwc),
+              patch.object(anthropic_messages, "call_302", fake_call_302),
+              patch.object(routes, "scene_group_context", AsyncMock(return_value=([{"role": "user", "content": "你好"}], None))),
+              patch.object(routes, "load_chatroom_config", return_value={"aion_model": "Test-SIWC"})):
+            q = asyncio.Queue()
+            await routes._reply_resident(r1, "direct-new", msgs, 30, "测试推理强度", q, scene=scenes.DIRECT, hold_save=True)
+            await routes._reply_resident(r.PRIMARY, "group-mixed", msgs, 30, "测试推理强度", q, scene=scenes.GROUP, model_key="Test-SIWC", hold_save=True)
+            await routes._reply_resident(r2, "group-mixed", msgs, 30, "测试推理强度", q, scene=scenes.GROUP, hold_save=True)
+            await routes._reply_resident(r1, "group-new", msgs, 30, "测试推理强度", q, scene=scenes.GROUP, hold_save=True)
+            await routes._reply_resident(r2, "group-new", msgs, 30, "测试推理强度", q, scene=scenes.GROUP, hold_save=True)
+
+        self.assertEqual(recorded, [
+            ("siwc", "direct-new", "xhigh"),
+            ("siwc", "group-mixed", "high"),
+            ("302.ai", "group-mixed", "max"),
+            ("siwc", "group-new", "high"),
+            ("302.ai", "group-new", "xhigh"),
+        ])
 
     async def test_old_version_slot_writes_are_translated_into_members(self):
         con = sqlite3.connect(self.db_path)

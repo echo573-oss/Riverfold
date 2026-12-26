@@ -221,6 +221,8 @@ test('residents share the companion styles and Lumi-only entries fold with one r
   assert.ok(residentRules.length >= 8);
   for (const rule of residentRules) assert.match(rule, /:is\([^)]*\.connor, \.resident[^)]*\)|:is\(\.aion, \.connor, \.resident/);
   assert.match(css, /body\[data-room-access="chat"\] \[data-full-access-only\]/);
+  assert.doesNotMatch(css, /\[style\*="none"\]/);
+  assert.match(css, /#rowReasoningEffort[\s\S]*grid-auto-flow:\s*column/);
   const html = fs.readFileSync(path.join(ROOT, 'static', 'chatroom.html'), 'utf8');
   for (const entry of ['window.AionRps?.start()', 'VoiceCall.openChatroom()', 'crOpenWhisper()', 'crOpenTransferDialog()',
     'crInsertFutureLetterPrompt()', 'openMemory()', 'crOpenPersona()', 'crOpenDiary()', 'crOpenToyControls()',
@@ -302,6 +304,164 @@ test('saving settings in a resident direct room only patches context_limit and p
   assert.equal(ctx.currentRoom.context_limit, 50);
   assert.equal(ctx.currentRoom.reasoning_effort, 'high');
   assert.equal(ctx.currentRoom.ai302_effort, 'high');
+  assert.equal(nodes.setReasoningEffort.dataset.initial, 'high');
+  assert.equal(nodes.setAi302Effort.dataset.initial, 'high');
+});
+
+test('saveSettings skips hidden or unchanged effort fields and preserves committed state on partial failure', async () => {
+  const apiCalls = [];
+  const fetchCalls = [];
+  const snapshots = [];
+  let closed = 0;
+  let failNative = true;
+  const nodes = {
+    saveSettingsBtn: { disabled: false, textContent: '保存' },
+    setContextLimit: { value: '60' },
+    setAiRounds: { value: '1' },
+    setReplyOrder: { value: 'random' },
+    setAionModel: { value: 'std' },
+    setConnorModel: { value: 'std' },
+    // 隐藏字段即使 value != initial 也不得写入；未改字段也不得发请求。
+    setReasoningEffort: { value: 'high', dataset: { initial: 'high' } },
+    fieldReasoningEffort: { style: { display: '' } },
+    setAi302Effort: { value: 'max', dataset: { initial: 'low' } },
+    fieldAi302Effort: { style: { display: 'none' } },
+    setFableCache: { value: '1h', dataset: { initial: '5m' } },
+    fieldFableCache: { style: { display: 'none' } },
+    setCodexVerbosity: { value: 'high' },
+    setIncludeCrossMessages: { checked: true },
+    setIncludePeerDm: { checked: true },
+    setTtsEnabled: { checked: false },
+    setTtsAionVoice: { value: '' },
+    setTtsConnorVoice: { value: '' },
+  };
+  const ctx = {
+    currentRoom: { ...DIRECT, title: '和 小满 私聊', context_limit: 30 },
+    rooms: [{ ...DIRECT, title: '和 小满 私聊', context_limit: 30 }],
+    chatroomModel: 'std', chatroomConnorModel: 'std', chatroomModels: [],
+    roomTitleEl: { textContent: '' },
+    document: { getElementById: id => nodes[id] || null },
+    crAmbientReadInputs: () => ({}),
+    api: async (p, opts) => {
+      const body = JSON.parse(opts.body);
+      apiCalls.push([p, body]);
+      return { ok: true, room: { id: 'man', title: '和 小满 私聊', context_limit: body.context_limit }, config: {} };
+    },
+    fetch: async (url, opts) => {
+      const body = JSON.parse(opts.body);
+      fetchCalls.push([url, body]);
+      if (body.native && failNative) return { ok: false };
+      return { ok: true };
+    },
+    renderRoomList() {},
+    crSaveSettingsSnapshot(room, cfg) { snapshots.push({ room: { ...room }, cfg: { ...cfg } }); },
+    closeSettings() { closed += 1; },
+    toast() {},
+    crApplyAmbientVoiceConfig() {}, crSendTTSState() {}, updateHeaderActions() {}, crAmbientSyncRunning: async () => {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    block('function crIsResident', 'function crCanRateAiMsg')
+    + block('async function saveSettings()', 'async function triggerDigest()'),
+    ctx,
+  );
+  // 1) 未修改且另一项隐藏：只 PATCH context_limit，零推理强度 PUT。
+  await ctx.saveSettings();
+  assert.equal(fetchCalls.length, 0);
+  assert.equal(closed, 1);
+
+  // 2) 两项都可见且修改：第一项成功、第二项失败 -> 已提交部分同步到 currentRoom/snapshot/initial，弹窗保持打开。
+  nodes.setContextLimit.value = '75';
+  nodes.setReasoningEffort.value = 'xhigh';
+  nodes.fieldAi302Effort.style.display = '';
+  nodes.setAi302Effort.value = 'max';
+  nodes.setAi302Effort.dataset.initial = 'low';
+  await ctx.saveSettings();
+  assert.equal(closed, 1);
+  assert.equal(ctx.currentRoom.context_limit, 75);
+  assert.equal(ctx.currentRoom.reasoning_effort, 'xhigh');
+  assert.equal(ctx.currentRoom.ai302_effort, undefined);
+  assert.equal(nodes.setReasoningEffort.dataset.initial, 'xhigh');
+  assert.equal(nodes.setAi302Effort.dataset.initial, 'low');
+  assert.equal(snapshots.at(-1).room.reasoning_effort, 'xhigh');
+
+  // 3) 重试保存：仅补发失败的 ai302_effort，不再重复发已成功的 reasoning_effort。
+  fetchCalls.length = 0;
+  failNative = false;
+  await ctx.saveSettings();
+  assert.deepEqual(fetchCalls, [
+    ['/api/settings/siwc_reasoning_effort', { scope: 'room', window_id: 'man', native: true, reasoning_effort: 'max' }],
+  ]);
+  assert.equal(closed, 2);
+  assert.equal(ctx.currentRoom.ai302_effort, 'max');
+  assert.equal(nodes.setAi302Effort.dataset.initial, 'max');
+});
+
+test('openSettings converges resident_effort_routes sync and preserves user edits during async load', async () => {
+  const nodes = {
+    settingsOverlay: { classList: { add() {}, toggle() {} } },
+    setContextLimit: { value: '30' },
+    setAiRounds: { value: '1' },
+    setAionModel: { innerHTML: '', value: 'std' },
+    setConnorModel: { innerHTML: '', value: 'std' },
+    setReasoningEffort: { value: 'medium', dataset: { initial: 'medium' } },
+    setCodexVerbosity: { value: 'high' },
+    optAion: { textContent: '' },
+    optConnor: { textContent: '' },
+    setReplyOrder: { value: 'random' },
+    fieldAiRounds: { style: { display: '' } },
+    fieldReplyOrder: { style: { display: '' } },
+    fieldAionModel: { style: { display: '' } },
+    fieldAionVoice: { style: { display: '' } },
+    fieldReasoningEffort: { style: { display: '' } },
+    fieldAi302Effort: { style: { display: 'none' } },
+    fieldFableCache: { style: { display: 'none' } },
+    setFableCache: { value: '', dataset: {} },
+    setAi302Effort: { value: '', dataset: {} },
+    setTtsEnabled: { checked: false },
+    setTtsAionVoice: { value: '' },
+    setTtsConnorVoice: { value: '' },
+  };
+  let resolveSettings;
+  const ctx = {
+    currentRoom: { ...DIRECT, title: '和 小满 私聊', context_limit: 30 },
+    crSettingsDirtyAt: 0,
+    crSettingsLoadingRoomId: null,
+    chatroomModels: [
+      { key: 'std', provider: 'siwc' },
+      { key: 'native', provider: '302.ai', ai302_effort: 'high' },
+    ],
+    chatroomModel: 'std', chatroomConnorModel: 'std', chatroomReplyOrder: 'random',
+    crAiName: '甲', crConnorName: '乙', crTtsEnabled: false, crTtsAionVoice: '', crTtsConnorVoice: '',
+    localStorage: { getItem: () => null },
+    document: { getElementById: id => nodes[id] || null },
+    applyChatroomNames() {}, crApplyAmbientVoiceConfig() {}, crCurrentSettingsConfig: () => ({}),
+    renderModelOptions: () => '', updateHeaderActions() {},
+    crApplyIntimacyState() {}, crIntimacyEnabled: () => false, crSyncIntimacy() {},
+    crLoadSettingsSnapshot: () => null, crSaveSettingsSnapshot() {}, crLoadTTSVoices() {},
+    fetchChatroomModels: async () => {}, toast() {},
+    api: () => new Promise(resolve => { resolveSettings = resolve; }),
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    block('function crIsResident', 'function crCanRateAiMsg')
+    + block('function crModelEffort(', 'function closeSettings('),
+    ctx,
+  );
+  const opening = ctx.openSettings();
+  // 用户在异步设置返回前已经改了上下文条数
+  nodes.setContextLimit.value = '88';
+  ctx.crSettingsDirtyAt = Date.now() + 10;
+  resolveSettings({
+    room: { ...DIRECT, context_limit: 30, resident_effort_routes: ['native'] },
+    config: { ai302_effort: 'max', reasoning_effort: 'low' },
+  });
+  await opening;
+  assert.equal(nodes.setContextLimit.value, '88');
+  assert.deepEqual(ctx.currentRoom.resident_effort_routes, ['native']);
+  assert.equal(nodes.fieldReasoningEffort.style.display, 'none');
+  assert.equal(nodes.fieldAi302Effort.style.display, '');
+  assert.equal(nodes.setAi302Effort.value, 'max');
 });
 
 test('crModelEffort follows resident_effort_routes for direct and expanded rooms without exposing fable cache', () => {

@@ -4525,19 +4525,18 @@ async def _legacy_fields_or_blank(db, room_id: str) -> dict:
 
 
 def _resident_effort_routes(current_roster: scenes.Roster | None) -> list[str]:
-    """当前在场新居民的实际线路键（房间覆盖优先），供房间设置判断推理强度档位；不因无效线路报错。"""
+    """当前在场可发言新居民的实际执行线路键，供房间设置判断推理强度档位；单条无效时跳过，不阻塞打开设置。"""
     if current_roster is None:
         return []
     keys: list[str] = []
-    for stint in current_roster.current:
-        if stint.member == scenes.OWNER or stint.member in residents.LEGACY_IDS:
+    for actor in current_roster.speakers:
+        if actor in residents.LEGACY_IDS:
             continue
         try:
-            rec = residents.DIRECTORY.history(stint.member)
-        except residents.IdentityError:
-            rec = None
-        key = (stint.model or (rec.route if rec else "") or "").strip()
-        if key and key not in keys:
+            key = resident_runtime.resident_route(current_roster, actor)
+        except (residents.IdentityError, resident_runtime.RouteError):
+            continue
+        if key not in keys:
             keys.append(key)
     return keys
 

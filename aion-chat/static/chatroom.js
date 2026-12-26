@@ -6044,9 +6044,6 @@ function crPopulateSettings(room, cfg = {}) {
   document.getElementById('fieldAiRounds').style.display = isConnor1v1 ? 'none' : '';
   document.getElementById('fieldReplyOrder').style.display = isConnor1v1 ? 'none' : '';
   document.getElementById('fieldAionModel').style.display = isConnor1v1 ? 'none' : '';
-  if (typeof currentRoom !== 'undefined' && currentRoom?.id === room.id && Array.isArray(room.resident_effort_routes)) {
-    currentRoom.resident_effort_routes = room.resident_effort_routes;
-  }
   document.getElementById('setAi302Effort').dataset.windowEffort = cfg.ai302_effort || '';
   crModelEffort(true, room);
   document.getElementById('fieldAionVoice').style.display = isConnor1v1 ? 'none' : '';
@@ -6081,6 +6078,12 @@ async function openSettings() {
   });
   crSyncIntimacy(roomId);
   const cached = crLoadSettingsSnapshot(roomId);
+  const syncResidentEffortRoutes = room => {
+    if (Array.isArray(room?.resident_effort_routes)) {
+      currentRoom.resident_effort_routes = room.resident_effort_routes;
+    }
+  };
+  syncResidentEffortRoutes(cached?.room);
   crPopulateSettings(cached?.room || currentRoom, cached?.config || crCurrentSettingsConfig());
   crLoadTTSVoices(); // 音色慢也不阻塞主要设置。
   if (!chatroomModels.length) fetchChatroomModels().catch(e => toast(e.message || '模型列表刷新失败'));
@@ -6089,11 +6092,15 @@ async function openSettings() {
     const result = await api(`/rooms/${roomId}/settings`, { timeoutMs: 10000 });
     if (crSettingsLoadingRoomId !== roomId || currentRoom?.id !== roomId) return;
     crSaveSettingsSnapshot(result.room, result.config);
-    if (Array.isArray(result.room?.resident_effort_routes)) {
-      currentRoom.resident_effort_routes = result.room.resident_effort_routes;
-    }
+    syncResidentEffortRoutes(result.room);
     if (!crSettingsDirtyAt || crSettingsDirtyAt <= openStartedAt) {
       crPopulateSettings(result.room, result.config);
+    } else {
+      const effortEl302 = document.getElementById('setAi302Effort');
+      if (effortEl302 && !effortEl302.dataset.windowEffort && result.config?.ai302_effort) {
+        effortEl302.dataset.windowEffort = result.config.ai302_effort;
+      }
+      crModelEffort(false, result.room);
     }
   } catch(e) {
     if (!cached) toast(e.message || '设置刷新失败，当前显示本地值');
@@ -6411,15 +6418,16 @@ async function saveSettings() {
   const nextReplyOrder = document.getElementById('setReplyOrder').value || 'random';
   const nextAionModel = document.getElementById('setAionModel')?.value || chatroomModel;
   const nextConnorModel = document.getElementById('setConnorModel')?.value || chatroomConnorModel || 'Codex';
-  const initialEffort = document.getElementById('setReasoningEffort')?.dataset.initial;
+  const effortEl = document.getElementById('setReasoningEffort');
+  const initialEffort = effortEl?.dataset.initial;
   const nextReasoningEffort = document.getElementById('fieldReasoningEffort')?.style.display === 'none'
-    ? '' : document.getElementById('setReasoningEffort')?.value || '';
+    ? '' : effortEl?.value || '';
   const effort = document.getElementById('setAi302Effort');
   const cache = document.getElementById('setFableCache');
   const next302 = {};
-  if (effort && document.getElementById('fieldAi302Effort').style.display !== 'none' && effort.value !== effort.dataset.initial)
+  if (effort && document.getElementById('fieldAi302Effort')?.style.display !== 'none' && effort.value !== effort.dataset.initial)
     next302.ai302_effort = effort.value;
-  if (cache && document.getElementById('fieldFableCache').style.display !== 'none' && cache.value !== cache.dataset.initial)
+  if (cache && document.getElementById('fieldFableCache')?.style.display !== 'none' && cache.value !== cache.dataset.initial)
     next302.fable_cache = cache.value;
   const nextCodexVerbosity = document.getElementById('setCodexVerbosity')?.value || '';
   const ambient = crAmbientReadInputs();
@@ -6449,8 +6457,17 @@ async function saveSettings() {
       ...ambient,
   };
 
+  let result;
+  const commitRoomState = () => {
+    if (!result) return;
+    currentRoom = { ...currentRoom, ...(result.room || {}), context_limit: result.room?.context_limit || payload.context_limit };
+    rooms = rooms.map(room => room.id === roomId ? { ...room, ...currentRoom } : room);
+    roomTitleEl.textContent = currentRoom.title;
+    renderRoomList();
+    crSaveSettingsSnapshot(currentRoom, result.config || payload);
+  };
+
   try {
-    let result;
     try {
       result = await api(`/rooms/${roomId}/settings`, {
         method: 'PATCH', body: JSON.stringify(payload), timeoutMs: 15000,
@@ -6470,13 +6487,20 @@ async function saveSettings() {
       result = { ok: true, ...checked };
     }
 
-    for (const [field, value] of [['reasoning_effort', nextReasoningEffort], ['ai302_effort', next302.ai302_effort]]) {
+    for (const [field, value, input] of [
+      ['reasoning_effort', nextReasoningEffort, effortEl],
+      ['ai302_effort', next302.ai302_effort, effort],
+    ]) {
       if (!value || (field === 'reasoning_effort' && value === initialEffort)) continue;
       const response = await fetch('/api/settings/siwc_reasoning_effort', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ scope: 'room', window_id: roomId, native: field === 'ai302_effort', reasoning_effort: value }),
       });
       if (!response.ok) throw new Error('推理强度未保存');
+      if (input?.dataset) {
+        input.dataset.initial = value;
+        if (field === 'ai302_effort') input.dataset.windowEffort = value;
+      }
       if (result.config) result.config[field] = value;
       if (result.room) result.room[field] = value;
     }
@@ -6490,6 +6514,7 @@ async function saveSettings() {
           body: JSON.stringify({ fable_cache: next302.fable_cache }),
         });
         if (!response.ok) throw new Error('302.AI 模型选项未保存');
+        if (cache?.dataset) cache.dataset.initial = next302.fable_cache;
         for (const row of chatroomModels) {
           if (row.fable_cache && next302.fable_cache) row.fable_cache = next302.fable_cache;
         }
@@ -6514,14 +6539,11 @@ async function saveSettings() {
       crAmbientSyncRunning().catch(() => {});
     }
 
-    currentRoom = { ...currentRoom, ...(result.room || {}), context_limit: result.room?.context_limit || payload.context_limit };
-    rooms = rooms.map(room => room.id === roomId ? { ...room, ...currentRoom } : room);
-    roomTitleEl.textContent = currentRoom.title;
-    renderRoomList();
-    crSaveSettingsSnapshot(currentRoom, result.config || payload);
+    commitRoomState();
     closeSettings();
     toast('已保存');
   } catch(e) {
+    commitRoomState();
     toast(`保存失败：${e.message || '网络异常'}`, 3500);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = oldText; }
