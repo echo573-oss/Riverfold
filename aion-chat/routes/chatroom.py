@@ -4567,13 +4567,9 @@ async def _legacy_fields_or_blank(db, room_id: str) -> dict:
     direct = None
     if current.kind == scenes.DIRECT and current.speakers and not resident_runtime.legacy_scene(current):
         actor = current.speakers[0]
-        row = await (await db.execute(
-            "SELECT model, updated_at FROM chatroom_members WHERE room_id=? AND member_id=? AND left_seq IS NULL",
-            (room_id, actor),
-        )).fetchone()
-        if row is not None:
-            direct = {"id": actor, "model": row[0] or "", "default_route": residents.DIRECTORY.history(actor).route,
-                      "updated_at": row[1]}
+        stint = current.stint(actor)
+        direct = {"id": actor, "model": stint.model, "default_route": residents.DIRECTORY.history(actor).route,
+                  "updated_at": stint.updated_at}
     return {**scenes.legacy_room_fields(current),
             "resident_direct": direct,
             **({"steward": True} if steward.designated(current) else {}),
@@ -4625,7 +4621,6 @@ async def get_room_settings(room_id: str):
     room = _room_with_model_defaults({**dict(row), **fields}, cfg)
     room["context_limit"] = room.get("context_minutes", 30)
     room = _attach_group_metadata(room, cur_roster)
-    room["resident_effort_routes"] = _resident_effort_routes(cur_roster)
     public_cfg = _public_chatroom_config({
         **cfg,
         "aion_model": room["aion_model"],

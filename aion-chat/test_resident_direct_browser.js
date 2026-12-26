@@ -34,6 +34,7 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       const projectDirect = () => ({ ...ROOMS[1], steward: managed, legacy_scene: false, member_version: 1,
         resident_direct: residentLine, resident_effort_routes: [residentLine.model || residentLine.default_route] });
       let rejectRoute = false;
+      let finishRoute;
       let digestResult;
       let unblockDigest;
       let managed = false;
@@ -88,7 +89,11 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
         if (key === '/api/chatroom/rooms/m/members/' + MAN && request.method() === 'PATCH') {
           if (rejectRoute) return route.fulfill({ status: 400, json: { detail: '线路不可用' } });
           residentLine = { ...residentLine, model: request.postDataJSON().model, updated_at: residentLine.updated_at + 1 };
-          return route.fulfill({ json: { ok: true, ...projectDirect() } });
+          const reply = { json: { ok: true, ...projectDirect() } };
+          if (finishRoute) return new Promise(resolve => {
+            finishRoute = () => resolve(route.fulfill(reply));
+          });
+          return route.fulfill(reply);
         }
         const json = key === '/api/chatroom/rooms' ? ROOMS.map(r => r.id === 'm' ? projectDirect() : r)
           : key === '/api/chatroom/rooms/m/settings' ? { room: projectDirect(), config: {} }
@@ -200,6 +205,23 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       assert.equal(await page.locator('#fieldReasoningEffort').isVisible(), true);
       await page.evaluate(() => { closeSettings(); return openSettings(); });
       assert.equal(await line.inputValue(), '');
+
+      finishRoute = true;
+      const pending = page.waitForRequest(request => request.url().endsWith('/m/members/' + MAN));
+      await line.selectOption('blue');
+      await pending;
+      await page.evaluate(() => { closeSettings(); return selectRoom('d'); });
+      assert.equal(await page.locator('#fieldResidentRoute').isVisible(), false);
+      const routeReply = page.waitForResponse(response => response.url().endsWith('/m/members/' + MAN));
+      assert.equal(typeof finishRoute, 'function');
+      await finishRoute();
+      await routeReply;
+      finishRoute = null;
+      await page.evaluate(() => selectRoom('m'));
+      await page.evaluate(() => openSettings());
+      assert.equal(await line.inputValue(), 'blue');
+      await line.selectOption('');
+      await page.waitForFunction(() => currentRoom.resident_direct.model === '');
 
       const digest = page.locator('#residentDigestBtn');
       await page.evaluate(() => { window.digestNotices = []; toast = msg => digestNotices.push(msg); });

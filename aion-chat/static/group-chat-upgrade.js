@@ -248,6 +248,8 @@
     }
   }
 
+  const pendingDirectRoutes = new Set();
+
   function renderResidentRoute(room) {
     const field = document.getElementById('fieldResidentRoute');
     if (!field) return;
@@ -264,14 +266,18 @@
       options.push('<option value="' + escHtml(member.model) + '" disabled>' + escHtml(member.model) + '</option>');
     }
     select.dataset.memberId = member.id;
+    select.disabled = pendingDirectRoutes.has(room.id);
     select.innerHTML = options.join('');
     select.value = member.model;
   }
 
   async function updateMemberRoute(memberId, model, select = null) {
     const room = currentRoom();
-    if (!room?.id || !memberId || select?.disabled) return;
-    if (select) select.disabled = true;
+    if (!room?.id || !memberId || (select && pendingDirectRoutes.has(room.id))) return;
+    if (select) {
+      pendingDirectRoutes.add(room.id);
+      select.disabled = true;
+    }
     try {
       const resp = await fetch(`/api/chatroom/rooms/${room.id}/members/${encodeURIComponent(memberId)}`, {
         method: 'PATCH',
@@ -290,7 +296,7 @@
       if (!select) refreshRoomMembers(room.id);
     } finally {
       if (select) {
-        select.disabled = false;
+        pendingDirectRoutes.delete(room.id);
         renderResidentRoute(currentRoom());
       }
     }
