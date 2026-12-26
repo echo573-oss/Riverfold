@@ -14,7 +14,7 @@ import aiosqlite
 
 from ai_providers import CLI_STATUS_PREFIX, stream_ai
 from album import get_album_store
-from config import DEFAULT_MODEL, SETTINGS, load_worldbook, save_settings
+from config import DEFAULT_MODEL, SETTINGS, load_worldbook, resolve_model_key, save_settings
 from context_builder import fetch_merged_timeline, render_merged_timeline
 from database import get_db
 from private_messages import insert_private_message
@@ -460,14 +460,23 @@ async def _collect(aiter) -> str:
     return full.strip()
 
 
-async def _call_actor(actor: str, messages: list[dict]) -> str:
+async def resolve_actor_model(actor: str) -> str:
+    """解析后台活动实际使用的居民模型，不改住户或窗口设置。"""
+    residents.require_actor(actor)
+    if actor == residents.COMPANION:
+        from routes.chatroom import _resolve_connor_model
+        return _resolve_connor_model(_connor_model())
+    return resolve_model_key(await _aion_model())
+
+
+async def _call_actor(actor: str, messages: list[dict], *, model_key: str | None = None) -> str:
     # 自主醒来是一次性后台思考，必须隔离持久化 CLI 会话和滑动窗口，避免污染正在进行的主聊天缓存。
     residents.require_actor(actor)
     meta = {"_source": f"autonomy:{actor}", "_ephemeral_session": True}
     if actor == "connor":
         from routes.chatroom import _stream_connor_model
-        return await _collect(_stream_connor_model(messages, _connor_model(), meta))
-    return await _collect(stream_ai(messages, await _aion_model(), meta))
+        return await _collect(_stream_connor_model(messages, model_key or _connor_model(), meta))
+    return await _collect(stream_ai(messages, model_key or await _aion_model(), meta))
 
 
 async def _fetch_room_row(room_id: str) -> dict | None:
