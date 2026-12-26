@@ -2789,7 +2789,13 @@ async def _run_private_reply(
         # 将音乐点歌信息存入 attachments，刷新后可显示胶囊
         music_atts = [{"type": "music", "name": s["name"], "artist": s["artist"], "id": s["id"]} for s in music_cards] if music_cards else []
         full_text, image_atts = _extract_reply_image_attachments(full_text)
-        reply_atts = _dedupe_attachments(music_atts + luckin_payment_attachments(luckin_results) + image_atts + kitchen_atts)
+        from agent_delegation import agent_delegation_mgr
+        full_text, work_atts = agent_delegation_mgr.work_attachments(
+            full_text, actor="aion", message_id=ai_msg_id, private=not turn.whisper_mode,
+        )
+        reply_atts = _dedupe_attachments(
+            music_atts + luckin_payment_attachments(luckin_results) + image_atts + kitchen_atts + work_atts,
+        )
         reply_atts = await _with_link_previews(full_text, reply_atts)
         full_text = strip_urls_for_message(full_text)
         reply_atts = await with_band_vibration_attachment(ai_msg_id, reply_atts)

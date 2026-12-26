@@ -118,6 +118,7 @@ EXTRA_DIRS = (
     "theater_avatars",
     "repair-room/files",
     "agent_delegation/artifacts",
+    "agent_delegation/works",
     "gift_thumbnails",
     "english_corner_audio",
     "cacl",

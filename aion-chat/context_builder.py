@@ -432,14 +432,12 @@ async def build_context_segments(
     if device_context_text:
         segments.append(ContextSegment(CTX_RUNTIME, device_context_text))
 
-    if "agent_delegation" not in excluded and is_capability_enabled("agent_delegation"):
-        try:
-            from agent_delegation import agent_delegation_mgr
-            delegation_ctx = agent_delegation_mgr.recent_context_text(actor=who)
-            if delegation_ctx:
-                segments.append(ContextSegment(CTX_RUNTIME, delegation_ctx))
-        except Exception:
-            pass
+    if (not whisper_mode and profile_audience == who and who in residents.LEGACY_IDS
+            and "agent_delegation" not in excluded and is_capability_enabled("agent_delegation")):
+        from agent_delegation import agent_delegation_mgr
+        works = agent_delegation_mgr.work_context(who, profile_query)
+        if works:
+            segments.append(ContextSegment(CTX_RUNTIME, works))
 
     if thoughts_text:
         segments.append(ContextSegment(CTX_RUNTIME, thoughts_text))

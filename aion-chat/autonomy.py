@@ -976,12 +976,14 @@ async def _save_aion_private_message(
     attachments: list | None = None,
     *,
     auto_tts: bool = True,
+    target_conversation: str = "",
+    delivery_id: str = "",
 ) -> dict | None:
     content = (content or "").strip()
     if not content:
         return None
     now = time.time()
-    conv_id, model = await _latest_conversation()
+    conv_id, model = (target_conversation, None) if target_conversation else await _latest_conversation()
     att_list = await _with_link_previews(content, attachments or [])
     content = strip_urls_for_message(content)
     async with get_db() as db:
@@ -992,26 +994,42 @@ async def _save_aion_private_message(
                 (conv_id, "空闲消息", model or DEFAULT_MODEL, now, now),
             )
         await db.commit()
-    msg_id = f"msg_{int(now * 1000)}_idle"
-    from capabilities import process_pat_commands
-    content = await process_pat_commands(
-        content, source_type="private", source_id=conv_id,
-        sender="aion", source_msg_id=msg_id,
-    )
-    from compositions import process_compositions
-    content = await process_compositions(
-        content, source_type="private", source_id=conv_id,
-        sender="aion", source_msg_id=msg_id,
-    )
-    from agent_delegation import process_delegation_commands
-    content = await process_delegation_commands(
-        content, source_type="private", source_id=conv_id,
-        sender="aion", source_msg_id=msg_id,
-    )
+    msg_id = delivery_id or f"msg_{int(now * 1000)}_idle"
+    if not delivery_id:
+        from capabilities import process_pat_commands
+        content = await process_pat_commands(
+            content, source_type="private", source_id=conv_id,
+            sender="aion", source_msg_id=msg_id,
+        )
+        from compositions import process_compositions
+        content = await process_compositions(
+            content, source_type="private", source_id=conv_id,
+            sender="aion", source_msg_id=msg_id,
+        )
+        from agent_delegation import process_delegation_commands
+        content = await process_delegation_commands(
+            content, source_type="private", source_id=conv_id,
+            sender="aion", source_msg_id=msg_id,
+        )
     async with get_db() as db:
         msg = {"id": msg_id, "conv_id": conv_id, "role": "assistant", "content": content, "created_at": now, "attachments": att_list}
         msg, next_chat = prepare_private_reply(msg)
-        await check_wake_delivery(db, lock_for_write=True)
+        if target_conversation:
+            await db.execute("BEGIN IMMEDIATE")
+        await check_wake_delivery(db, lock_for_write=not target_conversation)
+        if target_conversation:
+            if not await (await db.execute(
+                "SELECT 1 FROM conversations WHERE id=?", (conv_id,),
+            )).fetchone():
+                raise residents.IdentityError()
+            if delivery_id:
+                existing = await (await db.execute(
+                    "SELECT conv_id, role FROM messages WHERE id=?", (delivery_id,),
+                )).fetchone()
+                if existing:
+                    if tuple(existing) != (conv_id, "assistant"):
+                        raise residents.IdentityError()
+                    return msg
         event = await insert_private_message(db, msg)
         await db.commit()
     msg = event["data"]
@@ -3103,7 +3121,7 @@ async def _run_agent_delegation(actor: str) -> dict:
     if not ability_text:
         return {"skipped": "当前没有已授权的在线执行器"}
 
-    recent_history = agent_delegation_mgr.recent_history_for_variety(limit=5)
+    recent_history = agent_delegation_mgr.recent_history_for_variety(actor, limit=5)
     history_block = (
         "最近已经委托过的主题（尽量换点新鲜创意，避免重复）：\n" + "\n".join(f"- {h}" for h in recent_history)
         if recent_history
@@ -3121,7 +3139,7 @@ async def _run_agent_delegation(actor: str) -> dict:
             f"{ability_text}\n\n"
             f"{history_block}\n\n"
             "请只输出 JSON，不要附加其他说明：\n"
-            '{"action":"delegate 或 skip","executor":"auto 或具体执行器ID","kind":"creative|surprise|research|task",'
+            '{"action":"delegate 或 skip","executor":"auto 或具体执行器ID","kind":"flow_video|flow_music|creative|surprise|research|task",'
             '"title":"简短标题","intent":"只写清楚任务意图、审美/风格和必要背景，不要附带无关隐私"}'
         ),
     })

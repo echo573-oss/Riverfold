@@ -506,6 +506,7 @@ async def create_long_term_thought_card(
     importance: float = 0.8,
     source_ref: str = "",
     study_source: str = "",
+    idempotency_key: str = "",
 ) -> dict | None:
     """Create a long-term thought card directly in `memories` or `chatroom_memories`."""
     if actor not in ACTORS:
@@ -528,8 +529,13 @@ async def create_long_term_thought_card(
     emb_blob = _pack_embedding(vec) if vec else None
     emb_model = embedding_model_of(vec, pre_model) if vec else ""
 
+    card_suffix = (
+        uuid.uuid5(uuid.NAMESPACE_URL, f"riverfold:thought:{actor}:{idempotency_key}").hex
+        if idempotency_key else uuid.uuid4().hex
+    )
+    conflict = " ON CONFLICT(id) DO NOTHING" if idempotency_key else ""
     if actor == "aion":
-        card_id = "mem_lan_thought_" + uuid.uuid4().hex
+        card_id = "mem_lan_thought_" + card_suffix
         origin = f"{THOUGHT_SOURCE}{source_ref}" if source_ref else "room_thought_card"
         async with get_db() as db:
             await _ensure_embedding_stale_column(db, "memories")
@@ -547,11 +553,13 @@ async def create_long_term_thought_card(
             if "embedding_model" in cols:
                 insert_cols.append("embedding_model")
                 insert_vals.append(emb_model)
-            await db.execute(
-                f"INSERT INTO memories ({','.join(insert_cols)}) VALUES({','.join('?' for _ in insert_cols)})",
+            cursor = await db.execute(
+                f"INSERT INTO memories ({','.join(insert_cols)}) VALUES({','.join('?' for _ in insert_cols)}){conflict}",
                 tuple(insert_vals),
             )
             await db.commit()
+        if not cursor.rowcount:
+            return {"id": card_id}
         item = {
             "id": card_id,
             "actor": "aion",
@@ -575,7 +583,7 @@ async def create_long_term_thought_card(
         return item
 
     room_id = "connor_unified"
-    card_id = "cr_lumi_thought_" + uuid.uuid4().hex
+    card_id = "cr_lumi_thought_" + card_suffix
     async with get_db() as db:
         await _ensure_embedding_stale_column(db, "chatroom_memories")
         cols = await table_columns(db, "chatroom_memories")
@@ -592,11 +600,13 @@ async def create_long_term_thought_card(
         if "embedding_model" in cols:
             insert_cols.append("embedding_model")
             insert_vals.append(emb_model)
-        await db.execute(
-            f"INSERT INTO chatroom_memories ({','.join(insert_cols)}) VALUES({','.join('?' for _ in insert_cols)})",
+        cursor = await db.execute(
+            f"INSERT INTO chatroom_memories ({','.join(insert_cols)}) VALUES({','.join('?' for _ in insert_cols)}){conflict}",
             tuple(insert_vals),
         )
         await db.commit()
+    if not cursor.rowcount:
+        return {"id": card_id}
     item = {
         "id": card_id,
         "actor": "connor",
