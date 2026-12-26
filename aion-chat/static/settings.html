@@ -779,8 +779,16 @@ body[data-theme="light"] .transport-mode-btn.is-active {
             <option value="minimax">MiniMax（方括号指导自动翻译成语气词标签）</option>
           </select>
         </div>
+        <div class="field">
+          <label class="form-label" for="elevenDirectiveModeSelect">表演指导处理（ElevenLabs）</label>
+          <select class="form-input" id="elevenDirectiveModeSelect">
+            <option value="smart">智能适配（推荐：保留简短指导，精简长描述）</option>
+            <option value="original">原始演绎（直接使用原始表演指导）</option>
+            <option value="clean">纯净朗读（移除表演指导，仅读台词）</option>
+          </select>
+        </div>
         <div class="field full">
-          <p class="hint" id="expressiveProviderStatus" role="status">选 ElevenLabs 时用「ElevenLabs 语音」卡片里的两个音色，选 MiniMax 时用「MiniMax 语音」卡片里的两个音色。切换立即生效，已经留下的语音照旧可以回放。</p>
+          <p class="hint" id="expressiveProviderStatus" role="status">选 ElevenLabs 时用「ElevenLabs 语音」卡片里的两个音色，选 MiniMax 时用「MiniMax 语音」卡片里的两个音色。「表演指导处理」仅作用于 ElevenLabs 主动语音与未来信件语音留言，保留原始记录不变。切换立即生效，已经留下的语音照旧可以回放。</p>
         </div>
       </div>
     </details>
@@ -1593,6 +1601,7 @@ async function siwcContinueWithChatGPT() {
   $("minimaxAionVoiceLabel").textContent = (s.minimax_aion_name || "AI") + " 的音色";
   $("minimaxConnorVoiceLabel").textContent = (s.minimax_connor_name || "第二 AI") + " 的音色";
   $("expressiveProviderSelect").value = ["elevenlabs", "minimax"].includes(s.expressive_voice_provider) ? s.expressive_voice_provider : "elevenlabs";
+  $("elevenDirectiveModeSelect").value = ["smart", "original", "clean"].includes(s.elevenlabs_directive_mode) ? s.elevenlabs_directive_mode : "smart";
   $("tavilyApiKeyInput").value = s.tavily_api_key || "";
   $("neteaseMusicUInput").value = s.netease_music_u || "";
   $("codexInstructionsEnabledInput").checked = s.codex_instructions_enabled !== false;
@@ -1841,6 +1850,7 @@ async function saveSettings() {
     minimax_aion_voice_id: minimaxVoiceValue("aion"),
     minimax_connor_voice_id: minimaxVoiceValue("connor"),
     expressive_voice_provider: $("expressiveProviderSelect").value,
+    elevenlabs_directive_mode: $("elevenDirectiveModeSelect").value,
     tavily_api_key: $("tavilyApiKeyInput").value.trim(),
     netease_music_u: $("neteaseMusicUInput").value.trim(),
     codex_instructions_enabled: $("codexInstructionsEnabledInput").checked,
