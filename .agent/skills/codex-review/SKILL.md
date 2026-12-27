@@ -64,3 +64,4 @@ D:\AionsHome\.venv\Scripts\python.exe scripts\codex_review.py `
 ## 多轮退回处理
 
 - 若 Codex 复核后仍将某些条目退回或保持 `open`，先确认 `codex_review.py` 的防篡改校验通过，按需提交最新台账并把 Codex 原文结论完整呈现给用户，由用户决定继续修还是先收口，不要擅自反复静默循环或修改 Codex 的判定。
+- 同一根因问题最多自动整改两轮（新样例/边界/变体计入同一轮次，禁拆分、重编号或换 Agent 重置计数）；两轮后仍未通过须停止自动整改并升级用户裁决，等待期间可继续推进不受影响的工作（细则见 `reviews/BRIEF-TEMPLATE.md`）。

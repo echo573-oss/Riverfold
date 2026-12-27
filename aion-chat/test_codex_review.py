@@ -183,6 +183,7 @@ class CodexReviewTests(unittest.TestCase):
         self.assertIn("成本与必要性", prompt)
         self.assertIn("阻断交付", prompt)
         self.assertIn("直接采信、不重跑", prompt)
+        self.assertIn("两轮整改仍未通过", prompt)
         self.assertNotIn(":\\Users\\", prompt)
         self.assertNotIn("D:\\obvault", prompt)
 
