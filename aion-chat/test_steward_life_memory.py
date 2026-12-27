@@ -2,6 +2,7 @@
 import asyncio
 from datetime import datetime, timedelta
 import os
+import re
 from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
@@ -82,6 +83,13 @@ class StewardLifeMemoryTests(_DirectCase):
             await self.send(self.man, "零下两度徒步准备什么？")
             self.assertIn(CARD["content"], self.call(MAN)["prompt"])
             self.assertTrue(self.call(MAN)["meta"]["_ephemeral_session"])
+            answer = [message for message in await self.messages(self.man) if message[1] == MAN][-1]
+            with patch("steward_tools.prepare", AsyncMock()) as tool:
+                response = await rooms.regenerate_chatroom_message(answer[0], rooms.MsgRegenerate())
+                await asyncio.wait_for(self.events(response), timeout=20)
+                await self.settle()
+                self.assertIn(CARD["content"], self.call(MAN)["prompt"])
+                tool.assert_not_awaited()
             with patch.dict(os.environ, AIONSHOME_STEWARD_ID=CHE):
                 self.assertFalse(await life.recall(MAN, self.man, "爬山"))
                 with self.assertRaises(HTTPException):
@@ -190,7 +198,7 @@ class StewardLifeMemoryTests(_DirectCase):
         await self.send(self.man, preference, record_only=True,
                         voice_attachments=[{"type": "voice", "url": "/uploads/synthetic.wav",
                                             "duration": 3, "transcript": preference}])
-        await self.send(self.man, "验证码：123456", record_only=True)
+        await self.send(self.man, "验证码 123456", record_only=True)
         with patch.object(life_diary, "enabled", return_value=False):
             (await self.extract([])).assert_not_awaited()
         self.assertEqual(len(await self.rows(
@@ -216,3 +224,15 @@ class StewardLifeMemoryTests(_DirectCase):
             )
         self.assertEqual(written, [])
         normal_embedding.assert_not_awaited()
+
+    async def test_older_queue_and_model_output_cannot_supply_credentials(self):
+        await self.send(self.man, "每次冬天长时间在户外都要记得戴手套。", record_only=True)
+        # 模拟防护更新前残留的一条异形来源，不放宽真实入队实现。
+        with patch.object(life, "_CREDENTIAL", re.compile(r"(?!)")):
+            await self.send(self.man, "短信码 765432", record_only=True)
+        model = await self.extract([dict(CARD, content="短信码 765432", sources=[0])])
+        model.assert_awaited_once()
+        self.assertNotIn("765432", model.call_args.args[0])
+        self.assertEqual(await self.get_items(), [])
+        marks = await self.rows("SELECT status,attempts FROM life_diary_jobs WHERE scope=?", (life.PREFIX + MAN,))
+        self.assertEqual([tuple(row) for row in marks], [("pending", 1), ("pending", 1)])

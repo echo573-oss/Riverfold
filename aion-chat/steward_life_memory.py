@@ -28,7 +28,8 @@ MAX_TITLE = 80
 MAX_CONTENT = 1200
 MAX_SCENARIOS = 300
 _CREDENTIAL = re.compile(
-    r"(?:密码|口令|验证码|密钥|api[ _-]?key|password|token)\s*(?:是|为|[:：=])\s*[^\s，。；]{4,}"
+    r"(?:验证码|校验码|短信码|动态码)\s*(?:是|为|[:：=])?\s*[\d零〇一二三四五六七八九]{4,10}"
+    r"|(?:密码|口令|验证码|密钥|api[ _-]?key|password|token)\s*(?:是|为|[:：=])\s*[^\s，。；]{4,}"
     r"|(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)|-----BEGIN [A-Z ]*PRIVATE KEY-----",
     re.IGNORECASE,
 )
@@ -180,8 +181,9 @@ async def run_due():
             batch.append(row)
         if actor != steward.actor() or not diary.enabled():
             return
+        allowed = [source for source in batch if not _CREDENTIAL.search(source["content"])]
         try:
-            cards = _parse_cards(await diary._call_model(extraction_prompt(batch)), batch)
+            cards = _parse_cards(await diary._call_model(extraction_prompt(allowed)), allowed) if allowed else []
         except Exception as exc:
             await _finish(actor, room, batch, [], [], error=type(exc).__name__)
             log.warning("生活记忆提炼未登记，稍后重试：%s", type(exc).__name__)

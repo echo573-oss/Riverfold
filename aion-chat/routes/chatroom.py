@@ -5650,6 +5650,7 @@ async def send_message(room_id: str, body: MsgSend):
                 # 单聊：只请房里那位居民回复（按成员表取）
                 await _reply_direct(room_id, room, msgs, _q, context_limit,
                                     steward_request=body.content if managed and not body.rps_event_id else "",
+                                    steward_recall=managed and not body.rps_event_id,
                                     connor_model_key=connor_model_key,
                                     tts_enabled=tts_enabled, tts_connor_voice=tts_connor_voice,
                                     whisper_mode=whisper_mode, voice_call=bool(body.voice_call),
@@ -6053,6 +6054,7 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
                 # 单聊里能重答的只有房里那位居民（写事务里已核对署名在场）。
                 await _reply_direct(
                     room_id, room, msgs, _q, context_limit,
+                    steward_recall=True,
                     connor_model_key=connor_model_key,
                     tts_enabled=body.tts_enabled,
                     tts_connor_voice=body.tts_connor_voice,
@@ -6128,7 +6130,8 @@ async def _reply_member(actor, room_id, msgs, context_limit, query_text, _q, *, 
     )
 
 
-async def _reply_direct(room_id, room, msgs, _q, context_limit, *, steward_request="", connor_model_key="Codex", tts_enabled=False,
+async def _reply_direct(room_id, room, msgs, _q, context_limit, *, steward_request="", steward_recall=False,
+                        connor_model_key="Codex", tts_enabled=False,
                         tts_connor_voice="", whisper_mode=False, voice_call=False, voice_runtime_text=""):
     """单聊房的回复入口（发送、编辑重发、重新生成）：按成员表取房里那位居民，进同一条回复核。
 
@@ -6146,6 +6149,7 @@ async def _reply_direct(room_id, room, msgs, _q, context_limit, *, steward_reque
         else _reply_resident(
             partner, room_id, msgs, context_limit, msgs[-1]["content"] if msgs else "", _q,
             scene=scenes.DIRECT, whisper_mode=whisper_mode, steward_request=steward_request,
+            steward_recall=steward_recall,
         )
     )
     return await _reply_or_skip(partner, _q, None, call)
@@ -6572,6 +6576,7 @@ def _full_context_builder(scene: str, actor: str):
 
 @_chatroom_reply_guard
 async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *, scene, model_key="", steward_request="",
+                          steward_recall=False,
                           tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False,
                           ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = "",
                           max_seq: int | None = None, independent_mode: bool = False,
@@ -6636,7 +6641,7 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
             actor, room_id, context_limit, scene=scene, participants=room_roster.speakers, model_key=route.key,
             query_text=query_text, max_seq=max_seq, independent_mode=independent_mode,
             allow_pass=allow_pass, anonymous_session=anon if anon_active else None, room_options=room_opt,
-            steward_turn=managed and bool(steward_request),
+            steward_turn=managed and steward_recall,
         )
     if ambient_context:
         history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
