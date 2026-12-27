@@ -16,7 +16,7 @@
       "id": "AH-20261227-01",
       "title": "无冒号的验证码通过生活记忆的提炼前和落卡前过滤",
       "severity": "high",
-      "status": "open",
+      "status": "fixed",
       "file": "aion-chat/steward_life_memory.py",
       "line": 30,
       "trigger": "开启生活日记，在指定管家私聊通过「记一笔」发送只有标签、空格和 6 位数字的合成验证码；触发生活记忆批次。",
@@ -32,15 +32,15 @@
           "after-audit.log"
         ]
       },
-      "commit": "",
-      "fix_note": "",
+      "commit": "7876d66",
+      "fix_note": "支持空格、无分隔符及常见数字写法的验证码；入队与出批前过滤，模型输出同样拒绝并保留失败重试，不推进来源。",
       "locked_digest": "86d6b22d6f5220d4"
     },
     {
       "id": "AH-20261227-02",
       "title": "重新生成管家答复不再召回首次回答用到的有效生活卡",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "file": "aion-chat/routes/chatroom.py",
       "line": 6054,
       "trigger": "在管家私聊生成一张卡，提问命中该卡；直接对这条答复点「重新生成」，卡及原文不做任何改删。",
@@ -56,8 +56,8 @@
           "after-audit.log"
         ]
       },
-      "commit": "",
-      "fix_note": "",
+      "commit": "7876d66",
+      "fix_note": "把生活记忆召回资格与事务工具指令拆开。主人点击重答时走同一资料构建和版本复核，不重跑事务工具。",
       "locked_digest": "98cad376d923d1e4"
     }
   ],
