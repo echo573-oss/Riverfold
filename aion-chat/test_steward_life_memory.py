@@ -1,11 +1,14 @@
 """走真实直聊存储、来源变更、专属召回与管理路由，只替换模型和向量服务。"""
 import asyncio
 from datetime import datetime, timedelta
+import json
 import os
 from unittest.mock import AsyncMock, patch
 
+import httpx
 from fastapi import HTTPException
 
+import ai_providers
 import chatroom
 import life_diary
 import memory_store
@@ -15,6 +18,8 @@ import residents
 import resident_scenes as scenes
 import steward
 import steward_life_memory as life
+import window_toc as toc
+from window_toc import schedule_check, apply_messages_changed_in_tx
 from routes import chatroom as rooms
 from routes import steward_life_memory as library
 from test_resident_direct import _DirectCase, CHE, MAN
@@ -56,6 +61,110 @@ class StewardLifeMemoryTests(_DirectCase):
 
     async def get_items(self, **kwargs):
         return (await library.list_cards(self.man, q="", **kwargs))["items"]
+
+    async def test_silent_overflow_to_provider_and_live_revision(self):
+        # 基类隔离了目录调度与撤回；本例恢复真实队列、整理事务和版本复核，只替换外部模型。
+        keep = 6
+        async with self.connect() as db:
+            await db.execute("UPDATE chatroom_rooms SET context_minutes=? WHERE id=?", (keep, self.man))
+            await db.commit()
+        count = toc.BATCH_TRIGGER_COUNT
+        model = AsyncMock(return_value=json.dumps({"chapters": [
+            dict(start_idx=1, end_idx=10, title="冬游记录", summary="旧章暗号青梨，回程乘坐末班车。"),
+            dict(start_idx=11, end_idx=count, title="下一站", summary="预订雪松旅馆。"),
+        ]}, ensure_ascii=False))
+        self.enterContext(patch.object(toc, "_call_toc_model", model))
+        self.enterContext(patch.object(toc, "apply_messages_changed_in_tx", apply_messages_changed_in_tx))
+        self.enterContext(patch.object(chatroom, "get_embedding", AsyncMock(return_value=[1.0, 0.0])))
+        with patch.object(toc, "schedule_check", schedule_check):
+            try:
+                # send() 会等所有任务退出，常驻目录 worker 在连记期间应保持运行。
+                notes = ["冬天在动物园玩了一下午，手冻僵了。", "下次寒冷天气出去玩要带手套。"]
+                notes.extend(f"行程编号{i}" for i in range(2, count + keep))
+                for note in notes:
+                    await self.events(await rooms.send_message(self.man, rooms.MsgSend(content=note, record_only=True)))
+                self.assertFalse(self.calls)
+                async with asyncio.timeout(12):
+                    while toc._pending_scopes or toc._active_scope:
+                        if toc._worker_task.done():
+                            self.fail("目录任务提前退出")
+                        await asyncio.sleep(0.05)
+            finally:
+                await toc.stop()
+        self.assertEqual(model.await_count, 1)
+        self.assertIn("手冻僵了", model.call_args.args[0])
+        self.assertNotIn(f"行程编号{count + keep - 1}", model.call_args.args[0])
+        chapter, other = await self.rows(
+            "SELECT id, start_msg_id FROM window_toc_chapters WHERE scope_id=? ORDER BY chapter_no", (self.man,),
+        )
+        with patch.object(resident_memory, "get_embedding", AsyncMock(return_value=[1.0, 0.0])):
+            await self.extract([dict(CARD)])
+
+        # 走真实供应商适配和请求序列化，在 HTTP 出口截取最终输入，不访问外网。
+        requests = []
+
+        def respond(request):
+            requests.append(json.dumps(json.loads(request.content)["messages"], ensure_ascii=False))
+            chunk = {"choices": [{"delta": {"content": "测试答复"}, "finish_reason": "stop"}]}
+            return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+
+        def client(*args, **kwargs):
+            return httpx.AsyncClient(transport=httpx.MockTransport(respond), trust_env=False)
+
+        self.enterContext(patch.object(rooms, "stream_ai", ai_providers.stream_ai))
+        self.enterContext(patch.object(ai_providers, "get_key", return_value="synthetic"))
+        self.enterContext(patch.object(ai_providers, "acquire_http_client", client))
+
+        async def ask(room):
+            before = len(requests)
+            await self.send(room, f"冬天爬山准备什么？第{before + 1}问")
+            self.assertEqual(len(requests), before + 1)
+            return requests[-1]
+
+        await toc.set_scope_enabled("chatroom", self.man, False)
+        self.assertEqual((await toc.process_scope_incremental("chatroom", self.man, keep_recent=keep))["skipped"],
+                         "disabled")
+        prompt = await ask(self.man)
+        self.assertEqual(prompt.count("旧章暗号青梨"), 1)
+        self.assertEqual(prompt.count(CARD["content"]), 1)
+        self.assertNotIn("手冻僵了", prompt)
+        self.assertIn(f"行程编号{count + keep - 1}", prompt)
+        answer = (await self.messages(self.man))[-1]
+        original = life.fresh_context
+
+        async def edit_during_prepare(history, actor, room):
+            await toc.update_chapter(chapter[0], summary="修订暗号蓝莓，回程改为包车。")
+            return await original(history, actor, room)
+
+        with patch.object(life, "fresh_context", edit_during_prepare):
+            response = await rooms.regenerate_chatroom_message(answer[0], rooms.MsgRegenerate())
+            await asyncio.wait_for(self.events(response), timeout=20)
+            await self.settle()
+        self.assertEqual(len(requests), 2)
+        prompt = requests[-1]
+        self.assertNotIn("旧章暗号青梨", prompt)
+        self.assertEqual(prompt.count("修订暗号蓝莓"), 1)
+        self.assertIn(CARD["content"], prompt)
+        self.assertNotIn("修订暗号蓝莓", await ask((await self.open_dm(MAN))["id"]))
+        await toc.update_scope_state("chatroom", self.man, inject_mode="off")
+        prompt = await ask(self.man)
+        self.assertNotIn("修订暗号蓝莓", prompt)
+        self.assertIn(CARD["content"], prompt)
+        await toc.update_scope_state("chatroom", self.man, inject_mode="detailed")
+        prompt = await ask(self.man)
+        self.assertIn("修订暗号蓝莓", prompt)
+        self.assertIn("雪松旅馆", prompt)
+
+        async def delete_during_prepare(history, actor, room):
+            await toc.delete_chapter(other[0])
+            await rooms.delete_message(chapter[1])
+            return await original(history, actor, room)
+
+        with patch.object(life, "fresh_context", delete_during_prepare):
+            prompt = await ask(self.man)
+        self.assertNotIn("雪松旅馆", prompt)
+        self.assertNotIn("修订暗号蓝莓", prompt)
+        self.assertNotIn(CARD["content"], prompt)
 
     async def test_multisource_route_recall_and_window_isolation(self):
         await self.collect()

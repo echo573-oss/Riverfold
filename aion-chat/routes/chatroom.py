@@ -5187,6 +5187,7 @@ async def _save_msg(
     expect_version: int | None = None,
     life: bool = False,
     steward_entry: bool = False,
+    record_only: bool = False,
 ) -> dict:
     """保存消息到数据库；expect_version 是生成开始时的成员版本，期间成员变化则作废不落库。
 
@@ -5300,7 +5301,7 @@ async def _save_msg(
         _room_d = dict(_room) if _room else {}
         if _room_d.get("type") == scenes.GROUP or await scenes.owns_direct(_db, room_id, residents.COMPANION):
             connor_1v1_on_message()
-        if _room_d and sender not in ("system", "user"):
+        if _room_d and (record_only or sender not in ("system", "user")):
             try:
                 import window_toc
                 window_toc.schedule_check(
@@ -5572,7 +5573,7 @@ async def send_message(room_id: str, body: MsgSend):
             dedupe_key=dedupe_key,
             dedupe_target_type="chatroom",
             dedupe_target_id=room_id,
-            steward_entry=managed, expect_version=current.version if managed else None,
+            steward_entry=managed, record_only=body.record_only, expect_version=current.version if managed else None,
         )
     if user_msg.get("duplicate"):
         # 与私聊相同：只确认重发，带 duplicate 与空游标；既有消息不能再次推进任何设备的补读游标。
@@ -6641,7 +6642,7 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
             actor, room_id, context_limit, scene=scene, participants=room_roster.speakers, model_key=route.key,
             query_text=query_text, max_seq=max_seq, independent_mode=independent_mode,
             allow_pass=allow_pass, anonymous_session=anon if anon_active else None, room_options=room_opt,
-            steward_turn=managed and steward_recall,
+            steward_turn=managed and steward_recall, toc_refresh_out=toc_meta,
         )
     if ambient_context:
         history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
@@ -6683,7 +6684,7 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
         usage_meta["_ephemeral_session"] = True
     if not anon_active and not independent_mode:
         native_working_memory.begin_room(usage_meta, route.resolved,
-                                         toc_meta if not ambient_context else {}, whisper_mode)
+                                         toc_meta if full and not ambient_context else {}, whisper_mode)
     if full and not independent_mode:
         await cacl.room(history, usage_meta, msgs, query_text, toc_meta, whisper_mode or bool(ambient_context))
         if not ambient_context:
@@ -6732,12 +6733,21 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
                     ),
                     actor=actor, scope='chatroom', parent_id=room_id, query=query_text, queue=_q, state=kitchen_state)
         else:
-            # 扩员房、新居民、匿名或独立作答不接厨房、目录复核与书房引用，直接交给本人的线路。
+            # 缩减范围只复核本房资料，不接厨房、书房或跨窗能力。
             materials = history
             if managed:
                 from steward_life_memory import fresh_context
                 materials = await fresh_context(history, actor, room_id)
-            source = route.stream(materials, usage_meta)
+            async def refresh_scene(prompts, *, toc_meta):
+                await _refresh_room_toc_before_model(prompts, toc_meta)
+                if toc_meta.get("bg_msg_ref") is not None:
+                    # 可撤回目录不留在缩减范围的 CLI 热线程里。
+                    usage_meta["_ephemeral_session"] = True
+
+            source = stream_with_fresh_toc(
+                materials, toc_meta if not full else {}, refresh_scene,
+                lambda ready: route.stream(ready, usage_meta),
+            )
         async for chunk in source:
             if usage_meta.get("provider_error"):
                 raise RuntimeError(usage_meta["provider_error"])
