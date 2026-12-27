@@ -16,7 +16,7 @@
       "id": "AH-20261227-01",
       "title": "无冒号的验证码通过生活记忆的提炼前和落卡前过滤",
       "severity": "high",
-      "status": "open",
+      "status": "fixed",
       "file": "aion-chat/steward_life_memory.py",
       "line": 30,
       "trigger": "开启生活日记，在指定管家私聊通过「记一笔」发送只有标签、空格和 6 位数字的合成验证码；触发生活记忆批次。",
@@ -32,8 +32,8 @@
           "after-audit.log"
         ]
       },
-      "commit": "3f70e48",
-      "fix_note": "支持空格、无分隔符、分段语音及常见数字写法的验证码；入队、出批和落卡前均过滤，模型结果无原地修改。 独立复核（35b41888）：原数字样例修复，但高危语音边界未修全，退回 open。aion-chat/steward_life_memory.py:31 共享验证码规则遗漏口语数字“幺”；建议在验证码标签限定范围内统一覆盖口语数字，补入队、历史出批、模型回显落卡回归。单条复现：$r='D:\\Temp\\riverfold-s1-review-35b4188\\verify'; $env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:AIONSHOME_DATA_DIR=Join-Path $r 'bootstrap-data'; $env:AIONSHOME_LIFE_DIARY_ROOT=Join-Path $r 'bootstrap-diary'; $env:PYTHONIOENCODING='utf-8'; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after independent test_spoken_yao。",
+      "commit": "a6f306a",
+      "fix_note": "支持空格、无分隔符、分段语音及常见数字写法的验证码；入队、出批和落卡前均过滤，模型结果无原地修改。 独立复核（35b41888）：原数字样例修复，但高危语音边界未修全，退回 open。aion-chat/steward_life_memory.py:31 共享验证码规则遗漏口语数字“幺”；建议在验证码标签限定范围内统一覆盖口语数字，补入队、历史出批、模型回显落卡回归。单条复现：$r='D:\\Temp\\riverfold-s1-review-35b4188\\verify'; $env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:AIONSHOME_DATA_DIR=Join-Path $r 'bootstrap-data'; $env:AIONSHOME_LIFE_DIARY_ROOT=Join-Path $r 'bootstrap-diary'; $env:PYTHONIOENCODING='utf-8'; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after independent test_spoken_yao。 本轮在验证码标签后加入幺、两等口语数字，补齐新来源、历史待处理以及回显拒绝断言。",
       "locked_digest": "86d6b22d6f5220d4"
     },
     {
