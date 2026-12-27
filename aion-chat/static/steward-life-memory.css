@@ -1,0 +1,12 @@
+.life-library { max-width: 46rem; }
+.life-library .workspace { grid-template-columns: minmax(0, 1fr); }
+.life-library .entry-title, #detailTitle { overflow-wrap: anywhere; }
+.life-library .entry-open { padding-block: 4px; }
+.life-library .entry-foot { font-size: 12px; }
+.life-library .filterbtn { background: var(--bg); color: var(--text); }
+.life-library #status:empty, #card [hidden], #cardError:empty { display: none; }
+#sourcesBox summary { cursor: pointer; min-height: 40px; align-content: center; }
+#card .dialog-body { min-height: 0; }
+@media (max-width: 749px) {
+  .life-library .search input, .life-library .filterbtn { font-size: 16px; }
+}

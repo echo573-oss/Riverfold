@@ -69,6 +69,11 @@ async def write_explicit(actor: str, room_id: str, *, version: int, reply_msg_id
     items = [(kind, content.strip()) for kind, content in items if content and content.strip()]
     if not items:
         return []
+    from steward import actor as steward_actor
+    if actor == steward_actor():
+        async with get_db() as db:
+            if (await scenes.roster(db, room_id)).kind == scenes.DIRECT:
+                return []
     sources = [f"chatroom:{mid}" for mid in (trigger_msg_id, reply_msg_id) if mid]
     stamp = float(now or time.time())
     vectors = [await _vector(content) for _, content in items]
@@ -76,7 +81,10 @@ async def write_explicit(actor: str, room_id: str, *, version: int, reply_msg_id
     async with get_db() as db:
         await db.execute("BEGIN IMMEDIATE")
         try:
-            await scenes.check_room(db, room_id, actor, version=version)
+            kind = await scenes.check_room(db, room_id, actor, version=version)
+            if kind == scenes.DIRECT and actor == steward_actor():
+                await db.rollback()
+                return []
             if _chatroom_ids(sources) and await _visible(db, actor, _chatroom_ids(sources)) != set(_chatroom_ids(sources)):
                 raise residents.IdentityError()
             span = await (await db.execute(
@@ -114,9 +122,11 @@ async def _pending(db, actor: str, owner: str, limit: int, minimum: int = 1) -> 
     """
     await ensure_coverage_schema(db)
     db.row_factory = aiosqlite.Row
+    from steward import actor as steward_actor
+    history = scenes.history_filter(actor, scenes.GROUP if actor == steward_actor() else None)
     heads = await (await db.execute(
         "SELECT r.type AS kind, MIN(m.seq) AS head FROM chatroom_messages m JOIN chatroom_rooms r ON r.id = m.room_id "
-        f"WHERE {scenes.history_filter(actor)} AND {_UNCOVERED} GROUP BY r.type ORDER BY head", (owner,))).fetchall()
+        f"WHERE {history} AND {_UNCOVERED} GROUP BY r.type ORDER BY head", (owner,))).fetchall()
     for head in heads:
         rows = await (await db.execute(
             "SELECT m.id, m.room_id, m.sender, m.content, m.created_at, m.seq FROM chatroom_messages m "
@@ -191,6 +201,11 @@ async def _commit(actor: str, owner: str, batch: list[dict], items: list[dict], 
         await db.execute("BEGIN IMMEDIATE")
         try:
             residents.DIRECTORY.require(actor)
+            from steward import actor as steward_actor
+            if (actor == steward_actor()
+                    and (await scenes.roster(db, batch[0]["room_id"])).kind == scenes.DIRECT):
+                await db.rollback()
+                return None
             if await covered_message_ids(db, owner, sources) or \
                     await _visible(db, actor, [m["id"] for m in batch]) != {m["id"] for m in batch}:
                 await db.rollback()

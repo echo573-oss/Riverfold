@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#fff9f5">
+  <title>生活记忆</title>
+  <link rel="stylesheet" href="/static/common.css?v=20261225-89061f">
+  <link rel="stylesheet" href="/static/memory-library.css?v=20261225-061b34">
+  <link rel="stylesheet" href="/static/aion-dialog.css?v=20261225-80277f">
+  <link rel="stylesheet" href="/static/steward-life-memory.css?v=20261227-2d8651">
+  <script src="/static/theme.js?v=20261222-89673f"></script>
+</head>
+<body>
+  <main class="app sub-page life-library">
+    <header class="top-bar">
+      <button class="icon back-btn" data-custom-back id="back" aria-label="返回对话">‹</button>
+      <h1>生活记忆</h1>
+    </header>
+    <div class="workspace">
+      <section class="column" aria-label="生活记忆列表">
+        <div class="controls">
+          <div class="searchrow">
+            <label class="search"><input id="search" type="search" maxlength="200" aria-label="搜索生活记忆" placeholder="搜标题、正文或适用场景"></label>
+            <select class="filterbtn" id="order" aria-label="时间排序">
+              <option value="newest">最近发生</option>
+              <option value="oldest">最早发生</option>
+            </select>
+          </div>
+          <div class="meta-bar">
+            <div class="chips" id="categories" aria-label="按分类筛选"></div>
+            <span class="count" id="count"></span>
+          </div>
+        </div>
+        <div class="list" id="list"></div>
+        <footer class="paging">
+          <span id="pages"></span>
+          <div><button id="prev" disabled>上一页</button><button id="next" disabled>下一页</button></div>
+        </footer>
+      </section>
+    </div>
+    <p class="library-status" id="status" role="status"></p>
+  </main>
+  <dialog id="card" aria-labelledby="detailTitle">
+    <div class="dialog-head">
+      <strong id="detailTitle">生活记忆</strong>
+      <button type="button" class="icon" id="closeCard" aria-label="关闭">×</button>
+    </div>
+    <div class="dialog-body">
+      <div id="cardRead">
+        <p class="note" id="cardMeta"></p>
+        <p class="detail-text" id="cardText"></p>
+        <p class="note" id="cardScenarios"></p>
+        <details id="sourcesBox"><summary>聊天原文</summary><div id="sources"></div></details>
+      </div>
+      <form id="editForm" hidden>
+        <label class="field">标题<input id="editTitle" required maxlength="80"></label>
+        <label class="field">正文<textarea id="editText" required maxlength="1200"></textarea></label>
+        <label class="field">适用场景<input id="editScenarios" maxlength="300"></label>
+      </form>
+      <p id="cardError" class="dialog-error" role="status"></p>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="secondary danger" id="removeCard">删除</button>
+      <button type="button" class="primary" id="editCard">编辑</button>
+      <button class="primary" id="saveCard" type="submit" form="editForm" hidden>保存</button>
+    </div>
+  </dialog>
+  <script src="/static/common.js?v=20261222-95dba2"></script>
+  <script src="/static/aion-dialog.js?v=20261203-ce9f07"></script>
+  <script src="/static/steward-life-memory.js?v=20261227-723128"></script>
+</body>
+</html>

@@ -3312,10 +3312,12 @@ function crApplyRoomAccess(room = currentRoom) {
     mode.title = crRecordOnly() ? '切换到问管家' : '切换到记一笔';
   }
   document.body.dataset.roomAccess = crRoomAccess(room);
+  const lifeField = document.getElementById('fieldStewardLife');
+  if (lifeField) lifeField.hidden = !room?.steward;
   const digestField = document.getElementById('fieldResidentDigest');
   if (digestField) {
     const actor = room?.resident_direct?.id;
-    digestField.hidden = !actor;
+    digestField.hidden = !actor || !!room?.steward;
     const button = document.getElementById('residentDigestBtn');
     button.disabled = crPendingResidentDigests.has(actor);
     button.textContent = button.disabled ? '正在整理居民记忆…' : '整理居民记忆';
@@ -6872,12 +6874,21 @@ async function triggerDigest() {
 //  记忆库
 // ══════════════════════════════════════════════════
 
-function openMemory() {
+function crOpenStewardLife() {
+  if (!currentRoom?.steward) return;
+  closeSettings();
+  openMemory(true);
+}
+
+function openMemory(life = false) {
   closeSidebar();
   const returnParams = new URLSearchParams(location.search);
   if (currentRoom?.id) returnParams.set('room', currentRoom.id);
   const returnTo = location.pathname + (returnParams.size ? '?' + returnParams : '');
-  const url = '/memory?store=chatroom&return=' + encodeURIComponent(returnTo);
+  const query = life
+    ? new URLSearchParams({ room: currentRoom.id, return: returnTo })
+    : new URLSearchParams({ store: 'chatroom', return: returnTo });
+  const url = (life ? '/life-memory?' : '/memory?') + query;
   if (window.parent !== window && typeof window.parent.openSubPage === 'function') {
     window.parent.openSubPage(url);
   } else {
