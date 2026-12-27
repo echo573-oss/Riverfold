@@ -16,7 +16,7 @@
       "id": "AH-20261227-01",
       "title": "无冒号的验证码通过生活记忆的提炼前和落卡前过滤",
       "severity": "high",
-      "status": "fixed",
+      "status": "open",
       "file": "aion-chat/steward_life_memory.py",
       "line": 30,
       "trigger": "开启生活日记，在指定管家私聊通过「记一笔」发送只有标签、空格和 6 位数字的合成验证码；触发生活记忆批次。",
@@ -25,22 +25,22 @@
       "found_by": "独立审阅",
       "evidence": {
         "verification": "reproduced",
-        "cmd": "$r='D:\\Temp\\riverfold-s1-review-009af32-standalone\\verify'; $env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:AIONSHOME_DATA_DIR=Join-Path $r 'bootstrap-data'; $env:AIONSHOME_LIFE_DIARY_ROOT=Join-Path $r 'bootstrap-diary'; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" before audit_cases Audit.test_credentials; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after audit_cases Audit.test_credentials",
-        "result": "基线无生活记忆链路：life_jobs=0，未调用生活记忆模型，无卡。候选：life_jobs=1，合成验证码出现在提炼调用输入，返回原文后 cards=1；预期三项均为否。",
+        "cmd": "$r='D:\\Temp\\riverfold-s1-review-35b4188\\verify'; $env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:AIONSHOME_DATA_DIR=Join-Path $r 'bootstrap-data'; $env:AIONSHOME_LIFE_DIARY_ROOT=Join-Path $r 'bootstrap-diary'; $env:PYTHONIOENCODING='utf-8'; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" before independent test_plain_and_split test_historical_mixed test_model_output test_spoken_yao; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after independent test_plain_and_split test_historical_mixed test_model_output test_spoken_yao",
+        "result": "009af324→35b41888：无冒号连续/数字分段混合输入，含正常记录的生活队列及模型输入各 3→1，候选只保留正常记录；历史混合批模型输入 2→1，卡来源由错误指向验证码改为仅指向正常原话；模型回显数字分段验证码时落卡 1→0。但走「记一笔」真实 ASGI 路由提交含“幺”的无冒号中文数字语音转写时，修前与修后均为生活队列 1 / 模型输入 1 / 回显落卡 1。预期 0 / 0 / 0。独立证据：同目录 before-independent-final.log、after-independent-final.log。",
         "logs": [
           "before-audit.log",
           "after-audit.log"
         ]
       },
       "commit": "3f70e48",
-      "fix_note": "支持空格、无分隔符、分段语音及常见数字写法的验证码；入队、出批和落卡前均过滤，模型结果无原地修改。",
+      "fix_note": "支持空格、无分隔符、分段语音及常见数字写法的验证码；入队、出批和落卡前均过滤，模型结果无原地修改。 独立复核（35b41888）：原数字样例修复，但高危语音边界未修全，退回 open。aion-chat/steward_life_memory.py:31 共享验证码规则遗漏口语数字“幺”；建议在验证码标签限定范围内统一覆盖口语数字，补入队、历史出批、模型回显落卡回归。单条复现：$r='D:\\Temp\\riverfold-s1-review-35b4188\\verify'; $env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:AIONSHOME_DATA_DIR=Join-Path $r 'bootstrap-data'; $env:AIONSHOME_LIFE_DIARY_ROOT=Join-Path $r 'bootstrap-diary'; $env:PYTHONIOENCODING='utf-8'; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after independent test_spoken_yao。",
       "locked_digest": "86d6b22d6f5220d4"
     },
     {
       "id": "AH-20261227-02",
       "title": "重新生成管家答复不再召回首次回答用到的有效生活卡",
       "severity": "medium",
-      "status": "fixed",
+      "status": "verified",
       "file": "aion-chat/routes/chatroom.py",
       "line": 6054,
       "trigger": "在管家私聊生成一张卡，提问命中该卡；直接对这条答复点「重新生成」，卡及原文不做任何改删。",
@@ -48,16 +48,16 @@
       "fix_hint": "给已核验的管家重答入口单独接通生活记忆召回，沿用当前窗口、来源有效及卡版本校验。不要用传入原 steward_request 作为替代，以免重答重新触发事务工具的写操作。",
       "found_by": "独立审阅",
       "evidence": {
-        "verification": "reproduced",
-        "cmd": "$r='D:\\Temp\\riverfold-s1-review-009af32-standalone\\verify'; $env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:AIONSHOME_DATA_DIR=Join-Path $r 'bootstrap-data'; $env:AIONSHOME_LIFE_DIARY_ROOT=Join-Path $r 'bootstrap-diary'; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" before audit_cases Audit.test_regenerate; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after audit_cases Audit.test_regenerate",
-        "result": "基线首次和重答都没卡（功能不存在），重答路由正常。候选正常提炼 1 张卡，首次模型输入包含卡正文，重答确实再次调用模型但没传卡；执行后卡仍在。",
+        "verification": "mutation-tested",
+        "cmd": "$r='D:\\Temp\\riverfold-s1-review-35b4188\\verify'; $env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:AIONSHOME_DATA_DIR=Join-Path $r 'bootstrap-data'; $env:AIONSHOME_LIFE_DIARY_ROOT=Join-Path $r 'bootstrap-diary'; $env:PYTHONIOENCODING='utf-8'; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" before independent test_regenerate test_regenerate_isolation; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after independent test_regenerate test_regenerate_isolation; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" before mutation test_multisource_route_recall_and_window_isolation; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after targeted test_steward_life_memory.StewardLifeMemoryTests.test_multisource_route_recall_and_window_isolation",
+        "result": "009af324 首答命中、重答新调用未命中；35b41888 首答与重答均命中同一卡，真实 ASGI 重答有新回复 ID，事务工具准备调用为 0，生活队列与卡保持不变。同居民异房、非管家私聊，以及来源删除后的重答均不注入该卡。候选自带的重答断言在修前失败、修后通过。独立证据：同目录 before-independent-final.log、after-independent-final.log、before-mutation.log、after-targeted.log。",
         "logs": [
           "before-audit.log",
           "after-audit.log"
         ]
       },
       "commit": "7876d66",
-      "fix_note": "把生活记忆召回资格与事务工具指令拆开。主人点击重答时走同一资料构建和版本复核，不重跑事务工具。",
+      "fix_note": "把生活记忆召回资格与事务工具指令拆开。主人点击重答时走同一资料构建和版本复核，不重跑事务工具。 独立复核（35b41888）：同一问题重答能重新召回且未重跑事务工具；异房、非管家和失效来源边界通过。复现：$r='D:\\Temp\\riverfold-s1-review-35b4188\\verify'; $env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:AIONSHOME_DATA_DIR=Join-Path $r 'bootstrap-data'; $env:AIONSHOME_LIFE_DIARY_ROOT=Join-Path $r 'bootstrap-diary'; $env:PYTHONIOENCODING='utf-8'; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" before independent test_regenerate test_regenerate_isolation; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after independent test_regenerate test_regenerate_isolation。",
       "locked_digest": "98cad376d923d1e4"
     }
   ],
