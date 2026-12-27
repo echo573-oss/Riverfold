@@ -27,8 +27,12 @@ INPUT_CHARS = 24000
 MAX_TITLE = 80
 MAX_CONTENT = 1200
 MAX_SCENARIOS = 300
+_OTP_DIGIT = r"[\d零〇一二三四五六七八九幺两洞拐勾]"
+# 转写可能在标签后或数字之间插入停顿；只在识别验证码的分支里忽略这些符号。
+_OTP_PAUSE = r"""[\s,，、.．。:：;；/／\-–—·"'“”‘’「」]*"""
 _CREDENTIAL = re.compile(
-    r"(?:验证码|校验码|短信码|动态码)\s*(?:是|为|[:：=])?\s*(?:[\d零〇一二三四五六七八九幺两洞拐勾][ \t-]*){4,10}"
+    rf"(?:验证码|校验码|短信码|动态码|一次性口令|\bOTP\b){_OTP_PAUSE}(?:(?:是|为|=){_OTP_PAUSE})?"
+    rf"{_OTP_DIGIT}(?:{_OTP_PAUSE}{_OTP_DIGIT}){{3,9}}"
     r"|(?:密码|口令|验证码|密钥|api[ _-]?key|password|token)\s*(?:是|为|[:：=])\s*[^\s，。；]{4,}"
     r"|(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)|-----BEGIN [A-Z ]*PRIVATE KEY-----",
     re.IGNORECASE,
