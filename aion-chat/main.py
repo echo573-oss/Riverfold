@@ -61,6 +61,7 @@ from schedule import schedule_mgr
 
 from routes import chat, cam as cam_routes, files, settings, memories
 from routes import memory_library, memory_topics
+from routes import steward_life_memory
 from routes import user_profile
 from routes import form_vault as form_vault_routes
 from routes import connor_browser as connor_browser_routes
@@ -730,6 +731,7 @@ from routes import resident_admin as resident_admin_routes
 app.include_router(resident_admin_routes.router)
 app.include_router(memories.router)
 app.include_router(memory_library.router)
+app.include_router(steward_life_memory.router)
 app.include_router(memory_topics.router)
 app.include_router(user_profile.router)
 app.include_router(form_vault_routes.router)

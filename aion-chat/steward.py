@@ -36,6 +36,8 @@ async def enqueue(db, msg):
         "INSERT INTO life_diary_jobs(source_id,scope,parent_id,message_id,source_ts,content) VALUES(?,?,?,?,?,?)",
         ("steward:" + msg["id"], "steward:" + actor(), msg["room_id"], msg["id"], msg["created_at"], msg["content"]),
     )
+    from steward_life_memory import enqueue as enqueue_life_memory
+    await enqueue_life_memory(db, actor(), msg)
 
 
 def prompt(messages, active):

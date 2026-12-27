@@ -47,6 +47,7 @@ _LEGACY_OWNERS = {residents.PRIMARY: ("main", None), residents.COMPANION: ("chat
 # 旧编码与角色名是保留字：新居民拿不到它们，原两人也不能再拿第二套键。
 _LEGACY_COVERAGE = {residents.PRIMARY: "main", residents.COMPANION: "second"}
 RESIDENT_COVERAGE = "resident:"
+STEWARD_LIFE_PREFIX = "steward-life:"
 
 
 def owner_binding(actor: str) -> tuple[Store, str | None]:
@@ -63,6 +64,13 @@ def room_scope(scope: str) -> str:
                                         and owner_binding(scope) == ("chatroom", scope)):
         return scope
     raise residents.IdentityError()
+
+
+def steward_life_scope(actor: str, room_id: str) -> str:
+    """旧版按裸 UUID 召回；专属域也按窗口隔开，多个单聊在排名前互不可见。"""
+    if actor in residents.LEGACY_IDS:
+        raise residents.IdentityError()
+    return f"{STEWARD_LIFE_PREFIX}{room_scope(actor)}:{room_id}"
 
 
 def coverage_key(actor: str) -> str:
@@ -94,14 +102,18 @@ async def insert_room_memory(db, actor: str, *, memory_id: str, room_id: str, co
                              created_at: float, source_msg_id: str | None = None, keywords: str = "",
                              importance: float = 0.5, memory_kind: str = "long_term",
                              embedding: bytes | None = None, embedding_model: str = "",
-                             source_start_ts: float | None = None, source_end_ts: float | None = None) -> bool:
+                             source_start_ts: float | None = None, source_end_ts: float | None = None,
+                             life_card: tuple[str, str] | None = None) -> bool:
     """在调用方事务里写一条新居民的聊天室记忆；同 ID 重放不重复。返回是否新写入。
 
     只给原两人之外的居民用：原第二槽的旧写口保持原样，原主槽的记忆在主记忆库。
+    管家生活卡由调用方核验本房后传入标题与分类，正文和向量仍按同一格式落库。
     """
     store, scope = owner_binding(actor)
     if store != "chatroom" or scope in residents.LEGACY_IDS:
         raise residents.IdentityError()
+    if life_card is not None:
+        scope = steward_life_scope(actor, room_id)
     kind = memory_kind if memory_kind in ("daily", "friend", "long_term") else "long_term"
     cursor = await db.execute(
         "INSERT OR IGNORE INTO chatroom_memories (id, room_id, scope, content, keywords, importance, embedding, "
@@ -110,10 +122,119 @@ async def insert_room_memory(db, actor: str, *, memory_id: str, room_id: str, co
         (memory_id, room_id, scope, content, keywords, importance, embedding, embedding_model, created_at,
          source_msg_id, kind, source_start_ts, source_end_ts),
     )
+    if cursor.rowcount and life_card is not None:
+        await db.execute("INSERT INTO steward_life_card(id,title,category) VALUES(?,?,?)", (memory_id, *life_card))
     if cursor.rowcount and embedding is None:
         from memory_vectors import record_pending_vector
         await record_pending_vector(db, "chatroom", memory_id, "write_time_unavailable")
     return bool(cursor.rowcount)
+
+
+async def ensure_steward_life_schema(db):
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS steward_life_card (
+            id TEXT PRIMARY KEY REFERENCES chatroom_memories(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            category TEXT NOT NULL,
+            revision INTEGER NOT NULL DEFAULT 1
+        )
+    """)
+    # 与消息和目录变更同一事务作废。触发器随 SQLite 备份，回退期间改删原文也生效。
+    for event, when in (
+        ("UPDATE OF content, room_id, sender, created_at", """
+          AND (OLD.content IS NOT NEW.content OR OLD.room_id IS NOT NEW.room_id
+               OR OLD.sender IS NOT NEW.sender OR OLD.created_at IS NOT NEW.created_at)
+        """),
+        ("DELETE", ""),
+    ):
+        suffix = "edit" if when else "delete"
+        affected = f"""
+            scope=(SELECT scope || ':' || parent_id FROM life_diary_jobs
+                   WHERE source_id='{STEWARD_LIFE_PREFIX}' || OLD.id)
+            AND archive_state='active'
+            AND 'chatroom:' || OLD.id IN (SELECT value FROM json_each(source_msg_id))
+        """
+        await db.execute(f"""
+            CREATE TRIGGER IF NOT EXISTS steward_life_source_{suffix}
+            AFTER {event} ON chatroom_messages
+            WHEN OLD.sender='user' {when}
+              AND EXISTS (SELECT 1 FROM life_diary_jobs WHERE source_id='{STEWARD_LIFE_PREFIX}' || OLD.id)
+            BEGIN
+                UPDATE life_diary_jobs SET status='skipped', error='source_changed'
+                  WHERE source_id='{STEWARD_LIFE_PREFIX}' || OLD.id;
+                DELETE FROM memory_pending_vectors WHERE store='chatroom' AND memory_id IN (
+                    SELECT id FROM chatroom_memories WHERE {affected}
+                );
+                UPDATE chatroom_memories SET archive_state='cold', embedding=NULL, embedding_model=''
+                  WHERE {affected};
+            END
+        """)
+
+
+_LIFE_COLUMNS = ("m.id,m.content,m.keywords AS scenarios,m.created_at,m.source_start_ts,m.source_end_ts,"
+                 "m.archive_state,m.source_msg_id,c.title,c.category,c.revision")
+_LIFE_FROM = "FROM chatroom_memories m JOIN steward_life_card c ON c.id=m.id WHERE m.room_id=? AND m.scope=?"
+
+
+async def list_steward_life_cards(db, actor: str, room_id: str, *, category: str, query: str,
+                                  oldest: bool, offset: int, size: int) -> tuple[list, int]:
+    db.row_factory = aiosqlite.Row
+    source = _LIFE_FROM
+    args = [room_id, steward_life_scope(actor, room_id)]
+    if category:
+        source += " AND c.category=?"
+        args.append(category)
+    if query:
+        source += " AND instr(lower(c.title || ' ' || m.content || ' ' || m.keywords),lower(?))>0"
+        args.append(query)
+    total = (await (await db.execute("SELECT count(*) " + source, args)).fetchone())[0]
+    direction = "ASC" if oldest else "DESC"
+    rows = await (await db.execute(
+        f"SELECT {_LIFE_COLUMNS} {source} ORDER BY m.source_end_ts {direction},m.id {direction} LIMIT ? OFFSET ?",
+        (*args, size, offset),
+    )).fetchall()
+    return rows, total
+
+
+async def fetch_steward_life_cards(db, actor: str, room_id: str, *,
+                                   ids: Sequence[str] | None = None, active: bool = False) -> list:
+    """ids=None 只用于探测是否有记录，避免在空库发起向量查询。"""
+    clause = " AND m.archive_state='active'" if active else ""
+    params = [room_id, steward_life_scope(actor, room_id)]
+    if ids is None:
+        clause += " LIMIT 1"
+    else:
+        clause += " AND m.id IN (SELECT value FROM json_each(?))"
+        params.append(json.dumps(ids))
+    db.row_factory = aiosqlite.Row
+    return await (await db.execute(f"SELECT {_LIFE_COLUMNS} {_LIFE_FROM}{clause}", params)).fetchall()
+
+
+async def edit_steward_life_card(db, row, actor, room_id, *, title, content, scenarios):
+    """调用方在同一写事务核过版本。正文变动时立即丢掉旧向量，走共享补算。"""
+    mid = row["id"]
+    target = (mid, room_id, steward_life_scope(actor, room_id))
+    await db.execute("UPDATE steward_life_card SET title=?,revision=revision+1 WHERE id=?", (title, mid))
+    if content != row["content"]:
+        await db.execute(
+            "UPDATE chatroom_memories SET content=?,keywords=?,embedding=NULL,embedding_model='' "
+            "WHERE id=? AND room_id=? AND scope=?", (content, scenarios, *target),
+        )
+        if row["archive_state"] == "active":
+            from memory_vectors import record_pending_vector
+            await record_pending_vector(db, "chatroom", mid, "content_changed", require_active=True)
+    else:
+        await db.execute("UPDATE chatroom_memories SET keywords=? WHERE id=? AND room_id=? AND scope=?",
+                         (scenarios, *target))
+
+
+async def delete_steward_life_card(db, actor: str, room_id: str, memory_id: str):
+    """删除卡，不改已消费来源的任务状态。"""
+    from memory_vectors import clear_pending_vector
+    await clear_pending_vector(db, "chatroom", memory_id)
+    await db.execute("DELETE FROM steward_life_card WHERE id=?", (memory_id,))
+    await db.execute("DELETE FROM chatroom_memories WHERE id=? AND room_id=? AND scope=?",
+                     (memory_id, room_id, steward_life_scope(actor, room_id)))
 
 
 async def insert_actor_memory(

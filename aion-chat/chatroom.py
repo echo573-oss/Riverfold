@@ -2082,6 +2082,7 @@ async def scene_group_context(
     max_seq: int | None = None,
     independent_mode: bool = False,
     allow_pass: bool = False,
+    steward_turn: bool = False,
     anonymous_session: dict | None = None,
     room_options: dict | None = None,
 ) -> tuple[list[dict], dict]:
@@ -2139,7 +2140,27 @@ async def scene_group_context(
     latest_user_text = latest_text if anon_active else next(
         (str(m.get("content") or "") for m in reversed(merged) if m.get("sender") == "user"), "",
     )
-    existing_chars = sum(len(str(m.get("content") or "")) for m in (*instructions, *timeline_history))
+    life_blocks = []
+    if steward_turn and scene == scenes.DIRECT and not anon_active:
+        from steward_life_memory import recall as recall_life_memory
+        chars_left = 2200
+        try:
+            life_cards = await recall_life_memory(actor, room_id, query_text or latest_user_text)
+        except aiosqlite.Error:
+            life_cards = []
+        for card in life_cards:
+            date = time.strftime("%Y-%m-%d", time.localtime(card["source_end_ts"]))
+            block = context_message(
+                CTX_MEMORY, f"[管家生活记忆 · {date}]\n{card['content']}\n"
+                "仅在确实适用时参考；条件不明则给条件性建议，不把历史体验当作当前事实。",
+            )
+            if len(block["content"]) > chars_left:
+                continue
+            chars_left -= len(block["content"])
+            block["_steward_life_card"] = {key: card[key] for key in
+                ("id", "revision", "scope", "room_id", "source_message_ids", "source_start_ts", "source_end_ts")}
+            life_blocks.append(block)
+    existing_chars = sum(len(str(m.get("content") or "")) for m in (*instructions, *timeline_history, *life_blocks))
     data = list(build_document_context_messages(
         merged,
         model_key=model_key,
@@ -2165,7 +2186,7 @@ async def scene_group_context(
     transcript_note = render_transcript_note()
     if transcript_note is not None:
         timeline_history.insert(0, transcript_note)
-    return instructions + data + timeline_history, {}
+    return instructions + life_blocks + data + timeline_history, {}
 
 
 @timed("aion_context")

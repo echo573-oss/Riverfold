@@ -47,6 +47,10 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       let managed = false;
       let stewardMessages = [];
       let conflictOnce = false;
+      let lifeCards = [{
+        id: 'life-card-1', source_end_ts: 1700000000, title: '冬天户外要戴手套', content: '在动物园冻僵了手。',
+        category: '生活经验', scenarios: '冬季爬山', revision: 1, valid: true,
+      }];
       await page.exposeFunction('requestIsHeld', kind =>
         typeof (kind === 'settings' ? finishSettings : finishRoute) === 'function');
       await page.routeWebSocket('**/ws', socket => { roomSocket = socket; });
@@ -55,6 +59,31 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
         const url = new URL(request.url());
         if (url.origin !== 'http://resident.test') return route.abort();
         const key = url.pathname;
+        if (key === '/life-memory') {
+          return route.fulfill({ path: path.join(__dirname, 'static/steward-life-memory.html') });
+        }
+        if (key === '/api/chatroom/rooms/m/life-memories') {
+          const category = url.searchParams.get('category');
+          const query = url.searchParams.get('q');
+          const items = lifeCards.filter(card => (!category || card.category === category)
+            && (!query || [card.title, card.content, card.scenarios].some(text => text.includes(query))));
+          return route.fulfill({ json: { items, total: items.length, page_size: 20, categories: ['生活经验', '个人偏好'] } });
+        }
+        if (key === '/api/chatroom/rooms/m/life-memories/life-card-1') {
+          if (request.method() === 'PUT') {
+            const body = request.postDataJSON();
+            assert.equal(body.revision, 1);
+            Object.assign(lifeCards[0], body, { revision: 2 });
+            return route.fulfill({ json: { ok: true } });
+          }
+          if (request.method() === 'DELETE') {
+            assert.equal(url.searchParams.get('revision'), '2');
+            lifeCards = [];
+            return route.fulfill({ json: { ok: true } });
+          }
+          return route.fulfill({ json: { item: lifeCards[0], missing_sources: 1,
+            sources: [{ id: 's1', content: '在外头手冻僵了', created_at: 1700000000 }] } });
+        }
         if (key === '/chatroom' || key.startsWith('/static/')) {
           const file = path.join(__dirname, key === '/chatroom' ? 'static/chatroom.html' : key);
           if (fs.existsSync(file)) return route.fulfill({ path: file });
@@ -458,8 +487,34 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       assert.match(await page.locator('[data-msg-id="cm_steward_1"]').innerText(), /今天收到了新卡/);
       assert.match(await page.locator('[data-msg-id="cm_steward_2"]').innerText(), /后续一条记录/);
 
+      await page.evaluate(() => openSettings());
+      const lifeEntry = page.locator('#fieldStewardLife button');
+      await lifeEntry.waitFor();
+      assert.equal(await page.locator('#residentDigestBtn').isVisible(), false);
+      await lifeEntry.click();
+      await page.waitForURL('**/life-memory?*');
+      await page.getByRole('button', { name: '个人偏好', exact: true }).click();
+      await page.getByText('没有符合条件的生活记忆').waitFor();
+      await page.getByRole('button', { name: '生活经验', exact: true }).click();
+      await page.locator('#search').fill('爬山');
+      await page.getByText('冬天户外要戴手套').click();
+      await page.getByText('聊天原文', { exact: true }).click();
+      await page.getByText('在外头手冻僵了').waitFor();
+      await page.getByText('1 条原消息已改动、删除或不可查看。').waitFor();
+      await page.locator('#editCard').click();
+      await page.locator('#editTitle').fill('寒冷的长时间户外活动需要手套');
+      await page.locator('#saveCard').click();
+      await page.getByText('寒冷的长时间户外活动需要手套').click();
+      await page.locator('#removeCard').click();
+      await page.locator('.aion-modal-dialog').getByRole('button', { name: '删除' }).click();
+      await page.getByText('没有符合条件的生活记忆').waitFor();
+      await page.getByRole('button', { name: '返回对话' }).click();
+      await page.waitForURL(url => url.pathname === '/chatroom');
+      await page.waitForFunction(() => currentRoom?.id === 'm');
+      await mode.waitFor();
       await page.evaluate(() => selectRoom('d'));
       assert.equal(await mode.isVisible(), false);
+      assert.equal(await lifeEntry.isVisible(), false);
       await page.close();
     }
   } finally {

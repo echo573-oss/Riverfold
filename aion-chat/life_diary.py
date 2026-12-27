@@ -132,6 +132,8 @@ async def ensure_schema():
                          'ON life_diary_fragments(diary_date, field_key, value)')
         await db.execute('CREATE TABLE IF NOT EXISTS life_diary_state ('
                          'key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+        from memory_store import ensure_steward_life_schema
+        await ensure_steward_life_schema(db)
         await db.commit()
 
 
@@ -612,21 +614,30 @@ async def snapshot(date: str = '') -> dict:
 
 async def _loop():
     import steward
+    import steward_life_memory
     startup = True
-    while True:
-        try:
-            _wake.clear()
-            await maybe_run_batch()
-            await steward.daily(startup=startup)
-            startup = False
-            await asyncio.wait_for(_wake.wait(), timeout=60)
-        except asyncio.TimeoutError:
-            pass
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.warning('Life diary worker unavailable', exc_info=True)
-            await asyncio.sleep(5)
+    life_batch = None
+    try:
+        while True:
+            try:
+                _wake.clear()
+                if enabled() and steward.actor() and (life_batch is None or life_batch.done()):
+                    life_batch = asyncio.create_task(steward_life_memory.run_due())
+                await maybe_run_batch()
+                await steward.daily(startup=startup)
+                startup = False
+                await asyncio.wait_for(_wake.wait(), timeout=60)
+            except asyncio.TimeoutError:
+                pass
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.warning('Life diary worker unavailable', exc_info=True)
+                await asyncio.sleep(5)
+    finally:
+        if life_batch is not None:
+            life_batch.cancel()
+            await asyncio.gather(life_batch, return_exceptions=True)
 
 
 async def start():

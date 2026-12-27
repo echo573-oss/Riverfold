@@ -5650,6 +5650,7 @@ async def send_message(room_id: str, body: MsgSend):
                 # 单聊：只请房里那位居民回复（按成员表取）
                 await _reply_direct(room_id, room, msgs, _q, context_limit,
                                     steward_request=body.content if managed and not body.rps_event_id else "",
+                                    steward_recall=managed and not body.rps_event_id,
                                     connor_model_key=connor_model_key,
                                     tts_enabled=tts_enabled, tts_connor_voice=tts_connor_voice,
                                     whisper_mode=whisper_mode, voice_call=bool(body.voice_call),
@@ -6053,6 +6054,7 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
                 # 单聊里能重答的只有房里那位居民（写事务里已核对署名在场）。
                 await _reply_direct(
                     room_id, room, msgs, _q, context_limit,
+                    steward_recall=True,
                     connor_model_key=connor_model_key,
                     tts_enabled=body.tts_enabled,
                     tts_connor_voice=body.tts_connor_voice,
@@ -6128,7 +6130,8 @@ async def _reply_member(actor, room_id, msgs, context_limit, query_text, _q, *, 
     )
 
 
-async def _reply_direct(room_id, room, msgs, _q, context_limit, *, steward_request="", connor_model_key="Codex", tts_enabled=False,
+async def _reply_direct(room_id, room, msgs, _q, context_limit, *, steward_request="", steward_recall=False,
+                        connor_model_key="Codex", tts_enabled=False,
                         tts_connor_voice="", whisper_mode=False, voice_call=False, voice_runtime_text=""):
     """单聊房的回复入口（发送、编辑重发、重新生成）：按成员表取房里那位居民，进同一条回复核。
 
@@ -6146,6 +6149,7 @@ async def _reply_direct(room_id, room, msgs, _q, context_limit, *, steward_reque
         else _reply_resident(
             partner, room_id, msgs, context_limit, msgs[-1]["content"] if msgs else "", _q,
             scene=scenes.DIRECT, whisper_mode=whisper_mode, steward_request=steward_request,
+            steward_recall=steward_recall,
         )
     )
     return await _reply_or_skip(partner, _q, None, call)
@@ -6572,6 +6576,7 @@ def _full_context_builder(scene: str, actor: str):
 
 @_chatroom_reply_guard
 async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *, scene, model_key="", steward_request="",
+                          steward_recall=False,
                           tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False,
                           ambient_context: str = "", voice_call: bool = False, voice_runtime_text: str = "",
                           max_seq: int | None = None, independent_mode: bool = False,
@@ -6602,6 +6607,7 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
     msgs = visible
     # 原两人在只有原成员的房里沿用原获准范围；扩员房、新居民或匿名讨论期只开放隔离聊天发言。
     full = resident_runtime.full_access(room_roster, actor) and not anon_active
+    managed = steward.designated(room_roster) and actor == steward.actor()
     # 环境语音只对原获准范围开放；缩减范围只在开放给它的场景里发言。
     if not full and (ambient_context or not rules.reduced):
         raise residents.IdentityError()
@@ -6635,11 +6641,12 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
             actor, room_id, context_limit, scene=scene, participants=room_roster.speakers, model_key=route.key,
             query_text=query_text, max_seq=max_seq, independent_mode=independent_mode,
             allow_pass=allow_pass, anonymous_session=anon if anon_active else None, room_options=room_opt,
+            steward_turn=managed and steward_recall,
         )
     if ambient_context:
         history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
     write_note = None
-    if steward_request and steward.designated(room_roster) and actor == steward.actor():
+    if steward_request and managed:
         import steward_tools
         try:
             write_note = await steward_tools.prepare(room_id, steward_request, history)
@@ -6670,6 +6677,9 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
         usage_meta["_isolated_companion"] = True
     if anon_active or independent_mode:
         # 匿名讨论与独立作答强制一次性干净会话，绝不复用或污染 CLI 热会话。
+        usage_meta["_ephemeral_session"] = True
+    if managed:
+        # shortcut: 可撤回生活卡不留在 CLI 热线程，有资料版本签名后再恢复热会话。
         usage_meta["_ephemeral_session"] = True
     if not anon_active and not independent_mode:
         native_working_memory.begin_room(usage_meta, route.resolved,
@@ -6723,7 +6733,11 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
                     actor=actor, scope='chatroom', parent_id=room_id, query=query_text, queue=_q, state=kitchen_state)
         else:
             # 扩员房、新居民、匿名或独立作答不接厨房、目录复核与书房引用，直接交给本人的线路。
-            source = route.stream(history, usage_meta)
+            materials = history
+            if managed:
+                from steward_life_memory import fresh_context
+                materials = await fresh_context(history, actor, room_id)
+            source = route.stream(materials, usage_meta)
         async for chunk in source:
             if usage_meta.get("provider_error"):
                 raise RuntimeError(usage_meta["provider_error"])
@@ -6892,7 +6906,7 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
         except Exception:
             notice = "未确认保存，请先查笔记核对；同名笔记请用「追加」。"
         await _chatroom_sys_msg(room_id, notice, _q, after_msg_id=msg_id)
-    if scene_notes and saved_msg:
+    if scene_notes and saved_msg and not managed:
         await _write_scene_notes(actor, room_id, room_roster.version, msg_id, msgs, scene_notes, query_text)
     await _q.put({"type": f"{prefix}_done", "message": saved_msg, "sender": actor})
     # 保持 SSE 开放到音频发完，也保留群聊语音的先后顺序。
@@ -7105,6 +7119,8 @@ async def list_room_memories(room_id: str):
 @router.post("/rooms/{room_id}/digest")
 async def trigger_digest(room_id: str, body: Optional[DigestTrigger] = None):
     room_roster = await _room_roster(room_id)
+    if steward.designated(room_roster):
+        raise HTTPException(409, "管家私聊的生活记忆会随生活日记自动整理")
     newcomers = [key for key in room_roster.speakers if key not in residents.LEGACY_IDS]
     if not newcomers:
         room_roster.require(residents.COMPANION)

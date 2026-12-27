@@ -332,7 +332,7 @@ class StewardTests(_DirectCase):
         m_old = (await self.rows("SELECT id FROM chatroom_messages WHERE room_id=? ORDER BY seq", (self.man,)))[-1][0]
         async with self.connect() as db:
             await db.execute(
-                "UPDATE life_diary_jobs SET status='done', model_output=? WHERE message_id=?",
+                "UPDATE life_diary_jobs SET status='done', model_output=? WHERE message_id=? AND scope LIKE 'steward:%'",
                 ('{"item":{"i":0,"fact":"旧记录原文"},"diary":"written","reminder":"none"}', m_old))
             await db.commit()
         path.write_text(path.read_text(encoding="utf8") + "\n>\n> 旧记录原文\n", encoding="utf8")
@@ -408,17 +408,20 @@ class StewardTests(_DirectCase):
             await steward.daily()
             self.assertEqual(bad_model.await_count, 1)
             status, attempts, next_at = (await self.rows(
-                "SELECT status,attempts,next_attempt_at FROM life_diary_jobs WHERE content='今天整理书架'"))[0]
+                "SELECT status,attempts,next_attempt_at FROM life_diary_jobs "
+                "WHERE content='今天整理书架' AND scope LIKE 'steward:%'"))[0]
             self.assertEqual((status, attempts), ("pending", 1))
             self.assertGreater(next_at, 0)
             # 模拟到达第 2 次、第 3 次退避时间。
             for expected_attempts in (2, 3):
                 async with self.connect() as db:
-                    await db.execute("UPDATE life_diary_jobs SET next_attempt_at=0 WHERE content='今天整理书架'")
+                    await db.execute("UPDATE life_diary_jobs SET next_attempt_at=0 "
+                                     "WHERE content='今天整理书架' AND scope LIKE 'steward:%'")
                     await db.commit()
                 await steward.daily()
                 st, att = (await self.rows(
-                    "SELECT status,attempts FROM life_diary_jobs WHERE content='今天整理书架'"))[0]
+                    "SELECT status,attempts FROM life_diary_jobs "
+                    "WHERE content='今天整理书架' AND scope LIKE 'steward:%'"))[0]
                 self.assertEqual(att, expected_attempts)
                 self.assertEqual(st, "failed" if expected_attempts == 3 else "pending")
         fail_receipts = [r[0] for r in await self.rows("SELECT content FROM chatroom_messages WHERE id LIKE 'cm_receipt_%'") if "处理失败" in r[0]]
@@ -492,7 +495,7 @@ class StewardTests(_DirectCase):
                 await steward.daily()
             self.assertEqual(
                 [tuple(r) for r in await self.rows(
-                    "SELECT content,status,attempts FROM life_diary_jobs ORDER BY source_ts")],
+                    "SELECT content,status,attempts FROM life_diary_jobs WHERE scope LIKE 'steward:%' ORDER BY source_ts")],
                 [("积压甲", "pending", 1), ("积压乙", "pending", 1), ("积压丙", "pending", 0)])
             # 第二轮 daily 时 due 仍为真，但积压甲/乙仍在退避期，只能处理积压丙。
             with patch.object(life_diary, "_call_model", AsyncMock(return_value=dict(items=[
@@ -501,7 +504,7 @@ class StewardTests(_DirectCase):
                 self.assertEqual(second.await_count, 1)
             self.assertEqual(
                 [tuple(r) for r in await self.rows(
-                    "SELECT content,status,attempts FROM life_diary_jobs ORDER BY source_ts")],
+                    "SELECT content,status,attempts FROM life_diary_jobs WHERE scope LIKE 'steward:%' ORDER BY source_ts")],
                 [("积压甲", "pending", 1), ("积压乙", "pending", 1), ("积压丙", "done", 0)])
 
         # 2) 其他房间有超过 64 条更新的到期卡时，先筛选有效管家房再 LIMIT 64，当前房不被挤掉。

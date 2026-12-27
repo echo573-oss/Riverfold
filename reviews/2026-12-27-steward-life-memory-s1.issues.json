@@ -1,0 +1,86 @@
+{
+  "title": "Riverfold 事务管家生活记忆 S1 独立审阅",
+  "audit_date": "2026-12-27",
+  "mode": "audit",
+  "before_commit": "1c3b5070ab0577aa7f9b2cd0bf2dcc1d01c19820",
+  "after_commit": "009af3248f80383f6feee6e58512e6caf215ac33",
+  "review_range": "1c3b507..009af32",
+  "review_source": "提交对象；差异文件以 git show 分别提取到临时审阅目录。",
+  "validation_notes": [
+    "状态 open；reproduced 表示已独立复现问题，不表示修复已验证。",
+    "修前事务管家 10 项定向通过；候选事务管家与生活记忆 15 项定向通过。候选 Chromium 1 项通过，覆盖 390px 和 1280px，API 为合成替身。",
+    "独立反例两项：修前无生活记忆能力，作基线对照；候选两项业务断言失败。未运行全量、Android 真机、真实模型或远端服务。"
+  ],
+  "issues": [
+    {
+      "id": "AH-20261227-01",
+      "title": "无冒号的验证码通过生活记忆的提炼前和落卡前过滤",
+      "severity": "high",
+      "status": "wontfix",
+      "file": "aion-chat/steward_life_memory.py",
+      "line": 30,
+      "trigger": "开启生活日记，在指定管家私聊通过「记一笔」发送只有标签、空格和 6 位数字的合成验证码；触发生活记忆批次。",
+      "impact": "新增生活记忆队列保存原文，提炼调用收到验证码；模拟模型原样返回时，应用也接受并持久化为卡。实测仅覆盖新增生活记忆链路，不推断旧事务哨兵是否拦截，也未外发真实验证码。",
+      "fix_hint": "覆盖语音转写和粘贴常见的验证码写法（标签后空格、无冒号），同时在历史待处理来源出批前和落卡校验时拦截。新增断言分别验证模型不收到验证码，以及返回带验证码的卡不能入库。",
+      "found_by": "独立审阅",
+      "evidence": {
+        "verification": "reproduced",
+        "cmd": "$r='D:\\Temp\\riverfold-s1-review-7bffc96\\verify'; & \"$r\\run.ps1\" independent original test_original_no_colon test_original_model_content test_historical_mixed; & \"$r\\run.ps1\" independent before; & \"$r\\run.ps1\" independent after; & \"$r\\run.ps1\" mutation before; & \"$r\\run.ps1\" upstream after",
+        "result": "独立复核 a02df18→7bffc96（封存快照 8d43737 另作原问题对照）。复用真实「记一笔」发送处理函数、隔离 SQLite 和提炼/落卡路径，外部模型与向量为替身。原始无冒号样例在 8d43737 入队/进入模型输入/落卡为 1/1/1，a02df18 与 7bffc96 均为 0/0/0；历史混合批只保留正常来源，模型在正常来源上回显无冒号码也不会落卡。括号口语码从 1/1/1 变为 0/0/0，模拟模型单独在标题或场景回显均不再入库；句号后以 12306 开头的正常笔记从 0/0/0 变为 1/1/1。新回归：合成验证码标签带冒号、换行后是两组三位数字（验证码：\\n123 456），修前 0/0/0，修后 1/1/1。仅有此格式历史队列时由不调模型变为模型输入含原文且落一张卡；仅有正常来源时，模型单独返回该格式，由拒绝变为送向量并落一张卡。独立 10 项修前 6 通过/4 失败，修后 7 通过/3 失败；封存快照原问题 3 项均失败。修后新增的两条回归测试原样放到修前源码运行，均在业务断言失败；修后原版模块 6 项全通过。日志均在复现目录 runs/ 下各运行的 result.log。未验证 Android 真机、实际语音转写、真实模型/向量服务或旧事务哨兵。",
+        "logs": [
+          "before-audit.log",
+          "after-audit.log"
+        ]
+      },
+      "commit": "a83b0ca",
+      "fix_note": "支持空格、无分隔符、分段语音及常见数字写法的验证码；入队、出批和落卡前均过滤，模型结果无原地修改。 独立复核（35b41888）：原数字样例修复，但高危语音边界未修全，退回 open。aion-chat/steward_life_memory.py:31 共享验证码规则遗漏口语数字“幺”；建议在验证码标签限定范围内统一覆盖口语数字，补入队、历史出批、模型回显落卡回归。单条复现：$r='D:\\Temp\\riverfold-s1-review-35b4188\\verify'; $env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:AIONSHOME_DATA_DIR=Join-Path $r 'bootstrap-data'; $env:AIONSHOME_LIFE_DIARY_ROOT=Join-Path $r 'bootstrap-diary'; $env:PYTHONIOENCODING='utf-8'; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after independent test_spoken_yao。 本轮在验证码标签后加入幺、两等口语数字，补齐新来源、历史待处理以及回显拒绝断言。 独立复核（6b9143d）：口语数字补齐已证实，但中文逗号分组的六位语音码仍在入队、历史出批、落卡三处漏检，退回 open。根因 aion-chat/steward_life_memory.py:31；建议只在验证码标签后的数字分组内处理常见停顿标点，在三个阶段共用并用正常记录作反向断言。复现（仓库根目录）：& 'D:\\Temp\\riverfold-s1-review-6b9143d\\verify\\reproduce.ps1' after independent test_pause_ingress test_pause_history test_pause_echo。 本轮仅在验证码标签与连续数字序列内容纳停顿标点，并用中文逗号和顿号的转写覆盖新来源、历史出批与模型回显。 独立复核（a02df18）：退回 open。aion-chat/steward_life_memory.py:32-35，括号包裹的分组转写在入队（:53）、历史出批（:191）和落卡（:98）仍漏检；同时，规则把句号当成可跨越的分隔符，误删下一句以 12306 开头的正常办事经验。建议仅在同一验证码短语中识别带配对括号和组内停顿的码，不跨句拼接数字；三道关口共用，并加入正反两组回归。复现（仓库根目录）：$r='D:\\Temp\\riverfold-s1-review-a02df18\\verify'; & \"$r\\reproduce.ps1\" before independent; & \"$r\\reproduce.ps1\" after independent; & \"$r\\reproduce.ps1\" before mutation; & \"$r\\reproduce.ps1\" after targeted。 本轮识别同句括号内的口语码，禁止跨句与换行取数字。用正常的次句数字作为入队、模型入参和落卡的正对照。 独立复核（7bffc96）：退回 open。aion-chat/steward_life_memory.py:32–35 将换行从共享分隔符中全部移除，修复括号漏检和跨句误拦的同时，使带明确标签及冒号的分行分组验证码在入队（:53）、历史出批（:191）、落卡校验（:98）三处漏检。建议区分有明确标签标记的分行数字与下一句独立数字，保留句号边界，新增换行分组码三入口回归并保留正常 12306 记录正对照。最小复现（在仓库根目录）：$r='D:\\Temp\\riverfold-s1-review-7bffc96\\verify'; & \"$r\\run.ps1\" independent before test_wrapped_paste test_historical_wrapped_only test_wrapped_model_content; & \"$r\\run.ps1\" independent after test_wrapped_paste test_historical_wrapped_only test_wrapped_model_content。上述三测试均在完整 10 项对照命令中实际运行。 明确的验证码赋值标记或单独一行标签才允许后续行承接数字；真实句号仍隔开两句。回归覆盖新写入、历史来源、模型回显与正常数字。 需求方明确撤销 S1 的凭据专项过滤要求，接受模型可能记住这类内容。新加入队、出批、落卡过滤及专项测试已移除；原提炼提示词和其他模块机制不变。按需求撤销关闭，不再整改或复验。",
+      "locked_digest": "86d6b22d6f5220d4"
+    },
+    {
+      "id": "AH-20261227-02",
+      "title": "重新生成管家答复不再召回首次回答用到的有效生活卡",
+      "severity": "medium",
+      "status": "verified",
+      "file": "aion-chat/routes/chatroom.py",
+      "line": 6054,
+      "trigger": "在管家私聊生成一张卡，提问命中该卡；直接对这条答复点「重新生成」，卡及原文不做任何改删。",
+      "impact": "同一问题首次请求的模型上下文包含生活卡，重新生成的请求丢掉卡，虽然卡仍有效且归属未变。管家重答因此不再参考已提炼的经历。",
+      "fix_hint": "给已核验的管家重答入口单独接通生活记忆召回，沿用当前窗口、来源有效及卡版本校验。不要用传入原 steward_request 作为替代，以免重答重新触发事务工具的写操作。",
+      "found_by": "独立审阅",
+      "evidence": {
+        "verification": "mutation-tested",
+        "cmd": "$r='D:\\Temp\\riverfold-s1-review-35b4188\\verify'; $env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:AIONSHOME_DATA_DIR=Join-Path $r 'bootstrap-data'; $env:AIONSHOME_LIFE_DIARY_ROOT=Join-Path $r 'bootstrap-diary'; $env:PYTHONIOENCODING='utf-8'; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" before independent test_regenerate test_regenerate_isolation; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after independent test_regenerate test_regenerate_isolation; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" before mutation test_multisource_route_recall_and_window_isolation; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after targeted test_steward_life_memory.StewardLifeMemoryTests.test_multisource_route_recall_and_window_isolation",
+        "result": "009af324 首答命中、重答新调用未命中；35b41888 首答与重答均命中同一卡，真实 ASGI 重答有新回复 ID，事务工具准备调用为 0，生活队列与卡保持不变。同居民异房、非管家私聊，以及来源删除后的重答均不注入该卡。候选自带的重答断言在修前失败、修后通过。独立证据：同目录 before-independent-final.log、after-independent-final.log、before-mutation.log、after-targeted.log。",
+        "logs": [
+          "before-audit.log",
+          "after-audit.log"
+        ]
+      },
+      "commit": "7876d66",
+      "fix_note": "把生活记忆召回资格与事务工具指令拆开。主人点击重答时走同一资料构建和版本复核，不重跑事务工具。 独立复核（35b41888）：同一问题重答能重新召回且未重跑事务工具；异房、非管家和失效来源边界通过。复现：$r='D:\\Temp\\riverfold-s1-review-35b4188\\verify'; $env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:AIONSHOME_DATA_DIR=Join-Path $r 'bootstrap-data'; $env:AIONSHOME_LIFE_DIARY_ROOT=Join-Path $r 'bootstrap-diary'; $env:PYTHONIOENCODING='utf-8'; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" before independent test_regenerate test_regenerate_isolation; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after independent test_regenerate test_regenerate_isolation。",
+      "locked_digest": "98cad376d923d1e4"
+    }
+  ],
+  "_locked_snapshot": {
+    "AH-20261227-01": {
+      "title": "无冒号的验证码通过生活记忆的提炼前和落卡前过滤",
+      "severity": "high",
+      "file": "aion-chat/steward_life_memory.py",
+      "line": 30,
+      "trigger": "开启生活日记，在指定管家私聊通过「记一笔」发送只有标签、空格和 6 位数字的合成验证码；触发生活记忆批次。",
+      "impact": "新增生活记忆队列保存原文，提炼调用收到验证码；模拟模型原样返回时，应用也接受并持久化为卡。实测仅覆盖新增生活记忆链路，不推断旧事务哨兵是否拦截，也未外发真实验证码。",
+      "found_by": "独立审阅",
+      "fix_hint": "覆盖语音转写和粘贴常见的验证码写法（标签后空格、无冒号），同时在历史待处理来源出批前和落卡校验时拦截。新增断言分别验证模型不收到验证码，以及返回带验证码的卡不能入库。"
+    },
+    "AH-20261227-02": {
+      "title": "重新生成管家答复不再召回首次回答用到的有效生活卡",
+      "severity": "medium",
+      "file": "aion-chat/routes/chatroom.py",
+      "line": 6054,
+      "trigger": "在管家私聊生成一张卡，提问命中该卡；直接对这条答复点「重新生成」，卡及原文不做任何改删。",
+      "impact": "同一问题首次请求的模型上下文包含生活卡，重新生成的请求丢掉卡，虽然卡仍有效且归属未变。管家重答因此不再参考已提炼的经历。",
+      "found_by": "独立审阅",
+      "fix_hint": "给已核验的管家重答入口单独接通生活记忆召回，沿用当前窗口、来源有效及卡版本校验。不要用传入原 steward_request 作为替代，以免重答重新触发事务工具的写操作。"
+    }
+  }
+}
