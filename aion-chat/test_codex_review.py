@@ -179,6 +179,10 @@ class CodexReviewTests(unittest.TestCase):
         self.assertIn("database.DB_PATH", prompt)
         self.assertIn("严禁调用 `seal`", prompt)
         self.assertIn("不要执行 `git add`、`git commit`", prompt)
+        self.assertIn("架构质量与胶水代码", prompt)
+        self.assertIn("成本与必要性", prompt)
+        self.assertIn("阻断交付", prompt)
+        self.assertIn("直接采信、不重跑", prompt)
         self.assertNotIn(":\\Users\\", prompt)
         self.assertNotIn("D:\\obvault", prompt)
 

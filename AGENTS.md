@@ -187,7 +187,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Suite
 
 ## Review 协作协议
 
-- 多 Agent 互相 Review 统一用单一 JSON 台账 `reviews/<date>-<scope>.issues.json`、模板 [reviews/BRIEF-TEMPLATE.md](reviews/BRIEF-TEMPLATE.md) 与标准库脚本 [scripts/review_ledger.py](scripts/review_ledger.py)（`list` / `todo` / `seal` / `check` / `stats`）。
+- 多 Agent 互相 Review 统一用单一 JSON 台账 `reviews/<date>-<scope>.issues.json`、模板 [reviews/BRIEF-TEMPLATE.md](reviews/BRIEF-TEMPLATE.md) 与标准库脚本 [scripts/review_ledger.py](scripts/review_ledger.py)（`list` / `todo` / `seal` / `check` / `stats`）；复审原则（入口贯通、胶水代码、成本收益、证据复用与四档交付裁决）以 [reviews/BRIEF-TEMPLATE.md](reviews/BRIEF-TEMPLATE.md) 为唯一权威来源。
 - **四角色严格边界**：Review 方只登记/复现/交付前 `seal`；复核方只核实/升级 `verified`/更新证据（高危与声称已修项必须亲自复现）；修复方只改代码并推 `status`→`fixed`、填 `commit`/`fix_note`（严禁改描述字段、`_locked_snapshot`/`locked_digest` 或顺手重构）；裁决方由用户处理 `needs-human`。
 - **取码与隔离**：已提交改用 `git show <hash>:<path>` 取码；测试/核验脚本开头在 import 业务模块前设 `AIONSHOME_DATA_DIR` 到临时目录，并**同时断言 `config.DATA_DIR`、`config.DB_PATH`、`database.DB_PATH` 均在临时目录内**。
 - **大工程开工前双盲出方案 & 界面文案顾问**：见 [reviews/QUICK-PROMPTS.md](reviews/QUICK-PROMPTS.md) 第 2、3 节。
