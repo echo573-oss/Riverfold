@@ -5,7 +5,6 @@ import asyncio
 from datetime import datetime, timedelta
 import json
 import logging
-import re
 import time
 from uuid import uuid4
 
@@ -27,24 +26,6 @@ INPUT_CHARS = 24000
 MAX_TITLE = 80
 MAX_CONTENT = 1200
 MAX_SCENARIOS = 300
-_OTP_LABEL = r"(?:验证码|校验码|短信码|动态码|一次性口令|\bOTP\b)"
-_OTP_DIGIT = r"[\d零〇一二三四五六七八九幺两洞拐勾]"
-# 先认出验证码标签，再读紧邻的数字序列。不把普通句末或换行当成转写停顿；
-# 只有显式赋值标记或单独一行的标签，才允许下一行承接数字。
-_OTP_SPACE = r"[ \t\u00a0\u202f\u3000]*"
-_OTP_MARKS = r""" \t\u00a0\u202f\u3000\u200b\ufeff,，、:：;；/／\-–—·"'“”‘’「」『』()（）\[\]【】［］{}｛｝〈〉《》〔〕"""
-_OTP_PAUSE = rf"[{_OTP_MARKS}]*"
-_OTP_LINES = rf"[{_OTP_MARKS}\r\n]*"
-_OTP_NUMBER = rf"{_OTP_DIGIT}(?:{_OTP_PAUSE}{_OTP_DIGIT}){{3,9}}"
-_OTP_WRAPPED_NUMBER = rf"{_OTP_DIGIT}(?:{_OTP_LINES}{_OTP_DIGIT}){{3,9}}"
-_CREDENTIAL = re.compile(
-    rf"{_OTP_LABEL}{_OTP_PAUSE}(?:(?:是|为|=){_OTP_PAUSE})?{_OTP_NUMBER}"
-    rf"|{_OTP_LABEL}{_OTP_SPACE}(?:[:：=]|(?:是|为){_OTP_SPACE}[:：=]?){_OTP_LINES}{_OTP_WRAPPED_NUMBER}"
-    rf"|(?m:^{_OTP_SPACE}{_OTP_LABEL}{_OTP_SPACE}\r?\n){_OTP_LINES}{_OTP_WRAPPED_NUMBER}"
-    r"|(?:密码|口令|验证码|密钥|api[ _-]?key|password|token)\s*(?:是|为|[:：=])\s*[^\s，。；]{4,}"
-    r"|(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)|-----BEGIN [A-Z ]*PRIVATE KEY-----",
-    re.IGNORECASE,
-)
 
 
 async def room_actor(db, room_id: str) -> str | None:
@@ -57,8 +38,7 @@ async def room_actor(db, room_id: str) -> str | None:
 
 async def enqueue(db, actor: str, msg: dict):
     """调用者已在消息写事务内核对身份；只登记写入时符合条件的来源。"""
-    if (not diary.enabled() or msg["sender"] != "user" or not msg["content"].strip()
-            or _CREDENTIAL.search(msg["content"])):
+    if not diary.enabled() or msg["sender"] != "user" or not msg["content"].strip():
         return
     await db.execute(
         "INSERT OR IGNORE INTO life_diary_jobs(source_id,scope,parent_id,message_id,source_ts,content) "
@@ -102,8 +82,7 @@ def _parse_cards(result: dict, batch: list[dict]) -> list[dict]:
         item = {"category": card["category"]}
         for key, maximum in (("title", MAX_TITLE), ("content", MAX_CONTENT), ("scenarios", MAX_SCENARIOS)):
             value = card.get(key)
-            if (not isinstance(value, str) or not value.strip() or len(value) > maximum
-                    or _CREDENTIAL.search(value)):
+            if not isinstance(value, str) or not value.strip() or len(value) > maximum:
                 raise ValueError("生活记忆内容无效")
             item[key] = value.strip()
         indexes = card.get("sources")
@@ -196,9 +175,8 @@ async def run_due():
             batch.append(row)
         if actor != steward.actor() or not diary.enabled():
             return
-        allowed = [source for source in batch if not _CREDENTIAL.search(source["content"])]
         try:
-            cards = _parse_cards(await diary._call_model(extraction_prompt(allowed)), allowed) if allowed else []
+            cards = _parse_cards(await diary._call_model(extraction_prompt(batch)), batch)
         except Exception as exc:
             await _finish(actor, room, batch, [], [], error=type(exc).__name__)
             log.warning("生活记忆提炼未登记，稍后重试：%s", type(exc).__name__)

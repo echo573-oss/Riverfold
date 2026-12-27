@@ -2,7 +2,6 @@
 import asyncio
 from datetime import datetime, timedelta
 import os
-import re
 from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
@@ -211,16 +210,6 @@ class StewardLifeMemoryTests(_DirectCase):
         await self.send(self.man, preference, record_only=True,
                         voice_attachments=[{"type": "voice", "url": "/uploads/synthetic.wav",
                                             "duration": 3, "transcript": preference}])
-        await self.send(self.man, "验证码 123456", record_only=True)
-        spoken_codes = (
-            "验证码 123 456", "验证码 幺二八五六三", "验证码 幺二八，五六三",
-            "动态码、幺两拐、洞勾三", "验证码（幺两八，五六三）",
-            "验证码：\n123 456", "短信码\n七六五\n四三二",
-        )
-        for otp in spoken_codes:
-            await self.send(self.man, otp, record_only=True, voice_attachments=[
-                {"type": "voice", "url": "/uploads/otp.wav", "duration": 3, "transcript": otp},
-            ])
         with patch.object(life_diary, "enabled", return_value=False):
             (await self.extract([])).assert_not_awaited()
         self.assertEqual(len(await self.rows(
@@ -230,9 +219,6 @@ class StewardLifeMemoryTests(_DirectCase):
         self.assertIn(preference, model.call_args.args[0])
         self.assertNotIn("synthetic.wav", model.call_args.args[0])
         self.assertNotIn("旧消息，不做回填", model.call_args.args[0])
-        self.assertNotIn("123456", model.call_args.args[0])
-        for otp in spoken_codes:
-            self.assertNotIn(otp, model.call_args.args[0])
         with self.assertRaises(HTTPException):
             await rooms.trigger_digest(self.man)
         generic = AsyncMock()
@@ -248,24 +234,3 @@ class StewardLifeMemoryTests(_DirectCase):
             )
         self.assertEqual(written, [])
         normal_embedding.assert_not_awaited()
-
-    async def test_older_queue_and_model_output_cannot_supply_credentials(self):
-        lesson = "登录时没收到验证码。12306 改签前要先查看余票。"
-        await self.send(self.man, lesson, record_only=True)
-        otp = "短信码：\n（幺二八，五六三）"
-        # 模拟防护更新前残留的一条异形来源，不放宽真实入队实现。
-        with patch.object(life, "_CREDENTIAL", re.compile(r"(?!)")):
-            await self.send(self.man, otp, record_only=True)
-        model = await self.extract([dict(CARD, content=otp, sources=[0])])
-        model.assert_awaited_once()
-        self.assertIn(lesson, model.call_args.args[0])
-        self.assertNotIn(otp, model.call_args.args[0])
-        self.assertEqual(await self.get_items(), [])
-        marks = await self.rows("SELECT status,attempts FROM life_diary_jobs WHERE scope=?", (life.PREFIX + MAN,))
-        self.assertEqual([tuple(row) for row in marks], [("pending", 1), ("pending", 1)])
-        async with self.connect() as db:
-            await db.execute("UPDATE life_diary_jobs SET next_attempt_at=0 WHERE scope=?", (life.PREFIX + MAN,))
-            await db.commit()
-        await self.extract([dict(CARD, category="办事经验", content=lesson, sources=[0])])
-        item, = await self.get_items()
-        self.assertEqual(item["content"], lesson)
