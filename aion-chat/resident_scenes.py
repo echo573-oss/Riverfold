@@ -43,6 +43,7 @@ class Stint:
     left_seq: int | None = None
     persona: str = ""
     model: str = ""
+    updated_at: float = 0
 
     @property
     def current(self) -> bool:
@@ -145,10 +146,10 @@ async def roster(db, room_id: str) -> Roster:
     if not row or row[0] not in KINDS:
         raise IdentityError()
     rows = await (await db.execute(
-        "SELECT member_id, position, joined_seq, left_seq, persona, model "
+        "SELECT member_id, position, joined_seq, left_seq, persona, model, updated_at "
         "FROM chatroom_members WHERE room_id=?", (room_id,))).fetchall()
     stints = tuple(Stint(r[0], int(r[1]), int(r[2]), None if r[3] is None else int(r[3]),
-                         r[4] or "", r[5] or "") for r in rows)
+                         r[4] or "", r[5] or "", r[6]) for r in rows)
     return _check_shape(Roster(room_id, row[0], int(row[1] or 0), stints))
 
 

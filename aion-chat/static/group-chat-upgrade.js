@@ -248,25 +248,87 @@
     }
   }
 
-  async function updateMemberRoute(memberId, model) {
+  const pendingDirectRoutes = new Set();
+
+  function renderResidentRoute(room) {
+    const field = document.getElementById('fieldResidentRoute');
+    if (!field) return;
+    const member = room?.resident_direct;
+    field.hidden = !member;
+    if (!member) return;
+    const select = document.getElementById('setResidentRoute');
+    const available = (global.crGetChatroomModels?.() || []).filter(row => row.resident_compatible).map(row => row.key);
+    const options = [
+      '<option value="">居民默认线路' + (member.default_route ? '（' + escHtml(member.default_route) + '）' : '') + '</option>',
+      ...available.map(key => '<option value="' + escHtml(key) + '">' + escHtml(key) + '</option>'),
+    ];
+    if (member.model && !available.includes(member.model)) {
+      options.push('<option value="' + escHtml(member.model) + '" disabled>' + escHtml(member.model) + '</option>');
+    }
+    select.dataset.memberId = member.id;
+    select.disabled = pendingDirectRoutes.has(room.id);
+    select.innerHTML = options.join('');
+    select.value = member.model;
+  }
+
+  async function updateMemberRoute(memberId, model, select = null) {
     const room = currentRoom();
-    if (!room?.id || !memberId) return;
+    if (!room?.id || !memberId || (select && pendingDirectRoutes.has(room.id))) return;
+    if (select) {
+      pendingDirectRoutes.add(room.id);
+      select.disabled = true;
+    }
+    const roomPath = '/rooms/' + encodeURIComponent(room.id);
+    const before = global.crGetRoomMutationSeq?.(room.id);
     try {
-      const resp = await fetch(`/api/chatroom/rooms/${room.id}/members/${encodeURIComponent(memberId)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data?.detail || '线路更新失败');
+      const path = roomPath + '/members/' + encodeURIComponent(memberId);
+      const request = { method: 'PATCH', body: JSON.stringify({ model }) };
+      let data;
+      if (select) {
+        data = await apiReq(path, { ...request, timeoutMs: 15000 });
+        if (!data?.ok) throw new Error(data?.detail || '线路更新失败');
+      } else {
+        const resp = await fetch('/api/chatroom' + path, {
+          ...request, headers: { 'Content-Type': 'application/json' },
+        });
+        data = await resp.json();
+        if (!resp.ok) throw new Error(data?.detail || '线路更新失败');
+      }
       const applied = typeof global.crSyncRoomMembersState === 'function'
         ? global.crSyncRoomMembersState(room.id, data, { syncModelSelects: true, markMutation: true })
         : true;
       if (applied !== false) _membersRefreshSeq += 1;
-      showToast('已更新房内线路');
+      const visible = currentRoom();
+      if (visible?.id === room.id) {
+        const line = select ? visible.resident_direct : visible.members?.find(member => member.id === memberId);
+        if (applied !== false) showToast('已更新房内线路');
+        else if (line?.id === memberId && line.model === model) showToast('当前已是所选线路');
+        else showToast('线路已变化，保留当前设置');
+      }
     } catch (err) {
-      showToast(err.message || '线路更新失败');
-      refreshRoomMembers(room.id);
+      if (!select) {
+        showToast(err.message || '线路更新失败');
+        refreshRoomMembers(room.id);
+      } else if (!err.status || err.status >= 500) {
+        // 超时不等于未写入。只读核对，不重发，也不让旧回读覆盖另一端已同步的新线路。
+        const checked = await apiReq(roomPath + '/settings', { timeoutMs: 8000 }).catch(() => null);
+        const applied = checked?.room && global.crSyncRoomMembersState?.(room.id, checked.room, {
+          syncModelSelects: true, expectedMutationSeq: before, markMutation: true,
+        });
+        const visible = currentRoom();
+        if (visible?.id === room.id) {
+          const line = visible.resident_direct;
+          if (line?.id === memberId && line.model === model) showToast('已更新房内线路');
+          else showToast(applied ? '线路未切换，请重试' : '暂无法确认线路是否已保存');
+        }
+      } else if (currentRoom()?.id === room.id) {
+        showToast(err.message || '线路更新失败');
+      }
+    } finally {
+      if (select) {
+        pendingDirectRoutes.delete(room.id);
+        renderResidentRoute(currentRoom());
+      }
     }
   }
 
@@ -555,6 +617,7 @@
     lengthPresetLabel,
     syncRoomBanner,
     renderGroupSettings,
+    renderResidentRoute,
     readGroupSettingsInputs,
     refreshRoomMembers,
     addSelectedMember,

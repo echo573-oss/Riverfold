@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock, patch
 import aiosqlite
 from database import ensure_sync_events
 import scene_migration
+import resident_scenes as scenes
+import residents
 from fastapi import HTTPException
 
 import context_builder
@@ -100,3 +102,44 @@ class AiMessageEditTests(unittest.IsolatedAsyncioTestCase):
                         await route.update_message(msg_id, route.MsgUpdate(content=content))
                     self.assertEqual(raised.exception.status_code, status)
                     self.assertEqual(await self.rows(table), before)
+
+    async def test_resident_edit_checks_historical_presence_and_anonymity(self):
+        actor = '5b0f4f3e-9d5c-4c4e-8f43-6f4f1c1b2a77'
+        self.enterContext(patch.object(residents, 'DIRECTORY', residents.Directory([
+            *residents.DIRECTORY.active(), residents.Resident('小满', actor),
+        ])))
+        await self.insert('chatroom_messages', 'too-early', 'group', 'user')
+        async with self.db() as db:
+            await scenes.join(db, 'group', actor)
+            await db.commit()
+        await self.insert('chatroom_messages', 'reply', 'group', actor)
+        await self.insert('chatroom_messages', 'later', 'group', 'user')
+        async with self.db() as db:
+            await scenes.leave(db, 'group', actor)
+            await db.commit()
+        self.enterContext(patch.object(residents, 'DIRECTORY', residents.Directory([
+            *(r for r in residents.DIRECTORY.active() if r.id != actor),
+            residents.Resident('小满', actor, active=False),
+        ])))
+        await self.insert('chatroom_messages', 'not-registered', 'group', 'user')
+        # 注入绕过写入守卫的旧坏数据，验证原位编辑不会给错误署名背书。
+        async with self.db() as db:
+            await db.executemany("UPDATE chatroom_messages SET sender=? WHERE id=?",
+                                 [(actor, 'too-early'), ('made-up', 'not-registered')])
+            await db.commit()
+        before = await self.rows('chatroom_messages')
+        options = {'anonymous': {'active': True, 'aliases': {actor: '匿名甲'}}}
+        chatroom.broadcast_synced.reset_mock()
+        with patch.object(chatroom.group_room_options, 'get_room_options', return_value=options):
+            with self.assertRaises(HTTPException):
+                await chatroom.update_message('reply', chatroom.MsgUpdate(content='不应写入'))
+        for message_id in ('too-early', 'not-registered', 'later'):
+            with self.assertRaises(HTTPException):
+                await chatroom.update_message(message_id, chatroom.MsgUpdate(content='不应写入'))
+        self.assertEqual(await self.rows('chatroom_messages'), before)
+        chatroom.broadcast_synced.assert_not_awaited()
+        result = await chatroom.update_message('reply', chatroom.MsgUpdate(content='修好'))
+        self.assertEqual(result['message']['sender'], actor)
+        self.assertEqual(await self.rows('chatroom_messages'), [
+            {**r, 'content': '修好'} if r['id'] == 'reply' else r for r in before
+        ])

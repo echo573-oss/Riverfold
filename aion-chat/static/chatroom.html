@@ -205,7 +205,7 @@
           </div>
         </div>
         <button type="button" id="stewardMode" hidden onclick="crToggleStewardMode()"></button>
-        <textarea id="input" rows="1" maxlength="4000" placeholder="发消息..."></textarea>
+        <textarea id="input" rows="1" placeholder="发消息..."></textarea>
         <button type="submit" class="send-btn" id="sendBtn">➤</button>
       </form>
       <div class="voice-mode-row" id="crVoiceModeRow">
@@ -296,6 +296,13 @@
           <label>第二AI 模型线路</label>
           <select id="setConnorModel" onchange="crModelEffort()"></select>
         </div>
+        </div>
+        <div class="field" id="fieldResidentRoute" hidden>
+          <label for="setResidentRoute">本窗口线路</label>
+          <select id="setResidentRoute" onchange="window.GroupChatUpgrade.updateMemberRoute(this.dataset.memberId, this.value, this)"></select>
+        </div>
+        <div class="field" id="fieldResidentDigest" hidden>
+          <button type="button" class="gc-inline-btn" id="residentDigestBtn" onclick="triggerDigest()">整理居民记忆</button>
         </div>
         <div class="settings-inline-row" id="rowReasoningEffort">
           <div class="field" id="fieldReasoningEffort">
@@ -769,8 +776,8 @@
     </div>
   </div>
 
-  <script src="/static/group-chat-upgrade.js?v=20261226-3bcc3b"></script>
-  <script src="/static/chatroom.js?v=20261226-1b3bd3"></script>
+  <script src="/static/group-chat-upgrade.js?v=20261227-41fe15"></script>
+  <script src="/static/chatroom.js?v=20261227-9f30dc"></script>
 <link rel="stylesheet" href="/static/mcp-approval.css?v=20261108-15602e">
 <script src="/static/mcp-approval.js?v=20261108-e40ead"></script>
 <script>window.McpApprovalUI.start(() => ({scope_type:'chatroom', scope_id:currentRoom?.id || ''}));</script>

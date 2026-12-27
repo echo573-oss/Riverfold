@@ -4390,7 +4390,7 @@ async def update_room_member_override(room_id: str, member_id: str, body: Member
         "legacy_scene": payload["legacy_scene"],
         "resident_effort_routes": payload["resident_effort_routes"],
     }})
-    return {"ok": True, **payload}
+    return {"ok": True, **payload, "resident_direct": fields["resident_direct"]}
 
 
 async def _room_current_max_seq(db) -> int:
@@ -4560,10 +4560,18 @@ async def _legacy_fields_or_blank(db, room_id: str) -> dict:
     try:
         current = await scenes.roster(db, room_id)
     except residents.IdentityError:
-        return {**scenes.legacy_room_fields(None), "members": [], "legacy_scene": False, "resident_effort_routes": []}
+        return {**scenes.legacy_room_fields(None), "members": [], "legacy_scene": False,
+                "resident_effort_routes": [], "resident_direct": None}
     seen = list(dict.fromkeys(s.member for s in sorted(current.stints, key=lambda s: (s.position, s.joined_seq))))
     labels = _member_labels(seen)
+    direct = None
+    if current.kind == scenes.DIRECT and current.speakers and not resident_runtime.legacy_scene(current):
+        actor = current.speakers[0]
+        stint = current.stint(actor)
+        direct = {"id": actor, "model": stint.model, "default_route": residents.DIRECTORY.history(actor).route,
+                  "updated_at": stint.updated_at}
     return {**scenes.legacy_room_fields(current),
+            "resident_direct": direct,
             **({"steward": True} if steward.designated(current) else {}),
             "member_version": current.version,
             "legacy_scene": resident_runtime.legacy_scene(current),
@@ -4613,7 +4621,6 @@ async def get_room_settings(room_id: str):
     room = _room_with_model_defaults({**dict(row), **fields}, cfg)
     room["context_limit"] = room.get("context_minutes", 30)
     room = _attach_group_metadata(room, cur_roster)
-    room["resident_effort_routes"] = _resident_effort_routes(cur_roster)
     public_cfg = _public_chatroom_config({
         **cfg,
         "aion_model": room["aion_model"],
@@ -4725,6 +4732,7 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
         "include_peer_dm": room.get("include_peer_dm"),
         **({"member_version": room["member_version"]} if "member_version" in room else {}),
         "legacy_scene": room.get("legacy_scene"),
+        "resident_direct": room.get("resident_direct"),
         "resident_effort_routes": room.get("resident_effort_routes"),
         **({"group_options": room["group_options"]} if "group_options" in room else {}),
         **({"current_speakers": room["current_speakers"]} if "current_speakers" in room else {}),
@@ -5061,9 +5069,16 @@ async def update_message(msg_id: str, body: MsgUpdate):
                 raise HTTPException(409, "记录已变化，请刷新后再修改")
             if body.content != msg["content"]:
                 notice = await steward.edit(db, msg, body.content)
-        elif msg["sender"] not in ("aion", "connor"):
-            await db.rollback()
-            raise HTTPException(status_code=400, detail="这里只能编辑 AI 回复")
+        else:
+            if msg["sender"] in ("user", "system") or _mask_message_for_room(dict(msg)).get("anonymous_masked"):
+                await db.rollback()
+                raise HTTPException(status_code=400, detail="这条消息不能原位编辑")
+            try:
+                room_roster = await scenes.roster(db, msg["room_id"])
+                room_roster.require_author(msg["sender"], msg["seq"])
+            except residents.IdentityError:
+                await db.rollback()
+                raise HTTPException(status_code=400, detail="这条消息不能原位编辑") from None
         data = _chatroom_message_dict(msg)
         data["content"] = body.content
         event = await update_room_message(db, data, content=body.content)

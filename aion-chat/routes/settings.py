@@ -77,9 +77,12 @@ async def list_models(refresh: bool = False):
         await _refresh_antigravity_models()
     elif antigravity_cli.catalog_needs_refresh():
         _schedule_antigravity_refresh()
+    from resident_runtime import COMPANION_PROVIDERS
+
     rows = [
         {
             "key": k,
+            "resident_compatible": v["provider"] in COMPANION_PROVIDERS,
             **({"ai302_effort": SETTINGS.get("ai302_effort", "high")} if v["provider"] == "302.ai" else {}),
             **({"fable_cache": SETTINGS.get("fable_cache", "5m")} if v.get("cache_modes") else {}),
             "provider": v["provider"],

@@ -30,10 +30,26 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       page.setDefaultTimeout(6000);
       const posted = [];
       const puts = [];
+      const effortPuts = [];
+      let nativeEffort = '';
+      let regularEffort = '';
+      let residentLine = { id: MAN, model: '', default_route: 'red', updated_at: 1 };
+      const projectDirect = () => ({ ...ROOMS[1], steward: managed, legacy_scene: false, member_version: 1,
+        resident_direct: residentLine, resident_effort_routes: [residentLine.model || residentLine.default_route] });
+      const settings = () => ({ room: projectDirect(), config: { ai302_effort: nativeEffort, reasoning_effort: regularEffort } });
+      let rejectRoute = false;
+      let finishRoute;
+      let finishSettings;
+      let stallRoute;
+      let roomSocket;
+      let digestResult;
+      let unblockDigest;
       let managed = false;
       let stewardMessages = [];
       let conflictOnce = false;
-      await page.routeWebSocket('**/*', () => {});
+      await page.exposeFunction('requestIsHeld', kind =>
+        typeof (kind === 'settings' ? finishSettings : finishRoute) === 'function');
+      await page.routeWebSocket('**/ws', socket => { roomSocket = socket; });
       await page.route('**/*', route => {
         const request = route.request();
         const url = new URL(request.url());
@@ -44,6 +60,13 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
           if (fs.existsSync(file)) return route.fulfill({ path: file });
         }
         if (request.method() === 'POST') posted.push([key, request.postDataJSON?.() || null]);
+        if (request.method() === 'PUT' && key === '/api/settings/siwc_reasoning_effort') {
+          const effort = request.postDataJSON();
+          effortPuts.push(effort);
+          if (effort.native) nativeEffort = effort.reasoning_effort;
+          else regularEffort = effort.reasoning_effort;
+          return route.fulfill({ json: { ok: true } });
+        }
         if (request.method() === 'PUT' && key.startsWith('/api/chatroom/messages/')) {
           const payload = request.postDataJSON();
           puts.push([key, payload]);
@@ -52,8 +75,8 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
             return route.fulfill({ status: 409, json: { detail: '记录已变化，请刷新后再修改' } });
           }
           const msgId = decodeURIComponent(key.split('/').pop());
-          const updated = { id: msgId, room_id: 'm', sender: 'user', content: payload.content,
-            created_at: 1700000001, attachments: [], starred: 0 };
+          const previous = stewardMessages.find(item => item.id === msgId);
+          const updated = { ...previous, content: payload.content };
           stewardMessages = stewardMessages.map(item => item.id === msgId ? updated : item);
           return route.fulfill({ json: { ok: true, notice: '已修改，待重新整理', message: updated } });
         }
@@ -61,6 +84,10 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
           if (request.postDataJSON().record_only) return route.fulfill({ contentType: 'text/event-stream', body: '' });
           const message = { id: 'cm_1_rabcdefabcdef', room_id: 'm', sender: MAN, content: '纸船漂远了。',
             created_at: Date.now() / 1000, attachments: [] };
+          stewardMessages = [{
+            id: 'cm_1_user', room_id: 'm', sender: 'user', content: request.postDataJSON().content,
+            created_at: message.created_at - 1, attachments: [], starred: 0,
+          }, message];
           return route.fulfill({ contentType: 'text/event-stream', body: sse([
             { type: 'preparing', sender: MAN },
             { type: 'resident_start', id: message.id, sender: MAN, roster_version: 0 },
@@ -69,7 +96,43 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
             { type: 'done' },
           ]) });
         }
-        const json = key === '/api/chatroom/rooms' ? ROOMS.map(r => managed && r.id === 'm' ? { ...r, steward: true } : r)
+        if (key === '/api/chatroom/rooms/m/digest' && request.method() === 'POST') {
+          if (unblockDigest) return new Promise(resolve => {
+            unblockDigest = () => resolve(route.fulfill({ json: digestResult }));
+          });
+          return route.fulfill({ json: digestResult });
+        }
+        if (key === '/api/chatroom/rooms/m/members/' + MAN && request.method() === 'PATCH') {
+          if (rejectRoute) return route.fulfill({ status: 400, json: { detail: '线路不可用' } });
+          if (stallRoute !== 'unsaved') {
+            residentLine = { ...residentLine, model: request.postDataJSON().model, updated_at: residentLine.updated_at + 1 };
+          }
+          if (stallRoute) {
+            // 让原请求在应用超时后才返回；无论落不落盘，都由独立 GET 核对。
+            return new Promise(resolve => setTimeout(() => {
+              route.fulfill({ json: { ok: true, ...projectDirect() } }).catch(() => {}).then(resolve);
+            }, 450));
+          }
+          const reply = { json: { ok: true, ...projectDirect() } };
+          if (finishRoute) return new Promise(resolve => {
+            finishRoute = () => resolve(route.fulfill(reply));
+          });
+          return route.fulfill(reply);
+        }
+        if (key === '/api/chatroom/rooms/m/settings' && request.method() === 'PATCH' && finishSettings) {
+          const reply = { json: settings() };
+          return new Promise(resolve => {
+            finishSettings = () => resolve(route.fulfill(reply));
+          });
+        }
+        const json = key === '/api/chatroom/rooms' ? ROOMS.map(r => r.id === 'm' ? projectDirect() : r)
+          : key === '/api/chatroom/rooms/m/settings' ? settings()
+          : key === '/api/models' ? [
+            { key: 'red', provider: 'deepseek', resident_compatible: true },
+            { key: 'blue', provider: '302.ai', resident_compatible: true, ai302_effort: 'high' },
+            { key: 'violet', provider: '302.ai', resident_compatible: true, ai302_effort: 'low' },
+            { key: 'blocked', provider: 'coding_agent', resident_compatible: false },
+          ]
           : key === '/api/chatroom/residents' ? [{ id: 'connor', name: '乙' }, { id: MAN, name: '小满' }]
           : key === '/api/chatroom/config' ? { ai_name: '甲', connor_name: '乙', user_name: '读者' }
           : key === '/api/chatroom/rooms/m/messages' ? stewardMessages
@@ -96,7 +159,11 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       assert.deepEqual(hidden, ['none', 'none', 'none']);
 
       // 发一句：新居民的流式回复进同一个气泡，按名字、头像与伴侣同档样式显示。
-      await page.locator('#input').fill('今天折了什么？');
+      const longText = '今天折了什么？' + String.fromCharCode(10, 10)
+        + ('纸船🚢和海风' + String.fromCharCode(10)).repeat(1001) + '最后一行🌙';
+      await page.locator('#input').focus();
+      await page.keyboard.insertText(longText);
+      assert.equal(await page.locator('#input').inputValue(), longText);
       await page.locator('#sendBtn').click();
       const row = page.locator('#messages .message-row.resident').last();
       await row.waitFor();
@@ -121,8 +188,220 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
         return result;
       });
       assert.deepEqual(looks[0], looks[1]);
-      assert.ok(posted.some(([key, body]) => key === '/api/chatroom/rooms/m/send' && body?.content === '今天折了什么？'));
+      assert.ok(posted.some(([key, body]) => key === '/api/chatroom/rooms/m/send' && body?.content === longText));
       assert.doesNotMatch(await page.locator('#messages').innerText(), new RegExp(MAN));
+      await page.evaluate(() => loadMessages());
+      const copied = await page.evaluate(async () => {
+        const msg = Object.values(crMessagesById).find(m => m.sender === 'user');
+        let text;
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+          writeText: async value => { text = value; },
+        } });
+        await copyChatroomMsg(msg.id);
+        return text;
+      });
+      assert.equal(copied, longText);
+
+      await page.evaluate(() => editChatroomAiMsg('cm_1_rabcdefabcdef'));
+      await row.locator('.ai-edit-textarea').fill('纸船漂回来了。');
+      await row.locator('.ai-edit-save').click();
+      await row.getByText('纸船漂回来了。').waitFor();
+      assert.equal(await row.locator('.sender-label').first().innerText(), '小满');
+
+      await page.evaluate(() => openSettings());
+      const line = page.locator('#setResidentRoute');
+      assert.equal(await line.inputValue(), '');
+      assert.equal(await line.locator('option[value="blocked"]').count(), 0);
+      await line.selectOption('blue');
+      await page.waitForFunction(() => currentRoom.resident_direct.model === 'blue');
+      assert.equal(await page.locator('#fieldReasoningEffort').isVisible(), false);
+      assert.equal(await page.locator('#fieldAi302Effort').isVisible(), true);
+
+      assert.ok(roomSocket, '聊天室 WebSocket 已连接');
+      const oldRoom = projectDirect();
+      const syncRoom = data => roomSocket.send(JSON.stringify({ type: 'chatroom_room_updated', data }));
+      residentLine = { ...residentLine, model: 'red', updated_at: 3 };
+      syncRoom(projectDirect());
+      await page.waitForFunction(() => currentRoom.resident_direct.model === 'red');
+      syncRoom(oldRoom);
+      syncRoom({ id: 'm', title: '旧设置广播已收到', member_version: 1, resident_effort_routes: ['blue'] });
+      await page.waitForFunction(() => currentRoom.title === '旧设置广播已收到');
+      assert.equal(await line.inputValue(), 'red');
+      assert.equal(await page.locator('#fieldAi302Effort').isVisible(), false);
+      assert.equal(await page.locator('#fieldReasoningEffort').isVisible(), true);
+
+      rejectRoute = true;
+      await line.selectOption('blue');
+      await page.waitForFunction(() => !document.querySelector('#setResidentRoute').disabled);
+      assert.equal(await line.inputValue(), 'red');
+      rejectRoute = false;
+      await line.selectOption('');
+      await page.waitForFunction(() => currentRoom.resident_direct.model === '');
+      assert.equal(await page.locator('#fieldReasoningEffort').isVisible(), true);
+      await page.evaluate(() => { closeSettings(); return openSettings(); });
+      assert.equal(await line.inputValue(), '');
+
+      finishRoute = true;
+      const pending = page.waitForRequest(request => request.url().endsWith('/m/members/' + MAN));
+      await line.selectOption('blue');
+      await pending;
+      await page.evaluate(() => { closeSettings(); return selectRoom('d'); });
+      assert.equal(await page.locator('#fieldResidentRoute').isVisible(), false);
+      const routeReply = page.waitForResponse(response => response.url().endsWith('/m/members/' + MAN));
+      assert.equal(typeof finishRoute, 'function');
+      await finishRoute();
+      await routeReply;
+      finishRoute = null;
+      await page.evaluate(() => selectRoom('m'));
+      await page.evaluate(() => openSettings());
+      assert.equal(await line.inputValue(), 'blue');
+      await line.selectOption('');
+      await page.waitForFunction(() => currentRoom.resident_direct.model === '');
+
+      await page.evaluate(() => {
+        window.digestNotices = [];
+        toast = msg => digestNotices.push(msg);
+        const send = api;
+        window.originalRoomApi = send;
+        window.api = (path, options) => send(path,
+          options?.method === 'PATCH' && path.includes('/members/') ? { ...options, timeoutMs: 200 } : options);
+      });
+      for (const [mode, confirmed, notice] of [
+        ['unsaved', '', '线路未切换，请重试'],
+        ['saved', 'blue', '已更新房内线路'],
+      ]) {
+        stallRoute = mode;
+        await line.selectOption('blue');
+        assert.equal(await line.isDisabled(), true);
+        await page.waitForFunction(text => window.digestNotices.at(-1) === text, notice);
+        assert.equal(await line.isDisabled(), false);
+        assert.equal(await line.inputValue(), confirmed);
+      }
+      stallRoute = null;
+      await page.evaluate(() => { window.api = window.originalRoomApi; });
+      const changeLine = async value => {
+        await line.selectOption(value);
+        await page.waitForFunction(target => !document.querySelector('#setResidentRoute').disabled
+          && currentRoom.resident_direct.model === target, value);
+      };
+      const expectDraft = async (value, initial) => {
+        const native = page.locator('#setAi302Effort');
+        assert.equal(await native.inputValue(), value);
+        assert.equal(await native.getAttribute('data-initial'), initial);
+      };
+      const save = async expected => {
+        const count = effortPuts.length;
+        const patch = page.waitForRequest(r => r.method() === 'PATCH' && r.url().endsWith('/rooms/m/settings'));
+        await page.locator('#saveSettingsBtn').click();
+        const sent = await patch;
+        assert.equal(sent.postDataJSON().ai302_effort, undefined);
+        assert.equal(sent.postDataJSON().reasoning_effort, undefined);
+        await page.locator('#settingsOverlay').waitFor({ state: 'hidden' });
+        assert.deepEqual(effortPuts.slice(count), expected ? [
+          { scope: 'room', window_id: 'm', native: true, reasoning_effort: expected },
+        ] : []);
+        await page.evaluate(() => openSettings());
+      };
+
+      // 未编辑时切换到另一条同类线路，基线也切到新线路默认值。
+      await changeLine('violet');
+      await expectDraft('low', 'low');
+      await changeLine('blue');
+      await expectDraft('high', 'high');
+      const nativeControl = page.locator('#setAi302Effort');
+      await nativeControl.press('Home'); // low；使用真实键盘事件触发设置面板 dirty
+      await changeLine('violet');
+      await expectDraft('low', 'high'); // 新线路默认恰好等于草稿，也不能吞掉显式保存。
+      await save('low');
+
+      await changeLine('blue');
+      await expectDraft('low', 'low'); // 已有窗口覆盖优先于新线路默认。
+      await nativeControl.press('End'); // max；先换线后改档。
+      residentLine = { ...residentLine, model: 'violet', default_route: 'violet', updated_at: residentLine.updated_at + 1 };
+      roomSocket.send(JSON.stringify({ type: 'chatroom_settings_updated', data: { room_id: 'm', ...settings() } }));
+      await page.waitForFunction(() => currentRoom.resident_direct.default_route === 'violet'
+        && document.querySelector('#setResidentRoute').value === 'violet');
+      await expectDraft('max', 'low');
+      await changeLine(''); // 恢复居民默认：仍实际走 violet。
+      await expectDraft('max', 'low');
+      await save('max');
+
+      await changeLine('blue');
+      await nativeControl.press('Home');
+      await changeLine('red');
+      assert.equal(await page.locator('#fieldAi302Effort').isVisible(), false);
+      await save(null); // 非 302.AI 线路不得带上 302.AI 草稿。
+      await page.locator('#setReasoningEffort').press('Home');
+      await changeLine('blue');
+      assert.equal(await page.locator('#fieldReasoningEffort').isVisible(), false);
+      await expectDraft('max', 'max'); // 不带回已丢弃的 low 草稿；保留已保存覆盖。
+      await save(null); // 302.AI 线路不得带上常规档位草稿。
+
+      // 保存表单等 PATCH 回包期间若线路已转为非 302.AI，也不能向旧类型提交档位。
+      finishSettings = true;
+      const beforeRace = effortPuts.length;
+      await nativeControl.press('Home');
+      await page.locator('#saveSettingsBtn').click();
+      await page.waitForFunction(() => window.requestIsHeld('settings'));
+      residentLine = { ...residentLine, model: 'red', updated_at: residentLine.updated_at + 1 };
+      syncRoom(projectDirect());
+      await page.waitForFunction(() => currentRoom.resident_direct.model === 'red');
+      await finishSettings();
+      finishSettings = null;
+      await page.waitForFunction(() => window.digestNotices.at(-1)?.includes('本窗口线路已变化'));
+      assert.equal(effortPuts.length, beforeRace);
+      assert.equal(await line.inputValue(), 'red');
+
+      // 本机 PATCH 已在途；同房间先收到另一端权威更新，再收到被拒的旧 PATCH 回包。
+      for (const [wanted, latest, feedback] of [
+        ['violet', 'red', '线路已变化，保留当前设置'],
+        ['violet', 'violet', '当前已是所选线路'],
+      ]) {
+        finishRoute = true;
+        const oldPatch = page.waitForRequest(r => r.method() === 'PATCH' && r.url().endsWith('/m/members/' + MAN));
+        await line.selectOption(wanted);
+        await oldPatch;
+        await page.waitForFunction(() => window.requestIsHeld('route'));
+        const pendingReply = finishRoute;
+        assert.equal(typeof pendingReply, 'function');
+        residentLine = { ...residentLine, model: latest, updated_at: residentLine.updated_at + 1 };
+        syncRoom(projectDirect());
+        await page.waitForFunction(target => currentRoom.resident_direct.model === target, latest);
+        await page.evaluate(() => { window.digestNotices.length = 0; });
+        await pendingReply();
+        await page.waitForFunction(text => !document.querySelector('#setResidentRoute').disabled
+          && window.digestNotices.at(-1) === text, feedback);
+        assert.equal(await line.inputValue(), latest);
+        assert.equal(await page.evaluate(() => currentRoom.resident_direct.model), latest);
+        finishRoute = null;
+      }
+      const digest = page.locator('#residentDigestBtn');
+      for (const [outcome, notice] of [
+        [{ ok: true, processed: 0, created: 0 }, '暂无需要整理的新消息'],
+        [{ ok: true, processed: 2, created: 0 }, '整理完成，没有新增记忆'],
+        [{ ok: true, processed: 2, created: 1 }, '整理完成，新增 1 条记忆'],
+        [{ ok: false, message: '整理失败：测试错误' }, '整理失败：测试错误'],
+        [undefined, '未收到整理结果'],
+      ]) {
+        digestResult = { residents: { [MAN]: outcome } };
+        await digest.click();
+        await page.waitForFunction(text => window.digestNotices.at(-1) === text, notice);
+      }
+
+      unblockDigest = true;
+      digestResult = { residents: { [MAN]: { ok: true, processed: 3, created: 2 } } };
+      const digestRequests = () => posted.filter(([key]) => key.endsWith('/digest')).length;
+      const before = digestRequests();
+      await digest.click();
+      assert.equal(await digest.isDisabled(), true);
+      await page.evaluate(() => { triggerDigest(); closeSettings(); });
+      await page.evaluate(() => selectRoom('d'));
+      await page.waitForFunction(() => currentRoom?.id === 'd');
+      assert.equal(typeof unblockDigest, 'function');
+      await unblockDigest();
+      await page.waitForFunction(id => !crPendingResidentDigests.has(id), MAN);
+      assert.equal(digestRequests(), before + 1);
+      assert.equal(await page.evaluate(() => digestNotices.at(-1)), '未收到整理结果');
 
       // 切回 Lumi 单聊：入口与样式照旧。
       await page.evaluate(() => selectRoom('d'));

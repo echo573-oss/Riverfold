@@ -270,16 +270,20 @@ class DirectLifecycleTests(_DirectCase):
         app.include_router(room_routes.router)
         base = f"/api/chatroom/rooms/{self.man}"
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            # 覆盖长中文、非 BMP emoji、多段原文的发送、落库与历史回读。
+            long_text = "长消息开始\n\n" + "纸船🚢折好了\n" * 1001 + "长消息收尾"
+            revised = long_text + "\n\n补上一段🌙"
             # 停止：已经说出的半截按本人署名留下，只补读不广播，补读能看到。
             self.script[MAN] = {"gate": "纸船漂远了，风很轻。" * 3}
-            task = asyncio.create_task(client.post(f"{base}/send", json={"content": "讲个长故事"},
+            task = asyncio.create_task(client.post(f"{base}/send", json={"content": long_text},
                                                    headers={"X-Generation-Id": "gen-man-1"}))
             await asyncio.wait_for(self.first_chunk.wait(), 10)
             stop = await client.post(f"{base}/abort?generation_id=gen-man-1")
             await asyncio.wait_for(task, 20)
             await self.settle()
             self.assertTrue(stop.json()["stopped"])
-            (user_id, _, _), (partial_id, sender, content) = await self.messages(self.man)
+            (user_id, _, saved_text), (partial_id, sender, content) = await self.messages(self.man)
+            self.assertEqual(saved_text, long_text)
             self.assertEqual(sender, MAN)
             self.assertTrue(content.startswith("纸船漂远了"), content)
             stopped = next(f for f in self.socket.frames if f.get("type") == "generation_stopped")
@@ -298,13 +302,13 @@ class DirectLifecycleTests(_DirectCase):
 
             # 编辑重发：改主人那条，删掉后续，再由这位居民回复。
             response = await client.post(f"/api/chatroom/messages/{user_id}/edit-resend",
-                                         json={"content": "换个短故事"}, headers={"X-Generation-Id": "gen-man-3"})
+                                         json={"content": revised}, headers={"X-Generation-Id": "gen-man-3"})
             await self.settle()
             self.assertIn("resident_done", response.text)
             (edited_id, _, edited), (reply_id, sender, _) = await self.messages(self.man)
-            self.assertEqual((edited_id, edited, sender), (user_id, "换个短故事", MAN))
+            self.assertEqual((edited_id, edited, sender), (user_id, revised, MAN))
             self.assertNotIn(reply_id, (partial_id, regen_id))
-            self.assertIn("换个短故事", self.call(MAN)["prompt"])
+            self.assertIn("补上一段🌙", self.call(MAN)["prompt"])
 
             # 历史补读：分页从旧往新取。
             page = (await client.get(f"{base}/messages", params={"limit": 1})).json()
@@ -312,6 +316,7 @@ class DirectLifecycleTests(_DirectCase):
             older = (await client.get(f"{base}/messages", params={
                 "limit": 5, "before": page[0]["created_at"], "before_id": reply_id})).json()
             self.assertEqual([m["id"] for m in older], [user_id])
+            self.assertEqual(older[0]["content"], revised)
 
         # 实时帧都带游标，且与补读里同号的一条逐项相同（提醒用的展示字段除外）。
         replay = {e["sync_seq"]: e for e in await self.replay()}
@@ -330,6 +335,34 @@ class DirectLifecycleTests(_DirectCase):
 
 
 class DirectBoundaryTests(_DirectCase):
+    async def test_window_route_override_reaches_next_reply_and_restores_default(self):
+        async def override(model):
+            return await room_routes.update_room_member_override(
+                self.man, MAN, room_routes.MemberOverrideUpdate(model=model))
+
+        await self.send(self.man, "默认线路")
+        changed = await override("api-che")
+        self.assertEqual(changed["resident_direct"]["model"], "api-che")
+        self.assertEqual(changed["resident_effort_routes"], ["api-che"])
+        self.assertEqual(self.socket.frames[-1]["data"]["resident_direct"], changed["resident_direct"])
+        self.assertEqual((await room_routes.get_room_settings(self.man))["room"]["resident_direct"],
+                         changed["resident_direct"])
+        self.assertEqual((await room_routes.get_room_settings(self.che))["room"]["resident_direct"]["model"], "")
+        await room_routes.patch_room_settings(self.man, room_routes.ChatroomSettingsUpdate(context_limit=25))
+        await self.settle()
+        update = next(f["data"] for f in reversed(self.socket.frames) if f["type"] == "chatroom_room_updated")
+        self.assertEqual(update["resident_direct"], changed["resident_direct"])
+        self.assertEqual(update["resident_effort_routes"], changed["resident_effort_routes"])
+        self.assertEqual(residents.DIRECTORY.history(MAN).route, "api-man")
+        with self.assertRaises(HTTPException):
+            await override("not-a-route")
+        await self.send(self.man, "覆盖线路")
+        restored = await override("")
+        self.assertEqual(restored["resident_direct"]["model"], "")
+        self.assertGreater(restored["resident_direct"]["updated_at"], changed["resident_direct"]["updated_at"])
+        await self.send(self.man, "恢复默认")
+        self.assertEqual([c["key"] for c in self.calls], ["api-man", "api-che", "api-man"])
+
     async def test_unusable_route_fails_without_falling_back(self):
         for override in ("agy-hidden", "coding-x", "没登记的线路"):
             with self.subTest(override=override):
@@ -372,7 +405,6 @@ class DirectBoundaryTests(_DirectCase):
         for call in (
             lambda: room_routes.update_message_feedback(reply_id, room_routes.MessageFeedbackUpdate(
                 rating="like", reason="好")),
-            lambda: room_routes.update_message(reply_id, room_routes.MsgUpdate(content="改一下")),
         ):
             with self.assertRaises(HTTPException):
                 await call()

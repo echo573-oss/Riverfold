@@ -37,6 +37,7 @@ const CR_TTS_VOICES_CACHE_KEY = 'chatroom_tts_voices_v1';
 const CR_SETTINGS_SNAPSHOT_PREFIX = 'chatroom_settings_snapshot_v2_';
 const CR_SYNC_SEQ_KEY = 'aion_sync_seq_v1:chatroom';
 let crSettingsDirtyAt = 0;
+const crPendingResidentDigests = new Set();
 let crSettingsLoadingRoomId = null;
 let crSyncReplayPromise = null;
 let crRoomMessageLoad = null;
@@ -177,7 +178,10 @@ function crRoomMemberVersion(room) {
 function crIsStaleRoomState(existingRoom, incomingData) {
   const prevVer = crRoomMemberVersion(existingRoom);
   const nextVer = crRoomMemberVersion(incomingData);
-  return prevVer !== null && nextVer !== null && nextVer < prevVer;
+  if (prevVer !== null && nextVer !== null && nextVer < prevVer) return true;
+  const previous = existingRoom?.resident_direct;
+  const next = incomingData?.resident_direct;
+  return !!(previous && next && previous.id === next.id && next.updated_at < previous.updated_at);
 }
 function crMergeCachedSettingsRoom(cachedRoom, liveRoom) {
   if (!cachedRoom) return liveRoom;
@@ -186,7 +190,7 @@ function crMergeCachedSettingsRoom(cachedRoom, liveRoom) {
   const merged = { ...cachedRoom };
   if (staleCache) {
     // 旧缓存的成员版本落后于内存权威状态：剥离旧权限、成员与线路投影，绝不覆盖较新房间状态。
-    for (const key of ['legacy_scene', 'current_speakers', 'resident_effort_routes', 'members', 'aion_model', 'connor_model', 'member_version', 'version']) {
+    for (const key of ['legacy_scene', 'current_speakers', 'resident_effort_routes', 'resident_direct', 'members', 'aion_model', 'connor_model', 'member_version', 'version']) {
       delete merged[key];
     }
   }
@@ -215,6 +219,7 @@ function crMergeFetchedRooms(fetched, startedSeqs = {}) {
         ...(typeof prev.legacy_scene === 'boolean' ? { legacy_scene: prev.legacy_scene } : {}),
         ...(Array.isArray(prev.current_speakers) ? { current_speakers: prev.current_speakers } : {}),
         ...(Array.isArray(prev.resident_effort_routes) ? { resident_effort_routes: prev.resident_effort_routes } : {}),
+        ...(prev.resident_direct !== undefined ? { resident_direct: prev.resident_direct } : {}),
         ...(typeof prev.aion_model === 'string' ? { aion_model: prev.aion_model } : {}),
         ...(typeof prev.connor_model === 'string' ? { connor_model: prev.connor_model } : {}),
       };
@@ -242,7 +247,12 @@ function crSyncRoomMembersState(roomId, data, options = {}) {
   if (ver !== null) patch.member_version = ver;
   if (typeof data.legacy_scene === 'boolean') patch.legacy_scene = data.legacy_scene;
   if (Array.isArray(data.current_speakers)) patch.current_speakers = data.current_speakers;
-  if (Array.isArray(data.resident_effort_routes)) patch.resident_effort_routes = data.resident_effort_routes;
+  // 私聊线路与档位必须成对同步；旧设置事件可能没有带线路快照。
+  if (Array.isArray(data.resident_effort_routes)
+      && (!existing?.resident_direct || data.resident_direct !== undefined)) {
+    patch.resident_effort_routes = data.resident_effort_routes;
+  }
+  if (data.resident_direct !== undefined) patch.resident_direct = data.resident_direct;
   if (data.group_options) patch.group_options = data.group_options;
   if (typeof data.aion_model === 'string') patch.aion_model = data.aion_model;
   if (typeof data.connor_model === 'string') patch.connor_model = data.connor_model;
@@ -3302,6 +3312,14 @@ function crApplyRoomAccess(room = currentRoom) {
     mode.title = crRecordOnly() ? '切换到问管家' : '切换到记一笔';
   }
   document.body.dataset.roomAccess = crRoomAccess(room);
+  const digestField = document.getElementById('fieldResidentDigest');
+  if (digestField) {
+    const actor = room?.resident_direct?.id;
+    digestField.hidden = !actor;
+    const button = document.getElementById('residentDigestBtn');
+    button.disabled = crPendingResidentDigests.has(actor);
+    button.textContent = button.disabled ? '正在整理居民记忆…' : '整理居民记忆';
+  }
 }
 
 let activeTab = 'group';
@@ -3644,6 +3662,7 @@ async function selectRoom(roomId) {
   crSetPeerDmSurface(false);
   if (room.type !== activeTab) crApplyRoomSurface(room.type);
   if (currentRoom?.id !== roomId) {
+    if (typeof crSettingsLoadingRoomId !== 'undefined' && crSettingsLoadingRoomId) closeSettings();
     crSystemLogs = [];
     crSysLogHasUnreadError = false;
     document.getElementById('crSysLogBtn')?.classList.remove('cr-syslog-btn-flash');
@@ -4216,7 +4235,7 @@ function crMsgMenuHtml(sender, msgId, opts = {}) {
   // 只有消息本身带 starred 字段时才给星标入口（流式中的消息还没落库）
   const starHtml = opts.starred === undefined ? ''
     : `<button onclick="toggleCrStar('${msgId}');closeMsgMenus()">${opts.starred ? '取消星标' : '⭐ 星标'}</button>`;
-  const editHtml = sender === 'aion' || sender === 'connor'
+  const editHtml = crCanEditAiSender(sender)
     ? `<button onclick="editChatroomAiMsg('${msgId}');closeMsgMenus()">编辑</button>` : '';
   const actionHtml = opts.deleteOnly || sender === 'system'
     ? ''
@@ -4246,6 +4265,10 @@ function crMsgMenuHtml(sender, msgId, opts = {}) {
 
 // ── 居民身份展示（与消息菜单放在一起，渲染消息的各处共用） ──
 // 新居民的稳定 ID 是规范 UUID；页面只显示名字和头像，样式沿用伴侣那一档（resident 类）。
+function crCanEditAiSender(sender) {
+  return sender === 'aion' || sender === 'connor' || crIsResident(sender);
+}
+
 function crIsResident(sender) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(sender || ''));
 }
@@ -5159,7 +5182,7 @@ function crCanEditMessage() {
 function editChatroomAiMsg(msgId) {
   closeMsgMenus();
   const msg = crMessagesById[msgId];
-  if (!msg || !crIsAiSender(msg.sender)) return;
+  if (!msg || !crCanEditAiSender(msg.sender)) return;
   if (isSending || isAiChatting) { toast('请等当前回复结束，或先停止回复后再编辑'); return; }
   const roomId = currentRoom.id;
   const row = messagesEl.querySelector(`[data-msg-id="${msgId}"]`);
@@ -6151,6 +6174,7 @@ function crCurrentSettingsConfig() {
 }
 
 function crModelEffort(reset = false, room = typeof currentRoom !== 'undefined' ? currentRoom : null) {
+  if (typeof window !== 'undefined') window.GroupChatUpgrade?.renderResidentRoute?.(room);
   const field = document.getElementById('fieldAi302Effort');
   if (!field) return;
   const chatOnly = typeof crRoomAccess === 'function' && crRoomAccess(room) === 'chat';
@@ -6165,15 +6189,29 @@ function crModelEffort(reset = false, room = typeof currentRoom !== 'undefined' 
   const rows = modelKeys.map(key => chatroomModels.find(m => m.key === key));
   const native = rows.find(m => m?.provider === '302.ai');
   const mixed = native && rows.some(m => m && m.provider !== '302.ai');
-  document.getElementById('fieldReasoningEffort').style.display = native && !mixed ? 'none' : '';
+  const regular = document.getElementById('fieldReasoningEffort');
+  if (room?.resident_direct && native && !mixed && regular.style.display !== 'none') {
+    const effort = document.getElementById('setReasoningEffort');
+    if (effort?.dataset.initial) effort.value = effort.dataset.initial;
+  }
+  regular.style.display = native && !mixed ? 'none' : '';
+  const wasNative = field.style.display !== 'none';
   field.style.display = native ? '' : 'none';
   const cache = document.getElementById('setFableCache');
   const fable = !chatOnly && rows.find(m => m?.fable_cache);
   document.getElementById('fieldFableCache').style.display = fable ? '' : 'none';
   if (reset || !cache.dataset.initial) cache.value = cache.dataset.initial = fable?.fable_cache || '';
   const el = document.getElementById('setAi302Effort');
-  if (reset || !el.dataset.initial) el.value = el.dataset.initial = el.dataset.windowEffort || native?.ai302_effort || '';
-  if (native && !el.value) el.value = el.dataset.initial = 'high';
+  if (room?.resident_direct) {
+    // 同类线路之间沿用控件里的草稿及原基线，即使新线路的默认值恰好等于草稿。
+    const hasDraft = !reset && wasNative && el.value && el.value !== el.dataset.initial;
+    if (!native || !hasDraft) {
+      el.value = el.dataset.initial = native ? el.dataset.windowEffort || native.ai302_effort || 'high' : '';
+    }
+  } else {
+    if (reset || !el.dataset.initial) el.value = el.dataset.initial = el.dataset.windowEffort || native?.ai302_effort || '';
+    if (native && !el.value) el.value = el.dataset.initial = 'high';
+  }
 }
 
 function crPopulateSettings(room, cfg = {}) {
@@ -6726,14 +6764,23 @@ async function saveSettings() {
       ['ai302_effort', next302.ai302_effort, effort],
     ]) {
       if (!value || (field === 'reasoning_effort' && value === initialEffort)) continue;
+      const native = field === 'ai302_effort';
+      const latestRoom = currentRoom?.id === roomId ? currentRoom : rooms.find(room => room.id === roomId);
+      if (latestRoom?.resident_direct) {
+        const routeKey = latestRoom.resident_effort_routes?.[0];
+        const provider = chatroomModels.find(row => row.key === routeKey)?.provider;
+        if (!provider || (provider === '302.ai') !== native) {
+          throw new Error('本窗口线路已变化，请按当前线路重新选择推理强度');
+        }
+      }
       const response = await fetch('/api/settings/siwc_reasoning_effort', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scope: 'room', window_id: roomId, native: field === 'ai302_effort', reasoning_effort: value }),
+        body: JSON.stringify({ scope: 'room', window_id: roomId, native, reasoning_effort: value }),
       });
       if (!response.ok) throw new Error('推理强度未保存');
-      if (input?.dataset) {
+      if (currentRoom?.id === roomId && input?.dataset) {
         input.dataset.initial = value;
-        if (field === 'ai302_effort') input.dataset.windowEffort = value;
+        if (native) input.dataset.windowEffort = value;
       }
       if (result.config) result.config[field] = value;
       if (result.room) result.room[field] = value;
@@ -6774,7 +6821,7 @@ async function saveSettings() {
     }
 
     commitRoomState();
-    closeSettings();
+    if (currentRoom?.id === roomId) closeSettings();
     toast('已保存');
   } catch(e) {
     commitRoomState();
@@ -6786,6 +6833,32 @@ async function saveSettings() {
 
 async function triggerDigest() {
   if (!currentRoom) return;
+  const { id: roomId, resident_direct: resident } = currentRoom;
+  if (resident?.id) {
+    const actor = resident.id;
+    if (crPendingResidentDigests.has(actor)) return;
+    crPendingResidentDigests.add(actor);
+    crApplyRoomAccess();
+    try {
+      const result = await api('/rooms/' + encodeURIComponent(roomId) + '/digest', {
+        method: 'POST', timeoutMs: 120000,
+      });
+      if (currentRoom?.id !== roomId) return;
+      const outcome = result?.residents?.[actor];
+      if (outcome?.ok !== true) throw new Error(outcome?.message || '未收到整理结果');
+      if (!Number.isInteger(outcome.processed) || outcome.processed < 0
+          || !Number.isInteger(outcome.created) || outcome.created < 0
+          || (!outcome.processed && outcome.created)) throw new Error('整理结果不完整');
+      toast(!outcome.processed ? '暂无需要整理的新消息'
+        : outcome.created ? '整理完成，新增 ' + outcome.created + ' 条记忆' : '整理完成，没有新增记忆');
+    } catch (err) {
+      if (currentRoom?.id === roomId) toast(err.message || '整理失败');
+    } finally {
+      crPendingResidentDigests.delete(actor);
+      crApplyRoomAccess();
+    }
+    return;
+  }
   toast('正在总结记忆...');
   const result = await api(`/rooms/${currentRoom.id}/digest`, {
     method: 'POST',
@@ -7342,7 +7415,16 @@ function crApplySettingsSync(data) {
       refreshEffort: false,
       updateSnapshot: false,
     });
-    if (applied) crSaveSettingsSnapshot(room, cfg || crCurrentSettingsConfig());
+    if (applied) {
+      crSaveSettingsSnapshot(room, cfg || crCurrentSettingsConfig());
+      if (targetRoomId === currentRoom?.id && currentRoom.resident_direct && crSettingsDirtyAt
+          && document.getElementById('settingsOverlay')?.classList.contains('active')) {
+        // 有草稿时不重填整个表单，但线路显隐仍要跟随远端更新。
+        const effort = document.getElementById('setAi302Effort');
+        if (effort && cfg?.ai302_effort !== undefined) effort.dataset.windowEffort = cfg.ai302_effort || '';
+        crModelEffort(false, currentRoom);
+      }
+    }
   } else if (currentRoom && cfg) {
     crSaveSettingsSnapshot(currentRoom, cfg);
   }
