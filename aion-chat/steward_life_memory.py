@@ -28,7 +28,7 @@ MAX_TITLE = 80
 MAX_CONTENT = 1200
 MAX_SCENARIOS = 300
 _CREDENTIAL = re.compile(
-    r"(?:验证码|校验码|短信码|动态码)\s*(?:是|为|[:：=])?\s*[\d零〇一二三四五六七八九]{4,10}"
+    r"(?:验证码|校验码|短信码|动态码)\s*(?:是|为|[:：=])?\s*(?:[\d零〇一二三四五六七八九][ \t-]*){4,10}"
     r"|(?:密码|口令|验证码|密钥|api[ _-]?key|password|token)\s*(?:是|为|[:：=])\s*[^\s，。；]{4,}"
     r"|(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)|-----BEGIN [A-Z ]*PRIVATE KEY-----",
     re.IGNORECASE,
@@ -83,22 +83,25 @@ def _parse_cards(result: dict, batch: list[dict]) -> list[dict]:
     cards = result.get("cards") if isinstance(result, dict) else None
     if not isinstance(cards, list) or len(cards) > min(24, len(batch) * 3):
         raise ValueError("生活记忆结果格式错误")
+    parsed = {}
     for card in cards:
         if not isinstance(card, dict) or card.get("category") not in CATEGORIES:
             raise ValueError("生活记忆分类无效")
+        item = {"category": card["category"]}
         for key, maximum in (("title", MAX_TITLE), ("content", MAX_CONTENT), ("scenarios", MAX_SCENARIOS)):
             value = card.get(key)
             if (not isinstance(value, str) or not value.strip() or len(value) > maximum
                     or _CREDENTIAL.search(value)):
                 raise ValueError("生活记忆内容无效")
-            card[key] = value.strip()
+            item[key] = value.strip()
         indexes = card.get("sources")
         if (not isinstance(indexes, list) or not indexes or
                 any(type(i) is not int or not 0 <= i < len(batch) for i in indexes)):
             raise ValueError("生活记忆来源不在本批")
-        card["sources"] = [batch[i] for i in sorted(set(indexes))]
-    # 同一批偶尔会返回完全重复的正文与来源，不重复落卡。
-    return list({(c["content"], tuple(s["message_id"] for s in c["sources"])): c for c in cards}.values())
+        item["sources"] = [batch[i] for i in sorted(set(indexes))]
+        # 同一批偶尔会返回完全重复的正文与来源，不重复落卡。
+        parsed[(item["content"], tuple(s["message_id"] for s in item["sources"]))] = item
+    return list(parsed.values())
 
 
 async def _pending(db, actor: str, cutoff: float, now: float, *, room_id="", ids=()) -> list[dict]:

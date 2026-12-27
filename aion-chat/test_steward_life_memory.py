@@ -183,8 +183,21 @@ class StewardLifeMemoryTests(_DirectCase):
         async with self.connect() as db:
             await db.execute("UPDATE life_diary_jobs SET next_attempt_at=0 WHERE scope=?", (life.PREFIX + MAN,))
             await db.commit()
-        with patch.object(life_diary, "_call_model", AsyncMock(return_value={"cards": [dict(CARD)]})):
+        same_result = {"cards": [dict(CARD)]}
+        both_started = asyncio.Event()
+        calls = 0
+
+        async def concurrent_models(_prompt):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                both_started.set()
+            await asyncio.wait_for(both_started.wait(), timeout=10)
+            return same_result
+
+        with patch.object(life_diary, "_call_model", concurrent_models):
             await asyncio.gather(life.run_due(), life.run_due())
+        self.assertEqual(same_result, {"cards": [CARD]})
         self.assertEqual(len(await self.get_items()), 1)
         await self.send(self.man, "嗯嗯", record_only=True)
         (await self.extract([])).assert_awaited_once()
@@ -199,6 +212,10 @@ class StewardLifeMemoryTests(_DirectCase):
                         voice_attachments=[{"type": "voice", "url": "/uploads/synthetic.wav",
                                             "duration": 3, "transcript": preference}])
         await self.send(self.man, "验证码 123456", record_only=True)
+        otp = "验证码 123 456"
+        await self.send(self.man, otp, record_only=True, voice_attachments=[
+            {"type": "voice", "url": "/uploads/otp.wav", "duration": 3, "transcript": otp},
+        ])
         with patch.object(life_diary, "enabled", return_value=False):
             (await self.extract([])).assert_not_awaited()
         self.assertEqual(len(await self.rows(
@@ -209,6 +226,7 @@ class StewardLifeMemoryTests(_DirectCase):
         self.assertNotIn("synthetic.wav", model.call_args.args[0])
         self.assertNotIn("旧消息，不做回填", model.call_args.args[0])
         self.assertNotIn("123456", model.call_args.args[0])
+        self.assertNotIn(otp, model.call_args.args[0])
         with self.assertRaises(HTTPException):
             await rooms.trigger_digest(self.man)
         generic = AsyncMock()
