@@ -1,0 +1,86 @@
+{
+  "title": "Riverfold 事务管家生活记忆 S1 独立审阅",
+  "audit_date": "2026-12-27",
+  "mode": "audit",
+  "before_commit": "1c3b5070ab0577aa7f9b2cd0bf2dcc1d01c19820",
+  "after_commit": "009af3248f80383f6feee6e58512e6caf215ac33",
+  "review_range": "1c3b507..009af32",
+  "review_source": "提交对象；差异文件以 git show 分别提取到临时审阅目录。",
+  "validation_notes": [
+    "状态 open；reproduced 表示已独立复现问题，不表示修复已验证。",
+    "修前事务管家 10 项定向通过；候选事务管家与生活记忆 15 项定向通过。候选 Chromium 1 项通过，覆盖 390px 和 1280px，API 为合成替身。",
+    "独立反例两项：修前无生活记忆能力，作基线对照；候选两项业务断言失败。未运行全量、Android 真机、真实模型或远端服务。"
+  ],
+  "issues": [
+    {
+      "id": "AH-20261227-01",
+      "title": "无冒号的验证码通过生活记忆的提炼前和落卡前过滤",
+      "severity": "high",
+      "status": "open",
+      "file": "aion-chat/steward_life_memory.py",
+      "line": 30,
+      "trigger": "开启生活日记，在指定管家私聊通过「记一笔」发送只有标签、空格和 6 位数字的合成验证码；触发生活记忆批次。",
+      "impact": "新增生活记忆队列保存原文，提炼调用收到验证码；模拟模型原样返回时，应用也接受并持久化为卡。实测仅覆盖新增生活记忆链路，不推断旧事务哨兵是否拦截，也未外发真实验证码。",
+      "fix_hint": "覆盖语音转写和粘贴常见的验证码写法（标签后空格、无冒号），同时在历史待处理来源出批前和落卡校验时拦截。新增断言分别验证模型不收到验证码，以及返回带验证码的卡不能入库。",
+      "found_by": "独立审阅",
+      "evidence": {
+        "verification": "reproduced",
+        "cmd": "$r='D:\\Temp\\riverfold-s1-review-009af32-standalone\\verify'; $env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:AIONSHOME_DATA_DIR=Join-Path $r 'bootstrap-data'; $env:AIONSHOME_LIFE_DIARY_ROOT=Join-Path $r 'bootstrap-diary'; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" before audit_cases Audit.test_credentials; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after audit_cases Audit.test_credentials",
+        "result": "基线无生活记忆链路：life_jobs=0，未调用生活记忆模型，无卡。候选：life_jobs=1，合成验证码出现在提炼调用输入，返回原文后 cards=1；预期三项均为否。",
+        "logs": [
+          "before-audit.log",
+          "after-audit.log"
+        ]
+      },
+      "commit": "",
+      "fix_note": "",
+      "locked_digest": "86d6b22d6f5220d4"
+    },
+    {
+      "id": "AH-20261227-02",
+      "title": "重新生成管家答复不再召回首次回答用到的有效生活卡",
+      "severity": "medium",
+      "status": "open",
+      "file": "aion-chat/routes/chatroom.py",
+      "line": 6054,
+      "trigger": "在管家私聊生成一张卡，提问命中该卡；直接对这条答复点「重新生成」，卡及原文不做任何改删。",
+      "impact": "同一问题首次请求的模型上下文包含生活卡，重新生成的请求丢掉卡，虽然卡仍有效且归属未变。管家重答因此不再参考已提炼的经历。",
+      "fix_hint": "给已核验的管家重答入口单独接通生活记忆召回，沿用当前窗口、来源有效及卡版本校验。不要用传入原 steward_request 作为替代，以免重答重新触发事务工具的写操作。",
+      "found_by": "独立审阅",
+      "evidence": {
+        "verification": "reproduced",
+        "cmd": "$r='D:\\Temp\\riverfold-s1-review-009af32-standalone\\verify'; $env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:AIONSHOME_DATA_DIR=Join-Path $r 'bootstrap-data'; $env:AIONSHOME_LIFE_DIARY_ROOT=Join-Path $r 'bootstrap-diary'; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" before audit_cases Audit.test_regenerate; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after audit_cases Audit.test_regenerate",
+        "result": "基线首次和重答都没卡（功能不存在），重答路由正常。候选正常提炼 1 张卡，首次模型输入包含卡正文，重答确实再次调用模型但没传卡；执行后卡仍在。",
+        "logs": [
+          "before-audit.log",
+          "after-audit.log"
+        ]
+      },
+      "commit": "",
+      "fix_note": "",
+      "locked_digest": "98cad376d923d1e4"
+    }
+  ],
+  "_locked_snapshot": {
+    "AH-20261227-01": {
+      "title": "无冒号的验证码通过生活记忆的提炼前和落卡前过滤",
+      "severity": "high",
+      "file": "aion-chat/steward_life_memory.py",
+      "line": 30,
+      "trigger": "开启生活日记，在指定管家私聊通过「记一笔」发送只有标签、空格和 6 位数字的合成验证码；触发生活记忆批次。",
+      "impact": "新增生活记忆队列保存原文，提炼调用收到验证码；模拟模型原样返回时，应用也接受并持久化为卡。实测仅覆盖新增生活记忆链路，不推断旧事务哨兵是否拦截，也未外发真实验证码。",
+      "found_by": "独立审阅",
+      "fix_hint": "覆盖语音转写和粘贴常见的验证码写法（标签后空格、无冒号），同时在历史待处理来源出批前和落卡校验时拦截。新增断言分别验证模型不收到验证码，以及返回带验证码的卡不能入库。"
+    },
+    "AH-20261227-02": {
+      "title": "重新生成管家答复不再召回首次回答用到的有效生活卡",
+      "severity": "medium",
+      "file": "aion-chat/routes/chatroom.py",
+      "line": 6054,
+      "trigger": "在管家私聊生成一张卡，提问命中该卡；直接对这条答复点「重新生成」，卡及原文不做任何改删。",
+      "impact": "同一问题首次请求的模型上下文包含生活卡，重新生成的请求丢掉卡，虽然卡仍有效且归属未变。管家重答因此不再参考已提炼的经历。",
+      "found_by": "独立审阅",
+      "fix_hint": "给已核验的管家重答入口单独接通生活记忆召回，沿用当前窗口、来源有效及卡版本校验。不要用传入原 steward_request 作为替代，以免重答重新触发事务工具的写操作。"
+    }
+  }
+}
