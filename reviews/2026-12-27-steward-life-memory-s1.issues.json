@@ -16,7 +16,7 @@
       "id": "AH-20261227-01",
       "title": "无冒号的验证码通过生活记忆的提炼前和落卡前过滤",
       "severity": "high",
-      "status": "fixed",
+      "status": "open",
       "file": "aion-chat/steward_life_memory.py",
       "line": 30,
       "trigger": "开启生活日记，在指定管家私聊通过「记一笔」发送只有标签、空格和 6 位数字的合成验证码；触发生活记忆批次。",
@@ -25,15 +25,15 @@
       "found_by": "独立审阅",
       "evidence": {
         "verification": "reproduced",
-        "cmd": "$r='D:\\Temp\\riverfold-s1-review-35b4188\\verify'; $env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:AIONSHOME_DATA_DIR=Join-Path $r 'bootstrap-data'; $env:AIONSHOME_LIFE_DIARY_ROOT=Join-Path $r 'bootstrap-diary'; $env:PYTHONIOENCODING='utf-8'; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" before independent test_plain_and_split test_historical_mixed test_model_output test_spoken_yao; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after independent test_plain_and_split test_historical_mixed test_model_output test_spoken_yao",
-        "result": "009af324→35b41888：无冒号连续/数字分段混合输入，含正常记录的生活队列及模型输入各 3→1，候选只保留正常记录；历史混合批模型输入 2→1，卡来源由错误指向验证码改为仅指向正常原话；模型回显数字分段验证码时落卡 1→0。但走「记一笔」真实 ASGI 路由提交含“幺”的无冒号中文数字语音转写时，修前与修后均为生活队列 1 / 模型输入 1 / 回显落卡 1。预期 0 / 0 / 0。独立证据：同目录 before-independent-final.log、after-independent-final.log。",
+        "cmd": "$r='D:\\Temp\\riverfold-s1-review-6b9143d\\verify'; & \"$r\\reproduce.ps1\" before independent; & \"$r\\reproduce.ps1\" after independent; & \"$r\\reproduce.ps1\" before mutation test_switch_off_and_normal_digest test_older_queue_and_model_output_cannot_supply_credentials; & \"$r\\reproduce.ps1\" after targeted",
+        "result": "独立对照 35b41888→6b9143d，以合成数据走真实「记一笔」ASGI 路由、SQLite 与提炼/落卡，仅替换外部模型/向量。空格分组的口语数字样本：新来源入队/提炼输入/回显落卡 1/1/1→0/0/0；历史混合批输入 2→1 且卡仅指向正常原话；独立回显落卡 1→0，任务保持待重试。纯数字连续/空格分组拦截与正常生活记录入卡，修前后均通过。中文逗号分组的合成转写「验证码 幺二八，五六三」在两版均入队/进入提炼输入/回显落卡 1/1/1；历史混合批两版均传入 2 条并把卡指向验证码；仅有正常来源时，模拟模型在卡正文返回该格式，两版仍落卡 1 张。独立 7 项修前 1 通过/6 失败、修后 4 通过/3 失败；候选原版定向 6 通过，两个变更用例换回修前实现均失败。原始日志：复现目录 before-independent.log、after-independent.log、before-mutation.log、after-targeted.log。",
         "logs": [
           "before-audit.log",
           "after-audit.log"
         ]
       },
       "commit": "a6f306a",
-      "fix_note": "支持空格、无分隔符、分段语音及常见数字写法的验证码；入队、出批和落卡前均过滤，模型结果无原地修改。 独立复核（35b41888）：原数字样例修复，但高危语音边界未修全，退回 open。aion-chat/steward_life_memory.py:31 共享验证码规则遗漏口语数字“幺”；建议在验证码标签限定范围内统一覆盖口语数字，补入队、历史出批、模型回显落卡回归。单条复现：$r='D:\\Temp\\riverfold-s1-review-35b4188\\verify'; $env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:AIONSHOME_DATA_DIR=Join-Path $r 'bootstrap-data'; $env:AIONSHOME_LIFE_DIARY_ROOT=Join-Path $r 'bootstrap-diary'; $env:PYTHONIOENCODING='utf-8'; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after independent test_spoken_yao。 本轮在验证码标签后加入幺、两等口语数字，补齐新来源、历史待处理以及回显拒绝断言。",
+      "fix_note": "支持空格、无分隔符、分段语音及常见数字写法的验证码；入队、出批和落卡前均过滤，模型结果无原地修改。 独立复核（35b41888）：原数字样例修复，但高危语音边界未修全，退回 open。aion-chat/steward_life_memory.py:31 共享验证码规则遗漏口语数字“幺”；建议在验证码标签限定范围内统一覆盖口语数字，补入队、历史出批、模型回显落卡回归。单条复现：$r='D:\\Temp\\riverfold-s1-review-35b4188\\verify'; $env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:AIONSHOME_DATA_DIR=Join-Path $r 'bootstrap-data'; $env:AIONSHOME_LIFE_DIARY_ROOT=Join-Path $r 'bootstrap-diary'; $env:PYTHONIOENCODING='utf-8'; & .\\.venv\\Scripts\\python.exe -B \"$r\\run_isolated.py\" after independent test_spoken_yao。 本轮在验证码标签后加入幺、两等口语数字，补齐新来源、历史待处理以及回显拒绝断言。 独立复核（6b9143d）：口语数字补齐已证实，但中文逗号分组的六位语音码仍在入队、历史出批、落卡三处漏检，退回 open。根因 aion-chat/steward_life_memory.py:31；建议只在验证码标签后的数字分组内处理常见停顿标点，在三个阶段共用并用正常记录作反向断言。复现（仓库根目录）：& 'D:\\Temp\\riverfold-s1-review-6b9143d\\verify\\reproduce.ps1' after independent test_pause_ingress test_pause_history test_pause_echo。",
       "locked_digest": "86d6b22d6f5220d4"
     },
     {
