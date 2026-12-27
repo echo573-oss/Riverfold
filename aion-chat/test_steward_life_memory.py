@@ -215,6 +215,7 @@ class StewardLifeMemoryTests(_DirectCase):
         spoken_codes = (
             "验证码 123 456", "验证码 幺二八五六三", "验证码 幺二八，五六三",
             "动态码、幺两拐、洞勾三", "验证码（幺两八，五六三）",
+            "验证码：\n123 456", "短信码\n七六五\n四三二",
         )
         for otp in spoken_codes:
             await self.send(self.man, otp, record_only=True, voice_attachments=[
@@ -251,7 +252,7 @@ class StewardLifeMemoryTests(_DirectCase):
     async def test_older_queue_and_model_output_cannot_supply_credentials(self):
         lesson = "登录时没收到验证码。12306 改签前要先查看余票。"
         await self.send(self.man, lesson, record_only=True)
-        otp = "短信码（幺二八，五六三）"
+        otp = "短信码：\n（幺二八，五六三）"
         # 模拟防护更新前残留的一条异形来源，不放宽真实入队实现。
         with patch.object(life, "_CREDENTIAL", re.compile(r"(?!)")):
             await self.send(self.man, otp, record_only=True)

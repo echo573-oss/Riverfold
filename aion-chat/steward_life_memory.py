@@ -27,12 +27,20 @@ INPUT_CHARS = 24000
 MAX_TITLE = 80
 MAX_CONTENT = 1200
 MAX_SCENARIOS = 300
+_OTP_LABEL = r"(?:验证码|校验码|短信码|动态码|一次性口令|\bOTP\b)"
 _OTP_DIGIT = r"[\d零〇一二三四五六七八九幺两洞拐勾]"
-# 同一个验证码短语里允许转写停顿和括号，不能跨句或换行把后一句开头的数字当验证码。
-_OTP_PAUSE = r"""[ \t\u00a0\u202f\u3000,，、:：;；/／\-–—·"'“”‘’「」『』()（）\[\]【】]*"""
+# 先认出验证码标签，再读紧邻的数字序列。不把普通句末或换行当成转写停顿；
+# 只有显式赋值标记或单独一行的标签，才允许下一行承接数字。
+_OTP_SPACE = r"[ \t\u00a0\u202f\u3000]*"
+_OTP_MARKS = r""" \t\u00a0\u202f\u3000\u200b\ufeff,，、:：;；/／\-–—·"'“”‘’「」『』()（）\[\]【】［］{}｛｝〈〉《》〔〕"""
+_OTP_PAUSE = rf"[{_OTP_MARKS}]*"
+_OTP_LINES = rf"[{_OTP_MARKS}\r\n]*"
+_OTP_NUMBER = rf"{_OTP_DIGIT}(?:{_OTP_PAUSE}{_OTP_DIGIT}){{3,9}}"
+_OTP_WRAPPED_NUMBER = rf"{_OTP_DIGIT}(?:{_OTP_LINES}{_OTP_DIGIT}){{3,9}}"
 _CREDENTIAL = re.compile(
-    rf"(?:验证码|校验码|短信码|动态码|一次性口令|\bOTP\b){_OTP_PAUSE}(?:(?:是|为|=){_OTP_PAUSE})?"
-    rf"{_OTP_DIGIT}(?:{_OTP_PAUSE}{_OTP_DIGIT}){{3,9}}"
+    rf"{_OTP_LABEL}{_OTP_PAUSE}(?:(?:是|为|=){_OTP_PAUSE})?{_OTP_NUMBER}"
+    rf"|{_OTP_LABEL}{_OTP_SPACE}(?:[:：=]|(?:是|为){_OTP_SPACE}[:：=]?){_OTP_LINES}{_OTP_WRAPPED_NUMBER}"
+    rf"|(?m:^{_OTP_SPACE}{_OTP_LABEL}{_OTP_SPACE}\r?\n){_OTP_LINES}{_OTP_WRAPPED_NUMBER}"
     r"|(?:密码|口令|验证码|密钥|api[ _-]?key|password|token)\s*(?:是|为|[:：=])\s*[^\s，。；]{4,}"
     r"|(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)|-----BEGIN [A-Z ]*PRIVATE KEY-----",
     re.IGNORECASE,
