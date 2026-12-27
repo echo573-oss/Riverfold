@@ -1891,7 +1891,7 @@ async def _group_context(
             actor, room_id, context_limit, scene=scenes.GROUP, participants=participants,
             include_image_attachments=include_image_attachments, model_key=model_key, query_text=query_text,
             max_seq=max_seq, independent_mode=independent_mode, allow_pass=allow_pass,
-            anonymous_session=anon if anon_active else None, room_options=room_options,
+            anonymous_session=anon if anon_active else None, room_options=room_options, toc_refresh_out=toc_refresh_out,
         )
     context_limit = max(1, int(context_limit or 30))
     # 上下文分两条通道：instructions 是模型该照做的，data 只是记录与资料。
@@ -2083,6 +2083,7 @@ async def scene_group_context(
     independent_mode: bool = False,
     allow_pass: bool = False,
     steward_turn: bool = False,
+    toc_refresh_out: dict | None = None,
     anonymous_session: dict | None = None,
     room_options: dict | None = None,
 ) -> tuple[list[dict], dict]:
@@ -2090,7 +2091,7 @@ async def scene_group_context(
 
     scene 是调用方要回复的房型：群聊写群聊说明、读本房群聊记录；单聊写单聊说明、只读这个单聊房。
     不带跨窗与私聊、全家感知、工具能力、互动玩法和联想；成员默认不补看加入前的历史。
-    所有在场居民均按 memory_audience 受众核对安全召回本人记忆；非匿名群聊另按读者在场区间带入
+    所有在场居民均按 memory_audience 受众核对安全召回本人记忆；非匿名房间另按读者在场区间带入
     已压缩的本房滚动目录（不越界）；匿名期间只用匿名代号与本房记录，不注入滚动目录。返回 (history, digest_result)。
     """
     import group_anonymous
@@ -2140,7 +2141,7 @@ async def scene_group_context(
     latest_user_text = latest_text if anon_active else next(
         (str(m.get("content") or "") for m in reversed(merged) if m.get("sender") == "user"), "",
     )
-    life_blocks = []
+    memory_blocks = []
     if steward_turn and scene == scenes.DIRECT and not anon_active:
         from steward_life_memory import recall as recall_life_memory
         chars_left = 2200
@@ -2159,8 +2160,23 @@ async def scene_group_context(
             chars_left -= len(block["content"])
             block["_steward_life_card"] = {key: card[key] for key in
                 ("id", "revision", "scope", "room_id", "source_message_ids", "source_start_ts", "source_end_ts")}
-            life_blocks.append(block)
-    existing_chars = sum(len(str(m.get("content") or "")) for m in (*instructions, *timeline_history, *life_blocks))
+            memory_blocks.append(block)
+    # 生活卡只概括个别经历，不参与整章覆盖判定。近期原文仍由目录按本房消息边界去重。
+    if toc_refresh_out is not None:
+        toc_refresh_out.clear()
+    if not anon_active and room_id:
+        toc_block, revision, meta = await _build_merged_room_background_with_revision(
+            room_id, actor=actor, merged=merged, mem_result={"surfaced_memories": []},
+        )
+        toc_msg = context_message(CTX_MEMORY, toc_block)
+        if toc_refresh_out is not None:
+            toc_refresh_out.update(
+                scope_type="chatroom", scope_id=room_id, actor=actor, rev_before=revision,
+                bg_msg_ref=toc_msg, insert_idx=len(instructions) + len(memory_blocks), **meta,
+            )
+        if toc_msg is not None:
+            memory_blocks.append(toc_msg)
+    existing_chars = sum(len(str(m.get("content") or "")) for m in (*instructions, *timeline_history, *memory_blocks))
     data = list(build_document_context_messages(
         merged,
         model_key=model_key,
@@ -2175,18 +2191,10 @@ async def scene_group_context(
         if remembered else None
     if block is not None:
         data.insert(0, block)
-    if not anon_active and scene == scenes.GROUP and room_id:
-        # 复用本房窗口滚动压缩目录（window_toc 内部已按 _reader_chapter_ids 严格校验本人整段在场）。
-        toc_block, _, _ = await _build_merged_room_background_with_revision(
-            room_id, actor=actor, merged=merged, mem_result={"surfaced_memories": [], "recalled_memories": []},
-        )
-        toc_msg = context_message(CTX_MEMORY, toc_block) if toc_block else None
-        if toc_msg is not None:
-            data.insert(0, toc_msg)
     transcript_note = render_transcript_note()
     if transcript_note is not None:
         timeline_history.insert(0, transcript_note)
-    return instructions + life_blocks + data + timeline_history, {}
+    return instructions + memory_blocks + data + timeline_history, {}
 
 
 @timed("aion_context")

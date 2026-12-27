@@ -348,6 +348,29 @@ class AnonymousModeTests(GroupUpgradeTestBase):
 
 
 class RollingCompressionAndReflectionTests(GroupUpgradeTestBase):
+    async def test_expanded_room_chapter_reaches_provider_except_in_anonymous_mode(self):
+        room = await self.cr.create_room(self.cr.RoomCreate(
+            title="章节测试", type="group", members=[r.PRIMARY, r.COMPANION, GUEST], speak_mode="all_turn",
+        ))
+        rid = room["id"]
+        async with self.database.get_db() as db:
+            await db.execute("UPDATE chatroom_rooms SET context_minutes=1 WHERE id=?", (rid,))
+            await db.commit()
+        await self.drain(self.cr.send_message(rid, self.cr.MsgSend(content="出行计划")))
+        chapter = dict(start_idx=1, end_idx=3, title="约定", summary="集合点代号白桦")
+        with patch.object(self.window_toc, "_call_toc_model", AsyncMock(return_value=json.dumps({"chapters": [chapter]}))):
+            result = await self.window_toc.process_scope_incremental("chatroom", rid, keep_recent=1, force=True)
+        self.assertEqual(result.get("processed_messages"), 3, result)
+        for anonymous in (False, True):
+            if anonymous:
+                await self.cr.start_room_anonymous(rid)
+            self.frames.clear()
+            await self.drain(self.cr.send_message(rid, self.cr.MsgSend(content="匿名提问" if anonymous else "集合地点")))
+            self.assertEqual({f["actor"] for f in self.frames}, {r.PRIMARY, r.COMPANION, GUEST})
+            for frame in self.frames:
+                self.assertEqual(frame["prompt"].count("集合点代号白桦"), 0 if anonymous else 1)
+                self.assertTrue(frame["meta"]["_ephemeral_session"])
+
     async def test_toc_speaker_names_anonymous_pause_and_per_resident_reflection(self):
         room = await self.cr.create_room(self.cr.RoomCreate(
             title="威尼斯悬疑夜", type="group",
