@@ -3787,6 +3787,68 @@ function crFetchRoomMessages(options = {}) {
         msgs.forEach(crApplyReceivedMessage);
         return true;
       }
+      const inHistorySlice = typeof crHistoryPager !== 'undefined' && !!crHistoryPager?.hasNewer;
+      const hasScrollBox = typeof messagesEl !== 'undefined' && !!messagesEl && typeof messagesEl.scrollHeight === 'number';
+      const awayFromBottom = hasScrollBox && (messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight) >= 180;
+      if (options?.reason === 'android_resume' && !options.snapshot && !options.replaceHistory
+          && crRenderedRoomId === roomId && (inHistorySlice || awayFromBottom)) {
+        const prevScrollTop = hasScrollBox ? messagesEl.scrollTop : 0;
+        if (inHistorySlice) {
+          for (const msg of msgs) {
+            if (!msg?.id) continue;
+            const existing = crMessagesById[msg.id];
+            if (existing) {
+              if (JSON.stringify(existing) !== JSON.stringify(msg) && typeof crApplyReceivedMessage === 'function') {
+                crApplyReceivedMessage(msg);
+              }
+            } else {
+              const seen = typeof crFinalMessageIds !== 'undefined' && crFinalMessageIds?.has?.(msg.id);
+              if (!seen) {
+                if (typeof crFinalMessageIds !== 'undefined') crFinalMessageIds?.add?.(msg.id);
+                crHistoryPager.onLiveMessageWhileInHistory();
+              }
+            }
+          }
+        } else {
+          const latestIds = new Set(msgs.map(m => m?.id).filter(Boolean));
+          const windowStartTs = msgs[0]?.created_at;
+          if (windowStartTs != null) {
+            for (const existing of Object.values(crMessagesById)) {
+              if (!existing?.id || existing.created_at == null) continue;
+              if (existing.created_at >= windowStartTs && !latestIds.has(existing.id)) {
+                delete crMessagesById[existing.id];
+                if (hasScrollBox && typeof messagesEl.querySelector === 'function') {
+                  messagesEl.querySelector(`[data-msg-id="${existing.id}"]`)?.remove?.();
+                }
+              }
+            }
+          }
+          for (const msg of msgs) {
+            if (!msg?.id) continue;
+            const existing = crMessagesById[msg.id];
+            if (!existing || JSON.stringify(existing) !== JSON.stringify(msg)) {
+              if (typeof crApplyReceivedMessage === 'function') crApplyReceivedMessage(msg);
+              else crMessagesById[msg.id] = msg;
+            }
+          }
+          const last = msgs[msgs.length - 1];
+          if (last && (newestMsgTs == null || last.created_at >= newestMsgTs)) {
+            newestMsgTs = last.created_at;
+            newestMsgId = last.id || "";
+          }
+        }
+        if (hasScrollBox) messagesEl.scrollTop = prevScrollTop;
+        if (typeof crHistoryPager !== 'undefined') crHistoryPager?.updateButton?.();
+        if (!window.AionOfflineChat?.isOffline?.()) try {
+          const payload = JSON.stringify({ savedAt: Date.now(), messages: msgs });
+          if (payload.length < 900000) {
+            localStorage.setItem(snapshotKey, payload);
+            const bridge = window.top?.AppSharedData || window.AppSharedData;
+            bridge?.put?.(snapshotKey, payload);
+          }
+        } catch(e) {}
+        return true;
+      }
       oldestMsgTs = msgs[0]?.created_at || null;
       oldestMsgId = msgs[0]?.id || "";
       newestMsgTs = msgs[msgs.length - 1]?.created_at || null;
@@ -8748,9 +8810,35 @@ function _crInitVoiceHoldBtn() {
   document.addEventListener('touchcancel', e => { if (_crVoiceRecording) { _crVoiceCancelled = true; _crVoiceStopRecord(e.changedTouches?.[0]); } });
 }
 
+function crStopPlaybackForVoiceRecord() {
+  crStopTTS();
+  if (typeof crReplayAudio !== 'undefined' && crReplayAudio) {
+    try { crReplayAudio.pause(); } catch (_) {}
+    try { crReplayAudio.endSpeech?.(); } catch (_) {}
+    try { crReplayAudio.src = ''; } catch (_) {}
+  }
+  if (typeof crReplayChunks !== 'undefined') crReplayChunks = [];
+  if (typeof crReplayToken !== 'undefined') crReplayToken++;
+  if (typeof crReplayDiscoverPromise !== 'undefined') crReplayDiscoverPromise = null;
+  document.querySelectorAll('.tts-replay-btn.playing, .tts-replay-btn.synthesizing').forEach(b => {
+    b.classList.remove('playing', 'synthesizing');
+    b.title = '重听语音';
+  });
+  if (_crVoiceAudio) {
+    try { _crVoiceAudio.pause(); } catch (_) {}
+    _crVoiceAudio = null;
+  }
+  document.querySelectorAll('.voice-bubble.playing').forEach(b => {
+    b.classList.remove('playing');
+    const playEl = b.querySelector('.vb-play');
+    if (playEl) playEl.textContent = '▶';
+  });
+}
+
 async function _crVoiceStartRecord(evt) {
   if (!crRequireModels()) return;
   if (_crVoiceRecording || _crVoiceFinishing || isSending) return;
+  crStopPlaybackForVoiceRecord();
   if (_crVoiceResumeTimer) { clearTimeout(_crVoiceResumeTimer); _crVoiceResumeTimer = null; }
   if (crAmbientCanRun()) {
     _crVoiceResumeAmbient = true;
@@ -9485,6 +9573,56 @@ window.ExpressiveVoice?.configure((url, text) => {
   crEnqueueTTSChunk(id, 0, url, now, crAmbientClientId, text, true);
   crFinishTTSForMsg(id, now, crAmbientClientId);
 }, { audio: _ttsEngine.audio, isPlaying: () => _ttsEngine.playing, stop: crStopTTS, scope: 'chatroom' });
+
+window.handleAionBack = function handleChatroomBack() {
+  if (window.AionImageViewer?.close?.()) return true;
+  if (document.querySelector('.image-save-menu-overlay')) { closeImageSaveMenu(); return true; }
+  const dialogOverlay = document.querySelector('.aion-dialog-overlay');
+  if (dialogOverlay) {
+    const cancelBtn = dialogOverlay.querySelector('.aion-dialog-cancel, button[data-role="cancel"]');
+    if (cancelBtn) cancelBtn.click();
+    else dialogOverlay.remove();
+    return true;
+  }
+  if (typeof _crCamOverlay !== 'undefined' && _crCamOverlay) { crCloseCamera(); return true; }
+  if (document.getElementById('crGeneratedSongPlayerOverlay')) { crCloseGeneratedSongPlayer(); return true; }
+  const emberPopover = document.querySelector('.ember-header-popover:not([hidden])');
+  if (emberPopover) {
+    emberPopover.hidden = true;
+    document.querySelector('.ember-header-more-btn')?.setAttribute('aria-expanded', 'false');
+    return true;
+  }
+  if (document.querySelector('.msg-menu-dropdown.show')) { closeMsgMenus(); return true; }
+  if (typeof crMsgFeedbackPopover !== 'undefined' && crMsgFeedbackPopover) { closeCrMsgFeedbackPopover(); return true; }
+  if (typeof crMsgReasoningPopover !== 'undefined' && crMsgReasoningPopover) { closeCrMsgReasoningPopover(); return true; }
+  if (document.getElementById('crPlusMenu')?.classList.contains('show')) { crClosePlusMenu(); return true; }
+  if (document.getElementById('crTransferDialogOverlay')?.classList.contains('show')) { crCloseTransferDialog(); return true; }
+  if (document.getElementById('crWalletPanelOverlay')?.classList.contains('show')) { crCloseWalletPanel(); return true; }
+  if (document.getElementById('gcReflectOverlay')?.classList.contains('show')) {
+    window.GroupChatUpgrade?.closeReflectModal?.();
+    return true;
+  }
+  if (document.getElementById('gcCreateGroupOverlay')?.classList.contains('show')) {
+    window.GroupChatUpgrade?.closeCreateGroupDialog?.();
+    return true;
+  }
+  if (document.getElementById('crToyEditorOverlay')?.classList.contains('show')) { crToyCloseEditor(); return true; }
+  if (document.getElementById('crIntimacyPreviewModal')?.classList.contains('show')) { crCloseIntimacyPreview(); return true; }
+  if (document.getElementById('crWhisperModal')?.classList.contains('show')) { crCloseWhisper(); return true; }
+  if (document.getElementById('crStarredModal')?.classList.contains('show')) { closeCrStarredPanel(); return true; }
+  if (document.getElementById('crSysLogModal')?.classList.contains('show')) { crCloseSystemLog(); return true; }
+  const memSource = document.getElementById('memSourceOverlay');
+  if (memSource && memSource.style.display && memSource.style.display !== 'none') { closeMemSource(); return true; }
+  if (document.getElementById('memoryOverlay')?.classList.contains('active')) { closeMemory(); return true; }
+  if (document.getElementById('personaOverlay')?.classList.contains('active')) { crClosePersona(); return true; }
+  if (document.getElementById('settingsOverlay')?.classList.contains('active')) { closeSettings(); return true; }
+  if (typeof chatSearchPanel !== 'undefined' && chatSearchPanel?.classList.contains('show')) { closeChatSearch(); return true; }
+  if (typeof sidebarMobile !== 'undefined' && sidebarMobile?.matches && typeof sidebar !== 'undefined' && sidebar?.classList.contains('open')) {
+    closeSidebar();
+    return true;
+  }
+  return false;
+};
 
 window.AionMessageNotifications?.watchConversation('chatroom', messagesEl, () => {
   if (crPeerDmSelected) return null;

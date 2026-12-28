@@ -4285,6 +4285,59 @@ async function refreshCurrentConversationFromServer(options = {}) {
       renderMessages();
       return true;
     }
+    const el = $("messages");
+    const inHistorySlice = typeof privateHistoryPager !== 'undefined' && !!privateHistoryPager?.hasNewer;
+    const awayFromBottom = !!(el && typeof el.scrollHeight === 'number'
+      && (el.scrollHeight - el.scrollTop - el.clientHeight) >= 180);
+    if (options?.reason === 'android_resume' && (inHistorySlice || awayFromBottom)) {
+      const prevScrollTop = el ? el.scrollTop : 0;
+      let changed = false;
+      if (inHistorySlice) {
+        for (const msg of msgs) {
+          if (!msg?.id) continue;
+          const idx = currentMessages.findIndex(m => m.id === msg.id);
+          if (idx >= 0) {
+            if (JSON.stringify(currentMessages[idx]) !== JSON.stringify(msg)) {
+              currentMessages[idx] = msg;
+              changed = true;
+            }
+            serverMessageIds.add(msg.id);
+          } else if (!serverMessageIds.has(msg.id)) {
+            serverMessageIds.add(msg.id);
+            privateHistoryPager.onLiveMessageWhileInHistory();
+          }
+        }
+      } else {
+        const beforeSnapshot = JSON.stringify(currentMessages);
+        const latestIds = new Set(msgs.map(m => m?.id).filter(Boolean));
+        const windowStartTs = msgs[0]?.created_at;
+        if (windowStartTs != null) {
+          currentMessages = currentMessages.filter(m => {
+            if (!m?.id || String(m.id).startsWith('temp_')) return true;
+            if (m.created_at != null && m.created_at >= windowStartTs && !latestIds.has(m.id)) return false;
+            return true;
+          });
+        }
+        msgs.forEach(msg => {
+          if (!msg?.id) return;
+          upsertCurrentMessage(msg, { replaceTempUser: true });
+          serverMessageIds.add(msg.id);
+        });
+        changed = JSON.stringify(currentMessages) !== beforeSnapshot;
+      }
+      if (changed) {
+        const prevSuppress = _suppressScrollBottom;
+        _suppressScrollBottom = true;
+        try {
+          renderMessages();
+          if (el) el.scrollTop = prevScrollTop;
+        } finally {
+          _suppressScrollBottom = prevSuppress;
+        }
+      }
+      if (typeof privateHistoryPager !== 'undefined') privateHistoryPager.updateButton?.();
+      return true;
+    }
     setCurrentMessages(msgs);
     hasMoreMessages = msgs.length >= MSG_PAGE_SIZE;
     if (typeof privateHistoryPager !== 'undefined') privateHistoryPager.resetToLatest({ fromLatestFetch: true });
@@ -6394,8 +6447,34 @@ function _initVoiceHoldBtn() {
   document.addEventListener('touchcancel', e => { if (_voiceRecording) { _voiceCancelled = true; _voiceStopRecord(e.changedTouches?.[0]); } });
 }
 
+function stopPlaybackForVoiceRecord() {
+  stopLiveTTSQueue();
+  if (typeof replayAudio !== 'undefined' && replayAudio) {
+    try { replayAudio.pause(); } catch (_) {}
+    try { replayAudio.endSpeech?.(); } catch (_) {}
+    try { replayAudio.src = ''; } catch (_) {}
+  }
+  if (typeof replayChunks !== 'undefined') replayChunks = [];
+  if (typeof replayToken !== 'undefined') replayToken++;
+  if (typeof replayDiscoverPromise !== 'undefined') replayDiscoverPromise = null;
+  document.querySelectorAll('.tts-replay-btn.playing, .tts-replay-btn.synthesizing').forEach(b => {
+    b.classList.remove('playing', 'synthesizing');
+    b.title = '重听语音';
+  });
+  if (_voiceAudio) {
+    try { _voiceAudio.pause(); } catch (_) {}
+    _voiceAudio = null;
+  }
+  document.querySelectorAll('.voice-bubble.playing').forEach(b => {
+    b.classList.remove('playing');
+    const playEl = b.querySelector('.vb-play');
+    if (playEl) playEl.textContent = '▶';
+  });
+}
+
 async function _voiceStartRecord(evt) {
   if (_voiceRecording || _voiceFinishing || sending) return;
+  stopPlaybackForVoiceRecord();
   _voiceRecording = true;
   _voiceCancelled = false;
   _voiceChunks = [];
@@ -7607,12 +7686,49 @@ function navigateToHome() {
   if (path === '/') return; // 已经在 Home
   openSubPage('/');
 }
+function closeTopPrivateOverlay() {
+  if (document.querySelector('.image-save-menu-overlay')) { closeImageSaveMenu(); return true; }
+  const dialogOverlay = document.querySelector('.aion-dialog-overlay');
+  if (dialogOverlay) {
+    const cancelBtn = dialogOverlay.querySelector('.aion-dialog-cancel, button[data-role="cancel"]');
+    if (cancelBtn) cancelBtn.click();
+    else dialogOverlay.remove();
+    return true;
+  }
+  if (typeof _camOverlay !== 'undefined' && _camOverlay) { closeCamera(); return true; }
+  if (document.getElementById('generatedSongPlayerOverlay')) { closeGeneratedSongPlayer(); return true; }
+  const emberPopover = document.querySelector('.ember-header-popover:not([hidden])');
+  if (emberPopover) {
+    emberPopover.hidden = true;
+    document.querySelector('.ember-header-more-btn')?.setAttribute('aria-expanded', 'false');
+    return true;
+  }
+  if (document.querySelector('.msg-menu.show')) { closeMsgMenus(); return true; }
+  if (typeof msgFeedbackPopover !== 'undefined' && msgFeedbackPopover) { closeMsgFeedbackPopover(); return true; }
+  if (typeof msgReasoningPopover !== 'undefined' && msgReasoningPopover) { closeMsgReasoningPopover(); return true; }
+  if ($('plusMenu')?.classList.contains('show')) { closePlusMenu(); return true; }
+  if ($('transferDialogOverlay')?.classList.contains('show')) { closeTransferDialog(); return true; }
+  if ($('walletPanelOverlay')?.classList.contains('show')) { closeWalletPanel(); return true; }
+  if ($('toyEditorOverlay')?.classList.contains('show')) { toyCloseEditor(); return true; }
+  if ($('intimacyPreviewModal')?.classList.contains('show')) { closeIntimacyPreview(); return true; }
+  if ($('whisperModal')?.classList.contains('show')) { closeWhisper(); return true; }
+  if ($('starredModal')?.classList.contains('show')) { closeStarredPanel(); return true; }
+  if ($('fileModal')?.classList.contains('show')) { closeFileManager(); return true; }
+  if ($('sysLogModal')?.classList.contains('show')) { closeSystemLog(); return true; }
+  if (typeof sidebarMobile !== 'undefined' && sidebarMobile?.matches && $('sidebar')?.classList.contains('open')) {
+    closeSidebar();
+    return true;
+  }
+  return false;
+}
+
 // Android 原生返回键回调
 function handleNativeBack() {
   if (window.AionImageViewer?.close()) return 'handled';
   const ov = $('subPageOverlay');
   if (ov && ov.classList.contains('show')) {
     try { if (activeSubPageFrame?.contentWindow?.AionImageViewer?.close()) return 'handled'; } catch(e) {}
+    try { if (activeSubPageFrame?.contentWindow?.handleAionBack?.()) return 'handled'; } catch(e) {}
     const path = (() => {
       try { return new URL(currentSubPage || '', location.origin).pathname; } catch(e) { return currentSubPage || ''; }
     })();
@@ -7637,6 +7753,8 @@ function handleNativeBack() {
     navigateToHome();
     return 'handled';
   }
+  // 私聊主界面先关闭最上层弹层/菜单/侧边抽屉，再返回 Home
+  if (closeTopPrivateOverlay()) return 'handled';
   // 无浮层（Chat 聊天界面）→ 打开 Home
   const returnTo = takeSubPageReturnTo();
   if (returnTo) { openSubPage(returnTo); return 'handled'; }
