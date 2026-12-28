@@ -38,6 +38,9 @@ test('手账入口配置沿用交接基准，且正式页不带预览件', () =>
   assert.match(html, /\/static\/journal\.js\?v=/);
   assert.match(html, /\/static\/journal\.css\?v=/);
   assert.match(html, /\/static\/home-apps\.js\?v=/);
+  assert.match(html, /\/static\/home-popups\.css\?v=/);
+  assert.match(html, /\/static\/home-popups\.js\?v=/);
+  assert.match(html, /<body[^>]*data-home-popups="enabled"/);
 
   const js = read('journal.js');
   assert.match(js, /openSubPageFrom/);
@@ -374,6 +377,83 @@ test('书页在父壳里按稳定 ID 走真实导航，目录覆盖完整清单�
     await frame.locator('#journalDirectoryClose').click();
     assert.equal(await frame.locator('#journalDirectory').isVisible(), false);
 
+  } finally {
+    await browser.close();
+  }
+});
+
+test('手账主页在父壳可见后能正常弹出礼物动画并完成收下流程', async () => {
+  const browser = await chromium.launch({ headless: true, channel: 'chrome' });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
+    const json = body => ({ contentType: 'application/json', body: JSON.stringify(body) });
+    const typeOf = name => name.endsWith('.js') ? 'text/javascript'
+      : name.endsWith('.css') ? 'text/css'
+      : name.endsWith('.json') ? 'application/json'
+      : name.endsWith('.svg') ? 'image/svg+xml'
+      : name.endsWith('.png') ? 'image/png'
+      : name.endsWith('.webp') ? 'image/webp'
+      : name.endsWith('.jpg') ? 'image/jpeg' : 'text/html';
+    const received = [];
+    const TINY_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII=', 'base64');
+
+    await page.route('http://gift-journal.test/**', async route => {
+      const url = new URL(route.request().url());
+      const p = decodeURIComponent(url.pathname);
+      if (p === '/shell') {
+        return route.fulfill({ contentType: 'text/html', body: `<!doctype html><meta charset="utf-8">
+          <iframe id="f" data-aion-sub-page-visible="0" src="/static/journal.html" style="width:390px;height:780px;border:0"></iframe>` });
+      }
+      if (p === '/api/chatroom/config') return route.fulfill(json({ ai_name: '岚', connor_name: 'Lumi' }));
+      if (p === '/api/gift/pending') {
+        return route.fulfill(json({
+          ok: true,
+          gifts: [{ id: 'gift-journal-1', sender: 'aion', message: '放进你的手账里', image_path: 'test-gift.png' }],
+        }));
+      }
+      if (p === '/api/gift/gift-journal-1/receive') {
+        received.push(route.request().method());
+        return route.fulfill(json({ ok: true }));
+      }
+      if (p === '/uploads/test-gift.png') return route.fulfill({ contentType: 'image/png', body: TINY_PNG });
+      if (p === '/api/themes/active') return route.fulfill(json({ id: 'default-starlight', backgrounds: {}, avatars: {}, icons: {} }));
+      if (p.startsWith('/api/')) return route.fulfill(json({}));
+      if (p.startsWith('/static/') || p.startsWith('/public/')) {
+        const base = p.startsWith('/static/') ? STATIC : path.join(__dirname, '..', 'public');
+        const file = path.join(base, p.replace(/^\/(static|public)\//, ''));
+        if (fs.existsSync(file) && fs.statSync(file).isFile()) return route.fulfill({ path: file, contentType: typeOf(file) });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    });
+
+    await page.goto('http://gift-journal.test/shell');
+    const frame = page.frameLocator('#f');
+    await frame.locator('.hot').first().waitFor();
+    assert.equal(await frame.locator('#giftOverlay').count(), 0, '子页不可见前不提前弹出');
+
+    await page.evaluate(() => {
+      const f = document.getElementById('f');
+      f.dataset.aionSubPageVisible = '1';
+      f.contentWindow.onAionSubPageVisibilityChanged(true);
+    });
+
+    const overlay = frame.locator('#giftOverlay');
+    await overlay.waitFor({ state: 'visible' });
+    assert.ok(await overlay.evaluate(el => el.classList.contains('show') && parseInt(getComputedStyle(el).zIndex, 10) >= 1000));
+
+    await frame.locator('#giftBoxWrap').click();
+    assert.ok(received.length >= 1, '点开礼盒应上报签收');
+    await frame.locator('#giftImageWrap.show').waitFor({ state: 'visible' });
+
+    await frame.locator('#giftImageWrap').click();
+    await frame.locator('#giftMessageWrap.show').waitFor({ state: 'visible' });
+    assert.match(await frame.locator('.gift-message-from').textContent(), /岚/);
+    assert.match(await frame.locator('.gift-message-text').textContent(), /放进你的手账里/);
+
+    const receiveBtn = frame.locator('#giftReceiveBtn.show');
+    await receiveBtn.waitFor({ state: 'visible' });
+    await receiveBtn.click();
+    await overlay.waitFor({ state: 'detached' });
   } finally {
     await browser.close();
   }
