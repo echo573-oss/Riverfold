@@ -144,7 +144,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Suite
 
 - 注释与用户可见文案用中文，代码标识符用英文。
 - 页面保持 HTML / CSS / JS 分离；共享样式与工具放 `common.css` / `common.js`。
-- **UI 与交互按需遵循 [docs/ui-ux-guide.md](docs/ui-ux-guide.md)**：仅在新增或修改页面入口、交互、文案或样式时阅读该文档（纯后端改动不读）。
+- **UI 与审美按需遵循 [docs/ui-ux-guide.md](docs/ui-ux-guide.md)**：新增或修改页面入口、交互、文案或样式时阅读该文档（纯后端及微小文案调整不加美工流程）。新建普通子页默认在 `<html>` 声明 `data-page-theme="subpage"` 接入公共双主题审美基准；日常生活页与重点体验页在设计前须同步阅读 [docs/design-preferences.md](docs/design-preferences.md)；新增或大改用户可见页面时须完成桌面/手机 × 浅色/深色实际截图自审（覆盖新增重要弹窗，可按需用 `scripts/device-visual/page-shot.js`）。
 - **高频常驻、低频进菜单**：新增可见入口前先确定挂载位置与触发手势，次级操作默认收进长按 / 右键 / `…` 菜单，禁止往消息气泡旁平铺裸文字按钮或使用原生 `alert`/`confirm`/`prompt`。
 - **外派前端写死规格**：通过 `cli-coder` 等外派涉及前端的改动时，任务书必须明确入口位置、触发方式与复用的既有 CSS 类名/变量，不让模型自由发挥 UI 落点。
 - **先复用、顺手整合（保持各板块体验一致）**：

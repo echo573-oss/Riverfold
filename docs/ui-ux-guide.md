@@ -1,8 +1,11 @@
 # AionsHome UI/UX 设计与交互实战指南
 
-> **按需加载**：新增或修改页面入口、交互、文案或样式时阅读本文。
+> **按需加载**：新增或修改页面入口、交互、文案或样式时阅读本文。纯后端改动、微小文案调整不增加额外美工或截图流程。
 >
-> **视觉设计必读**：涉及页面美化、主视觉设计或整体布局调整，施工 Agent 必须在出方案或动手前先读[长期审美指南](design-preferences.md)。仅改文案或交互逻辑无需加读；纯后端及无关任务两份都不必读。
+> **三层页面与审美阅读范围**：
+> - **普通工具页**：接入公共审美基准（`<html data-page-theme="subpage">` + `common.css` + `theme.js`），遵守本文规范直接施工，无需人工选稿。
+> - **日常生活页**：接入公共审美基准，施工前须阅读[长期审美指南](design-preferences.md)并参考已有优秀页面，由施工 Agent 自行完成轻量设计。
+> - **重点体验页**：施工前须阅读[长期审美指南](design-preferences.md)，先生成设计图经用户确认后再施工，尽可能完整保留设计细节。
 >
 > **设备与视口参数（按需）**：涉及页面设计、切图导出、响应式布局、安全区、软键盘适配或多端验收时，阅读[真实设备与显示环境档案](device-display-profile.md)（勿用历史测试视口代替实测参数）。
 >
@@ -12,17 +15,21 @@
 
 ## 一、页面表达与共享资产
 
-鼓励各页根据内容和使用场景选择独立的艺术表达，不套统一视觉模板。基础控件和通用交互确有复用价值时优先复用，保持操作习惯一致。
+统一基础零件，不统一设计作品：普通子页默认获得温和克制的双主题审美底线；日常生活页与重点体验页保留独立艺术表达。
 
-- **既有主题示例**：日间温暖居家感（暖米白 / 柔和玫瑰暖调 + 磨砂玻璃）与夜间静谧深蓝星空。**严禁**引入通用后台管理系统风、冷冰冰的 SaaS 表格表单风，或 AI 模板味（紫蓝霓虹渐变、卡片多层套卡片、无意义数据角标）。
+- **三类主题职责划分（禁止混用）**：
+  1. **普通子页默认审美基准（新增子页必选）**：在 `<html>` 声明 `data-page-theme="subpage"`，加载 `common.css` + `theme.js`（需要确认/提示/输入弹窗时加 `aion-dialog.css` + `aion-dialog.js`）。浅色保持暖米白居家感，深色自动继承 `theme.css` 中 `:root[data-page-theme="subpage"][data-theme="dark"]` 定义的低饱和暖炭石色与柔和灰绿主色（含背景、顶栏、输入框、列表、滚动条、Toast、状态栏 `theme-color` 与 `aion-dialog` 弹窗背景），**无需每页重复手写深色修补逻辑**。
+  2. **聊天 / 剧场历史星空主题与未迁移旧页**：`theme.css` 无 `data-page-theme="subpage"` 时的默认深蓝星空（`#050923` + `#8e6cff`）仅保留给聊天页、剧场与未迁移历史页面，**严禁**让新增普通子页直接裸吃这套紫蓝夜空色板，也不顺手批量迁移无关旧页。
+  3. **独立艺术设计页**：如寄往以后（`aion-chat/static/future-art/`）、日记（`diary-paper.css`）、手账（`journal.css`）等拥有独立视觉语言，继续保留，不强行收编。
+- **严禁**引入通用后台管理系统风、冷冰冰的 SaaS 表格表单风、过密的横线/方框套娃，或 AI 模板味（紫蓝霓虹渐变、无意义数据角标）。
 - **主题与皮肤变量（必须使用，禁止硬编码前景色/背景色）**：
-  - 通用子页（`aion-chat/static/common.css`）：`--bg`、`--surface`、`--surface2`、`--border`、`--text`、`--text2`、`--text3`、`--accent`、`--user-bg`、`--ai-bg`、`--danger`。
-  - 聊天/剧场双主题（`aion-chat/static/chat-day-glass.css`、`aion-chat/static/theme.css`）：`--surface3`、`--border-strong`、`--glass-panel`、`--glass-popup`、`--glass-shadow`、`--soft-shadow`；通过 `data-theme="light" | "dark"` 与 `window.AionTheme` 切换。
+  - 基础色板与控件变量（`common.css` + `theme.css`）：`--bg`、`--surface`、`--surface2`、`--surface3`、`--border`、`--border-strong`、`--text`、`--text2`、`--text3`、`--accent`（文字/链接/激活态/聚焦描边）、`--accent-solid`（实心主按钮与开关填充，配合 `--accent-contrast` 保底深浅双主题对比度；浅色未覆写时自然回退 `--accent`）、`--danger`、`--danger-solid`、`--dialog-bg`、`--dialog-backdrop`、`--dialog-shadow`。
+  - 聊天/剧场双主题（`aion-chat/static/chat-day-glass.css`、`aion-chat/static/theme.css`）：`--user-bg`、`--ai-bg`、`--glass-panel`、`--glass-popup`、`--glass-shadow`、`--soft-shadow`；通过 `data-theme="light" | "dark"` 与 `window.AionTheme` 切换。
   - 自定义皮肤（`aion-chat/static/skin-loader.js`）：壁纸通过 `--aion-skin-*` 注入，聊天区浮层与卡片须使用语义变量或半透明磨砂底色，确保换壁纸后文字依然清晰可读。
 - **已有共享组件与交互参考**：
   - 子页骨架与基础控件（`common.css` / `common.js`）：`.sub-page`、`.top-bar`（含 `.back-btn`，iframe 中自动接管 `navigateSubPageBack()`）、`.page-content`、`.list-container`、`.list-empty`、`.form-label`、`.form-input`、`.form-hint`、`.toggle-switch`、`.btn-row` / `.btn-save` / `.btn-cancel`。
   - 轻量提示：`showToast(msg)`（`.toast-msg`）。
-  - 统一模态弹窗：`aion-dialog.js` + `aion-dialog.css` 提供的 `aionAlert` / `aionConfirm` / `aionPrompt`（`<dialog class="aion-modal-dialog">`），**禁止**新增浏览器原生 `alert()` / `confirm()` / `prompt()`。
+  - 统一确认/提示/输入弹窗：`aion-dialog.js` + `aion-dialog.css` 提供的 `aionAlert` / `aionConfirm` / `aionPrompt`（`<dialog class="aion-modal-dialog">`），**禁止**新增浏览器原生 `alert()` / `confirm()` / `prompt()`。与阅读/编辑类详情弹窗用途不同，不必强行合并，但详情弹窗同样应克制分隔线与边框，并使用 `--dialog-bg` / `--dialog-backdrop` / `--dialog-shadow` 与弹窗尺寸变量。
   - 弹窗分层尺寸变量（`common.css` `:root`）：按用途选用 `--modal-w-confirm`（简单确认保持紧凑）、`--modal-w-form`（普通设置表单）、`--modal-w-editor`（长文本编辑）、`--modal-w-reader` / `--modal-w-showcase`（图文阅读与沉浸展示），并用 `--modal-max-h`、`--modal-measure`（约 `44rem` 中文舒适行宽，与弹窗/图片宽度分离控制）与 `--modal-close-size`（桌面 `40px` / 手机 `44px`）统一响应横屏笔记本、外接大屏竖屏（`@media (orientation: portrait) and (min-width: 769px) and (min-height: 1000px)`）与手机窄屏；原生 `<dialog>` 须声明 `max-width: none` 防窄屏白白缩宽，单图展示与多图网格须区分，长内容优先单层内容区滚动且避免低矮的固定像素高度上限。
   - 聊天交互参考样本：消息更多菜单 `.msg-menu`、语音长按/右键浮层 `voice-favorite-action.js`（`.voice-favorite-menu`）、底部操作表 `.image-save-menu-overlay` / `.image-save-menu`、底部抽屉 `.toy-edit-sheet`、输入区加号菜单 `.plus-menu`。
 
@@ -68,11 +75,9 @@
 2. **实现中（守规范，改全套）**
    - 保持 HTML / CSS / JS 分离；涉及聊天界面改动时，成对检查私聊（`chat.*`）与聊天室（`chatroom.*`）是否需要同步。
    - 修改 `static/` 下任何 JS / CSS 后，按 `AGENTS.md` 同步更新引用处的 `?v=` 版本号（及 Android 本地副本）。
-3. **交付前（30 秒体验自查）**
-   - **双视口**：桌面宽屏 + 手机窄屏（375~390px）各看一遍，无横向滚动条、无遮挡。
-   - **双主题**：浅色日间 + 深色夜间各切一次，文字清晰、浮层/毛玻璃背景自然融合。
-   - **交互闭环**：无裸样式、无工程腔文案、热区够大、浮层点外面/滚动/`Esc` 能正常关闭。
-   - **样式重构或拆合 CSS（按需）**：用 `scripts/device-visual/` 的聊天页视觉回归工具做改动前后对照（浏览器计算样式 + 截图，Find N3 真机内外屏），用法与判读见该目录 `README.md`；不进日常快测与发布门禁。
+3. **交付前（真实渲染自审）**
+   - **审美自审（新增或大改用户可见页面/弹窗必做）**：用合成数据完成**桌面宽屏 + 手机窄屏（390px）× 浅色 + 深色**实际渲染截图自查，并覆盖本次新增的重要弹窗状态（按需复用 `scripts/device-visual/page-shot.js`，不进日常测试门禁）。重点核查：无非预期紫蓝色残留、无过密横线/边框、文字与按钮对比度清晰、无横向溢出、交互闭环完整（无裸样式、无工程腔文案、热区够大、浮层可正常关闭）。纯后端改动与微小文案调整不执行此步骤。
+   - **视觉回归（仅改聊天页共享 CSS 或拆合样式时按需）**：用 `scripts/device-visual/` 的聊天页视觉回归工具做改动前后对照（浏览器计算样式 + 截图，Find N3 真机内外屏），用法与判读见该目录 `README.md`；不进日常快测与发布门禁。
 
 ---
 

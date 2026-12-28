@@ -124,13 +124,13 @@ html.aion-app:not(.aion-iframe) .sub-page::before {
 .toggle-switch input { opacity:0; width:0; height:0; }
 .toggle-slider { position:absolute; inset:0; background:var(--surface2); border:1px solid var(--border); border-radius:12px; transition:0.2s; }
 .toggle-slider:before { content:""; position:absolute; height:18px; width:18px; left:2px; top:2px; background:var(--text3); border-radius:50%; transition:0.2s; }
-.toggle-switch input:checked + .toggle-slider { background:var(--accent); border-color:var(--accent); }
+.toggle-switch input:checked + .toggle-slider { background:var(--accent-solid, var(--accent)); border-color:var(--accent-solid, var(--accent)); }
 .toggle-switch input:checked + .toggle-slider:before { transform:translateX(18px); background:#fff; }
 
 /* ── 通用按钮 ── */
 .btn-row { display:flex; gap:8px; margin-top:16px; justify-content:flex-end; }
 .btn-row button { padding:8px 18px; border:none; border-radius:8px; font-size:14px; cursor:pointer; }
-.btn-save { background:var(--accent); color:#fff; }
+.btn-save { background:var(--accent-solid, var(--accent)); color:var(--accent-contrast, #fff); }
 .btn-save:hover { opacity:0.85; }
 .btn-cancel { background:var(--surface2); color:var(--text); }
 

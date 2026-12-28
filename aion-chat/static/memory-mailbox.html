@@ -1,13 +1,13 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-page-theme="subpage">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>记忆信箱</title>
-<link rel="stylesheet" href="/static/common.css?v=20261225-89061f">
-<link rel="stylesheet" href="/static/memory-library.css?v=20261225-061b34">
-<script src="/static/common.js?v=20261222-95dba2"></script>
-<script src="/static/theme.js?v=20261222-89673f"></script>
+<link rel="stylesheet" href="/static/common.css?v=20261228-a340d0">
+<link rel="stylesheet" href="/static/memory-library.css?v=20261228-8cbb37">
+<script src="/static/common.js?v=20261228-1fac7b"></script>
+<script src="/static/theme.js?v=20261228-f2be6f"></script>
 <style>
 .mailbox-list{flex:1;min-height:0;overflow:auto;padding:12px 18px 24px;scrollbar-width:thin}
 .mailbox-card{border:1px solid var(--border);border-radius:12px;background:var(--surface);padding:14px 16px;margin-bottom:12px;transition:border-color .15s ease}
@@ -31,7 +31,7 @@ body[data-theme=dark] .mailbox-cat.important{color:#e38c94;border-color:#e38c944
 .mailbox-actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:11px;padding-top:10px;border-top:1px dashed var(--border)}
 .mb-btn{min-height:33px;padding:5px 11px;border-radius:8px;border:1px solid var(--border);background:var(--bg);font-size:12px;color:var(--text);display:inline-flex;align-items:center;gap:4px}
 .mb-btn:hover{background:var(--surface2)}
-.mb-btn.confirm{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.mb-btn.confirm{background:var(--accent-solid,var(--accent));border-color:var(--accent-solid,var(--accent));color:var(--accent-contrast,#fff);font-weight:600}
 .mb-btn.confirm:hover{filter:brightness(1.06)}
 .mb-btn.sources{margin-left:auto;color:var(--accent)}
 .mailbox-sources{margin-top:11px;padding:11px 13px;border-radius:9px;background:var(--bg);border:1px solid var(--border);font-size:12px}

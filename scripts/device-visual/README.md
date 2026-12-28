@@ -10,6 +10,7 @@
 | `chat-fixtures.js` | 公共部分：合成消息/房间/皮肤、组件陈列、弹层、接口替身，以及依赖定位。新场景或新组件加在这里。 |
 | `capture.py`、`scene.*` | 更早的单场景真机截图（信笺主题），与上面互不依赖。 |
 | `measure-display.js` | 只读显示环境与视口复测工具（桌面直启真实 Chrome/Edge CDP，手机经 ADB + WebView CDP），配合 [`docs/device-display-profile.md`](../../docs/device-display-profile.md) 更新真实设备档案。 |
+| `page-shot.js` | 按需单页双主题审美自审截图工具：使用合成接口响应，一键生成任意页面在桌面/手机 × 浅色/深色及点击弹窗后的真实渲染截图与主题变量摘要（不进日常测试门禁）。 |
 
 ## 小家验收 APK（聊天、附件、缓存等共用）
 
@@ -43,6 +44,8 @@ python scripts/device-visual/pixel-diff.py <输出目录>
 node scripts/device-visual/chat-device-diff.js --before origin/main --only "^(lan-dark|lumi-light-keyboard)$"
 node scripts/device-visual/chat-device-diff.js --fold-watch lan-dark --changes 2 --wait 120   # 每次在 120 秒内展开/合上手机
 python scripts/device-visual/pixel-diff.py <输出目录> --device
+# 单页双主题审美自审（新增或大改可见页面/弹窗时按需）
+node scripts/device-visual/page-shot.js --html aion-chat/static/steward-life-memory.html --url "/life-memory?room=demo" --mock D:\Temp\mock.json --click ".entry-open" --wait "#card[open]" --out D:\Temp\life-shot
 ```
 
 - `--before` / `--after` 可给 `static` 目录或 git 提交/分支（自动导出到系统临时目录，带完成标记，中断留下的残缺目录会重导）；`--after` 默认当前工作区。
