@@ -31,6 +31,8 @@
 
     <!-- 通知权限（Android 13+） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 闹铃锁屏亮屏权限（仅用于日程闹铃，不用于普通聊天消息） -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- ADB 可选授权：按需读取 vivo SuperX 系统诊断记录 -->
     <uses-permission android:name="android.permission.DUMP" />
 
@@ -113,7 +115,7 @@
         <activity
             android:name=".WebViewActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|keyboard|keyboardHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden"
             android:launchMode="singleTask"
             android:screenOrientation="portrait">
             <intent-filter>

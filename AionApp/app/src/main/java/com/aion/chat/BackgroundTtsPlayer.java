@@ -95,7 +95,9 @@ final class BackgroundTtsPlayer {
         }
         MediaPlayer current = new MediaPlayer();
         player = current;
-        TtsPlaybackCoordinator.shared.request(speechOwner, () -> prepare(current, url));
+        TtsPlaybackCoordinator.shared.ensureAndroidAudioFocus(context);
+        TtsPlaybackCoordinator.shared.request(speechOwner, () -> prepare(current, url),
+                () -> complete(current, false));
     }
 
     private void prepare(MediaPlayer current, String url) {

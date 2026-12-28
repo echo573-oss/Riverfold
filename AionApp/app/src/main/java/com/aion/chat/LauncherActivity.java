@@ -53,8 +53,17 @@ public class LauncherActivity extends AppCompatActivity {
             finish();
             return;
         }
+        String rawNotifPath = getIntent().getStringExtra(NotificationRoutePolicy.EXTRA_PATH);
+        final String notifPath = NotificationRoutePolicy.isAllowedPath(rawNotifPath) ? rawNotifPath : "";
+
         if (LauncherResumePolicy.shouldFinishWithoutLaunching(
                 isTaskRoot(), forceAddressPicker)) {
+            if (!notifPath.isEmpty()) {
+                Intent forward = new Intent(this, WebViewActivity.class);
+                forward.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                forward.putExtra(NotificationRoutePolicy.EXTRA_PATH, notifPath);
+                startActivity(forward);
+            }
             finish();
             return;
         }
@@ -68,7 +77,8 @@ public class LauncherActivity extends AppCompatActivity {
                     prefs.getString(KEY_URL, URL_HOME));
             prefs.edit().putString(KEY_URL, savedUrl).apply();
             refreshHomecomingBackup(savedUrl, false);
-            launchWebView(savedUrl);
+            String target = NotificationRoutePolicy.destination(savedUrl, notifPath);
+            launchWebView(target != null ? target : savedUrl);
             return;
         }
         refreshHomecomingBackup(
@@ -109,7 +119,8 @@ public class LauncherActivity extends AppCompatActivity {
             String url = homeAddress(prefs);
             saveIfNeeded(prefs, cbRemember.isChecked(), url);
             refreshHomecomingBackup(url, true);
-            launchWebView(url);
+            String target = NotificationRoutePolicy.destination(url, notifPath);
+            launchWebView(target != null ? target : url);
         });
         tvHome.setOnClickListener(v -> showHttpsAddressEditor(prefs, tvHome, true));
 
@@ -123,14 +134,16 @@ public class LauncherActivity extends AppCompatActivity {
             prefs.edit().putString(ConnectionEndpoint.PREF_CLOUDFLARE_URL, url).apply();
             saveIfNeeded(prefs, cbRemember.isChecked(), url);
             refreshHomecomingBackup(url, true);
-            launchWebView(url);
+            String target = NotificationRoutePolicy.destination(url, notifPath);
+            launchWebView(target != null ? target : url);
         });
         tvCloudflare.setOnClickListener(v -> showCloudflareAddressEditor(prefs, tvCloudflare));
 
         btnOutdoor.setOnClickListener(v -> {
             saveIfNeeded(prefs, cbRemember.isChecked(), URL_OUTDOOR);
             refreshHomecomingBackup(URL_OUTDOOR, true);
-            launchWebView(URL_OUTDOOR);
+            String target = NotificationRoutePolicy.destination(URL_OUTDOOR, notifPath);
+            launchWebView(target != null ? target : URL_OUTDOOR);
         });
 
         btnHomecoming.setOnClickListener(v -> {

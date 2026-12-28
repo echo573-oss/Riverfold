@@ -4251,6 +4251,21 @@ async function selectConv(id) {
   }).catch(e => console.warn('加载消息附加信息失败:', e));
 }
 
+function _compareMsgCursor(aTs, aId, bTs, bId) {
+  const numA = typeof aTs === 'number' ? aTs : Number(aTs);
+  const numB = typeof bTs === 'number' ? bTs : Number(bTs);
+  if (Number.isFinite(numA) && Number.isFinite(numB)) {
+    if (numA !== numB) return numA < numB ? -1 : 1;
+  } else {
+    const strA = String(aTs ?? '');
+    const strB = String(bTs ?? '');
+    if (strA !== strB) return strA < strB ? -1 : 1;
+  }
+  const idA = String(aId ?? '');
+  const idB = String(bId ?? '');
+  return idA === idB ? 0 : (idA < idB ? -1 : 1);
+}
+
 async function refreshCurrentConversationFromServer(options = {}) {
   if (!currentConvId) return false;
   window.onAionNativeMessages?.();
@@ -4276,13 +4291,81 @@ async function refreshCurrentConversationFromServer(options = {}) {
     const msgs = await api("GET", `/api/conversations/${convId}/messages?limit=${MSG_PAGE_SIZE}`);
     if (currentConvId !== convId) return false;
     if (revision !== privateMessageRevision) {
-      setTimeout(() => { if (currentConvId === convId) refreshCurrentConversationFromServer(); }, 500);
+      setTimeout(() => { if (currentConvId === convId) refreshCurrentConversationFromServer(options); }, 500);
       return false;
     }
     window.AionOfflineChat?.page('private:' + convId, conversations.find(c => c.id === convId)?.title, msgs, {limit: MSG_PAGE_SIZE});
     if (sending) {
       msgs.forEach(msg => { upsertCurrentMessage(msg, { replaceTempUser: true }); serverMessageIds.add(msg.id); });
       renderMessages();
+      return true;
+    }
+    const el = $("messages");
+    const inHistorySlice = typeof privateHistoryPager !== 'undefined' && !!privateHistoryPager?.hasNewer;
+    const awayFromBottom = !!(el && typeof el.scrollHeight === 'number'
+      && (el.scrollHeight - el.scrollTop - el.clientHeight) >= 180);
+    if (options?.reason === 'android_resume' && (inHistorySlice || awayFromBottom)) {
+      const prevScrollTop = el ? el.scrollTop : 0;
+      let changed = false;
+      const latestIds = new Set(msgs.map(m => m?.id).filter(Boolean));
+      const existingServerMsgs = currentMessages.filter(m => m?.id && !String(m.id).startsWith('temp_'));
+      const hasOverlap = existingServerMsgs.some(m => latestIds.has(m.id));
+      const hasGap = !inHistorySlice && msgs.length >= MSG_PAGE_SIZE && existingServerMsgs.length > 0 && !hasOverlap;
+      if (inHistorySlice || hasGap) {
+        if (hasGap && typeof privateHistoryPager !== 'undefined') {
+          privateHistoryPager.enterHistorySlice?.({ hasNewer: true });
+        }
+        for (const msg of msgs) {
+          if (!msg?.id) continue;
+          const idx = currentMessages.findIndex(m => m.id === msg.id);
+          if (idx >= 0) {
+            if (JSON.stringify(currentMessages[idx]) !== JSON.stringify(msg)) {
+              currentMessages[idx] = msg;
+              changed = true;
+            }
+            serverMessageIds.add(msg.id);
+          } else if (!serverMessageIds.has(msg.id)) {
+            serverMessageIds.add(msg.id);
+            if (typeof privateHistoryPager !== 'undefined') privateHistoryPager.onLiveMessageWhileInHistory?.();
+          }
+        }
+      } else {
+        const beforeSnapshot = JSON.stringify(currentMessages);
+        const tempMsgs = currentMessages.filter(m => !m?.id || String(m.id).startsWith('temp_'));
+        let nextList;
+        if (msgs.length === 0) {
+          nextList = tempMsgs;
+          hasMoreMessages = false;
+        } else if (msgs.length < MSG_PAGE_SIZE) {
+          nextList = [...msgs, ...tempMsgs];
+          hasMoreMessages = false;
+        } else {
+          const head = msgs[0];
+          const olderPrefix = currentMessages.filter(m => {
+            if (!m?.id || String(m.id).startsWith('temp_')) return false;
+            if (latestIds.has(m.id)) return false;
+            return _compareMsgCursor(m.created_at, m.id, head.created_at, head.id) < 0;
+          });
+          nextList = [...olderPrefix, ...msgs, ...tempMsgs];
+        }
+        setCurrentMessages(nextList);
+        changed = JSON.stringify(currentMessages) !== beforeSnapshot;
+      }
+      if (changed) {
+        const prevSuppress = _suppressScrollBottom;
+        _suppressScrollBottom = true;
+        if (typeof _scrollBottomRaf !== 'undefined' && _scrollBottomRaf && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(_scrollBottomRaf);
+          _scrollBottomRaf = 0;
+        }
+        try {
+          renderMessages();
+          if (el) el.scrollTop = prevScrollTop;
+        } finally {
+          _suppressScrollBottom = prevSuppress;
+        }
+      }
+      if (typeof privateHistoryPager !== 'undefined') privateHistoryPager.updateButton?.();
       return true;
     }
     setCurrentMessages(msgs);
@@ -6394,8 +6477,34 @@ function _initVoiceHoldBtn() {
   document.addEventListener('touchcancel', e => { if (_voiceRecording) { _voiceCancelled = true; _voiceStopRecord(e.changedTouches?.[0]); } });
 }
 
+function stopPlaybackForVoiceRecord() {
+  stopLiveTTSQueue();
+  if (typeof replayAudio !== 'undefined' && replayAudio) {
+    try { replayAudio.pause(); } catch (_) {}
+    try { replayAudio.endSpeech?.(); } catch (_) {}
+    try { replayAudio.src = ''; } catch (_) {}
+  }
+  if (typeof replayChunks !== 'undefined') replayChunks = [];
+  if (typeof replayToken !== 'undefined') replayToken++;
+  if (typeof replayDiscoverPromise !== 'undefined') replayDiscoverPromise = null;
+  document.querySelectorAll('.tts-replay-btn.playing, .tts-replay-btn.synthesizing').forEach(b => {
+    b.classList.remove('playing', 'synthesizing');
+    b.title = '重听语音';
+  });
+  if (_voiceAudio) {
+    try { _voiceAudio.pause(); } catch (_) {}
+    _voiceAudio = null;
+  }
+  document.querySelectorAll('.voice-bubble.playing').forEach(b => {
+    b.classList.remove('playing');
+    const playEl = b.querySelector('.vb-play');
+    if (playEl) playEl.textContent = '▶';
+  });
+}
+
 async function _voiceStartRecord(evt) {
   if (_voiceRecording || _voiceFinishing || sending) return;
+  stopPlaybackForVoiceRecord();
   _voiceRecording = true;
   _voiceCancelled = false;
   _voiceChunks = [];
@@ -7607,12 +7716,63 @@ function navigateToHome() {
   if (path === '/') return; // 已经在 Home
   openSubPage('/');
 }
+function closeTopAionModalDialog() {
+  const dialogs = document.querySelectorAll?.('dialog.aion-modal-dialog');
+  if (!dialogs || !dialogs.length) return false;
+  for (let i = dialogs.length - 1; i >= 0; i--) {
+    const dialog = dialogs[i];
+    const isOpen = dialog && (dialog.open || dialog.hasAttribute?.('open'));
+    if (!isOpen) continue;
+    // 复用 aion-dialog.js 原生 cancel 监听，确保对应的 Promise 正常 resolve
+    if (typeof Event === 'function' && typeof dialog.dispatchEvent === 'function') {
+      dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+    }
+    if (dialog.isConnected !== false && (dialog.open || dialog.hasAttribute?.('open'))) {
+      const btn = dialog.querySelector?.('.aion-modal-btn-cancel, .aion-modal-btn-confirm');
+      if (btn && typeof btn.click === 'function') btn.click();
+    }
+    return true;
+  }
+  return false;
+}
+
+function closeTopPrivateOverlay() {
+  if (document.querySelector('.image-save-menu-overlay')) { closeImageSaveMenu(); return true; }
+  if (closeTopAionModalDialog()) return true;
+  if (typeof _camOverlay !== 'undefined' && _camOverlay) { closeCamera(); return true; }
+  if (document.getElementById('generatedSongPlayerOverlay')) { closeGeneratedSongPlayer(); return true; }
+  const emberPopover = document.querySelector('.ember-header-popover:not([hidden])');
+  if (emberPopover) {
+    emberPopover.hidden = true;
+    document.querySelector('.ember-header-more-btn')?.setAttribute('aria-expanded', 'false');
+    return true;
+  }
+  if (document.querySelector('.msg-menu.show')) { closeMsgMenus(); return true; }
+  if (typeof msgFeedbackPopover !== 'undefined' && msgFeedbackPopover) { closeMsgFeedbackPopover(); return true; }
+  if (typeof msgReasoningPopover !== 'undefined' && msgReasoningPopover) { closeMsgReasoningPopover(); return true; }
+  if ($('plusMenu')?.classList.contains('show')) { closePlusMenu(); return true; }
+  if ($('transferDialogOverlay')?.classList.contains('show')) { closeTransferDialog(); return true; }
+  if ($('walletPanelOverlay')?.classList.contains('show')) { closeWalletPanel(); return true; }
+  if ($('toyEditorOverlay')?.classList.contains('show')) { toyCloseEditor(); return true; }
+  if ($('intimacyPreviewModal')?.classList.contains('show')) { closeIntimacyPreview(); return true; }
+  if ($('whisperModal')?.classList.contains('show')) { closeWhisper(); return true; }
+  if ($('starredModal')?.classList.contains('show')) { closeStarredPanel(); return true; }
+  if ($('fileModal')?.classList.contains('show')) { closeFileManager(); return true; }
+  if ($('sysLogModal')?.classList.contains('show')) { closeSystemLog(); return true; }
+  if (typeof sidebarMobile !== 'undefined' && sidebarMobile?.matches && $('sidebar')?.classList.contains('open')) {
+    closeSidebar();
+    return true;
+  }
+  return false;
+}
+
 // Android 原生返回键回调
 function handleNativeBack() {
   if (window.AionImageViewer?.close()) return 'handled';
   const ov = $('subPageOverlay');
   if (ov && ov.classList.contains('show')) {
     try { if (activeSubPageFrame?.contentWindow?.AionImageViewer?.close()) return 'handled'; } catch(e) {}
+    try { if (activeSubPageFrame?.contentWindow?.handleAionBack?.()) return 'handled'; } catch(e) {}
     const path = (() => {
       try { return new URL(currentSubPage || '', location.origin).pathname; } catch(e) { return currentSubPage || ''; }
     })();
@@ -7637,6 +7797,8 @@ function handleNativeBack() {
     navigateToHome();
     return 'handled';
   }
+  // 私聊主界面先关闭最上层弹层/菜单/侧边抽屉，再返回 Home
+  if (closeTopPrivateOverlay()) return 'handled';
   // 无浮层（Chat 聊天界面）→ 打开 Home
   const returnTo = takeSubPageReturnTo();
   if (returnTo) { openSubPage(returnTo); return 'handled'; }

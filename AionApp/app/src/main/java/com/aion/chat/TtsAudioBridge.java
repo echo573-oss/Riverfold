@@ -18,7 +18,7 @@ import java.util.Map;
 import java.util.HashSet;
 import java.util.Set;
 
-/** Plays TTS without claiming Android audio focus, allowing other apps to keep playing. */
+/** Plays TTS with transient ducking audio focus (pauses external music gently and yields to active calls). */
 public final class TtsAudioBridge {
     private static final String MONITOR_ALERT_ID = "tts-monitor-alert";
     private final Context context;
@@ -29,11 +29,29 @@ public final class TtsAudioBridge {
     private final Map<String, Runnable> progressCallbacks = new HashMap<>();
     private final Map<String, Object> playbackOwners = new HashMap<>();
     private final Set<String> speechSessions = new HashSet<>();
+    private final Runnable externalStopListener = this::stopAllForExternalInterrupt;
     private volatile boolean foreground = true;
 
     public TtsAudioBridge(Context context, WebView webView) {
         this.context = context.getApplicationContext();
         this.webView = webView;
+        TtsPlaybackCoordinator.shared.ensureAndroidAudioFocus(this.context);
+        TtsPlaybackCoordinator.shared.registerStopListener(externalStopListener);
+    }
+
+    private void stopAllForExternalInterrupt() {
+        Runnable task = () -> {
+            for (String playerId : new HashSet<>(players.keySet())) {
+                releasePlayer(playerId);
+                emit(playerId, "pause");
+            }
+            speechSessions.clear();
+            for (String playerId : new HashSet<>(playbackOwners.keySet())) {
+                releasePlaybackOwner(playerId);
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) task.run();
+        else webView.post(task);
     }
 
     @JavascriptInterface
@@ -166,7 +184,7 @@ public final class TtsAudioBridge {
                 java.io.File file = MediaCacheStore.shared(context).cachedAudio(path, true);
                 if (file == null) finish(playerId, player, "error");
                 else prepareSource(playerId, player, null, true, java.util.Collections.emptyMap(), file);
-            });
+            }, () -> finish(playerId, player, "ended"));
         });
         return true;
     }
@@ -184,7 +202,10 @@ public final class TtsAudioBridge {
     public void pauseAudio(String playerId) {
         webView.post(() -> {
             MediaPlayer player = players.get(playerId);
-            if (player == null || !preparedPlayers.contains(playerId)) return;
+            if (player == null || !preparedPlayers.contains(playerId)) {
+                releasePlaybackOwner(playerId);
+                return;
+            }
             stopProgress(playerId);
             try {
                 if (player.isPlaying()) player.pause();
@@ -209,7 +230,7 @@ public final class TtsAudioBridge {
                 } catch (RuntimeException exception) {
                     finish(playerId, player, "error");
                 }
-            });
+            }, () -> emit(playerId, "pause"));
         });
     }
 
@@ -238,6 +259,7 @@ public final class TtsAudioBridge {
     }
 
     public void shutdown() {
+        TtsPlaybackCoordinator.shared.unregisterStopListener(externalStopListener);
         if (Looper.myLooper() == Looper.getMainLooper()) {
             releaseAll();
         } else {
@@ -257,7 +279,8 @@ public final class TtsAudioBridge {
         players.put(playerId, player);
         if (autoPlay) {
             TtsPlaybackCoordinator.shared.request(playbackOwner(playerId),
-                    () -> preparePlayer(playerId, player, resolvedUrl, true));
+                    () -> preparePlayer(playerId, player, resolvedUrl, true),
+                    () -> finish(playerId, player, "ended"));
         } else {
             preparePlayer(playerId, player, resolvedUrl, false);
         }
