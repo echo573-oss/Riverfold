@@ -1,4 +1,5 @@
 """事务管家仅由本机指定，权限不随显示名、群聊或模型输出传递。"""
+import calendar
 import json
 import logging
 import os
@@ -18,6 +19,48 @@ _HAS_REPORT = "model_output!='' AND json_valid(model_output) AND json_extract(mo
 _REMINDER_INTENT = re.compile(
     r"提醒我|帮我.{0,16}提醒|(?:取消|撤销|不用再|别再).{0,16}提醒|提醒.{0,10}(?:取消|撤销|改|延|推迟|提前|挪)"
 )
+_CANCEL_NEGATION = re.compile(
+    r"(?<!要)(?:不要|别)(?:取消|撤销).{0,16}提醒|提醒(?:请|先|千万|可|一定|就)?(?:不要|别)(?:取消|撤销)(?:掉|吧|了)?(?:$|[，,。！!\s])"
+)
+_QUESTION_REMINDER = re.compile(
+    r"(?:有没有|是不是|怎么|哪些|会不会|会不).{0,10}提醒|提醒.{0,12}(?:了吗|没有|没)[?？]?|(?:会|能)提醒我吗"
+)
+_CN_DIGITS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_WEEKDAYS = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
+_PERIOD_DEFAULTS = {
+    "早上": (9, 0), "早晨": (9, 0), "清晨": (9, 0), "上午": (9, 0),
+    "今早": (9, 0), "今晨": (9, 0), "明早": (9, 0), "明晨": (9, 0),
+    "中午": (12, 0),
+    "下午": (14, 0), "午后": (14, 0),
+    "傍晚": (18, 0),
+    "晚上": (20, 0), "晚间": (20, 0), "夜里": (20, 0), "夜间": (20, 0),
+    "今晚": (20, 0), "今夜": (20, 0), "明晚": (20, 0),
+}
+_PM_PERIODS = {"下午", "午后", "傍晚", "晚上", "晚间", "夜里", "夜间", "今晚", "今夜", "明晚"}
+_AM_PERIODS = {"早上", "早晨", "清晨", "上午", "今早", "今晨", "明早", "明晨"}
+_DATE_RE = re.compile(
+    r"(?<!\d)(?P<y>\d{4})[-年/.](?P<m>\d{1,2})[-月/.](?P<d>\d{1,2})(?:[日号]|(?!\d))"
+    r"|(?P<rel_m>上个|上|每个|每|这个|本|下个|下)月(?P<rel_md>\d{1,2})[日号]"
+    r"|(?<!\d)(?P<md_m>\d{1,2})月(?P<md_d>\d{1,2})[日号]"
+    r"|(?<![一二两三四五六七八九十\d])(?P<off_n>[一二两三四五六七八九十]{1,3}|\d{1,3})\s*(?P<off_u>个月|个?(?:周|星期|礼拜)|天)后"
+    r"|(?P<wk_bad>上个|上|每个|每)?(?P<wk_mod>下个|下|这|本)?(?:周|星期|礼拜)(?P<wk_d>[一二三四五六日天])"
+    r"|(?P<day_word>大后天|后天|明天|明日|明早|明晨|明晚|今晚|今夜|今早|今晨|今天|今日)"
+)
+_CLOCK_RE = re.compile(
+    r"(?:(?P<period>凌晨|早上|早晨|清晨|上午|中午|下午|午后|傍晚|晚上|晚间|夜里|夜间|今晚|今夜|今早|今晨|明晚|明早|明晨)\s*)?"
+    r"(?:"
+    r"(?<!\d)(?P<ch>\d{1,2})[:：](?P<cm>\d{2})(?!\d)"
+    r"|(?<![一二两三四五六七八九十\d])(?P<zh>\d{1,2}|[零一二两三四五六七八九十]{1,3})\s*点"
+    r"(?:(?P<half>半)|(?P<q1>一刻)|(?P<q3>三刻)|(?P<zm_zero>零[一二三四五六七八九\d]|0\d)分?|(?P<zm_f>\d{1,2}|[一二三四五六七八九十]{1,3})分|(?P<zm2>[1-5]\d)(?!\d)|(?P<zhong>钟))?"
+    r")"
+)
+_PERIOD_RE = re.compile(
+    r"凌晨|早上|早晨|清晨|上午|中午|下午|午后|傍晚|晚上|晚间|夜里|夜间|今晚|今夜|今早|今晨|明晚|明早|明晨"
+)
+_GENERIC_TASK_WORDS = {
+    "提醒", "取消", "撤销", "更改", "改到", "改为", "改期", "推迟", "提前", "延期",
+    "看看", "要不要", "决定", "是否", "一下", "这个", "那个", "不要", "不用", "别再", "记得",
+}
 
 
 def actor():
@@ -46,7 +89,7 @@ def prompt(messages, active):
 按顺序每条本人消息返回一项，i为编号。两个结果独立，无值用空字符串。
 fact只截取当天已发生且明确陈述的生活事实原文（连续短句，勿含提醒要求），不写建议、研究资料、问题、假设、计划或转述。
 action仅当明确要求未来提醒填add，明确取消提醒填cancel，改期填move；取消订阅不等于取消提醒。task截取简短原文行动。
-at仅根据本人明确的日期和时分或明确相对天/周数加时分换算，格式YYYY-MM-DD HH:MM。缺时间或仅称续费前等不确定时留空，不猜。cancel不填时间。
+at仅根据本人明确的日期（含明天/后天/周几/几月几日/几天或几周或几个月后等）和可选时段或时分换算，格式YYYY-MM-DD HH:MM；只给日期未写时分按09:00（下午14:00、晚上20:00）。缺明确日期或仅称续费前等不确定时留空，不猜。cancel不填时间。
 move/cancel须唯一匹配提醒，target填已有ID或同批先前新增的编号字符串；不确定不操作。
 """ + json.dumps({"active": active, "messages": messages}, ensure_ascii=False)
 
@@ -58,28 +101,216 @@ async def active(db, room):
     return [dict(id=k, task=t, at=a) for k, t, a in rows]
 
 
+def _parse_cn_int(raw):
+    if raw.isdigit():
+        return int(raw)
+    if raw in _CN_DIGITS:
+        return _CN_DIGITS[raw]
+    if "十" in raw:
+        left, right = raw.split("十", 1)
+        if left and left not in _CN_DIGITS:
+            return None
+        if right and right not in _CN_DIGITS:
+            return None
+        return (_CN_DIGITS[left] if left else 1) * 10 + (_CN_DIGITS[right] if right else 0)
+    if len(raw) == 2 and raw[0] == "零" and raw[1] in _CN_DIGITS:
+        return _CN_DIGITS[raw[1]]
+    return None
+
+
+def _add_months(base, months):
+    total = (base.month - 1) + months
+    year = base.year + total // 12
+    month = total % 12 + 1
+    day = min(base.day, calendar.monthrange(year, month)[1])
+    return base.replace(year=year, month=month, day=day)
+
+
+def _extract_clocks(segment):
+    clocks = []
+    invalid = False
+    for m in _CLOCK_RE.finditer(segment):
+        period = m.group("period") or ""
+        if m.group("ch") is not None:
+            hour, minute = int(m.group("ch")), int(m.group("cm"))
+            if not (0 <= hour <= 23 and 0 <= minute <= 59):
+                invalid = True
+                continue
+        else:
+            zh = m.group("zh")
+            has_minute_or_unit = any(m.group(k) for k in ("half", "q1", "q3", "zm_zero", "zm_f", "zm2", "zhong"))
+            # 避开“早一点睡”“两点意见”“三点原因”等非时间用法。
+            if not period and not has_minute_or_unit and zh in ("一", "二", "两", "三"):
+                continue
+            hour = _parse_cn_int(zh)
+            if hour is None or not 0 <= hour <= 23:
+                invalid = True
+                continue
+            if m.group("half"):
+                minute = 30
+            elif m.group("q1"):
+                minute = 15
+            elif m.group("q3"):
+                minute = 45
+            elif m.group("zm_zero"):
+                raw_m = m.group("zm_zero").lstrip("0零") or "0"
+                minute = _parse_cn_int(raw_m)
+            elif m.group("zm_f"):
+                minute = _parse_cn_int(m.group("zm_f"))
+            elif m.group("zm2"):
+                minute = int(m.group("zm2"))
+            else:
+                minute = 0
+            if minute is None or not 0 <= minute <= 59:
+                invalid = True
+                continue
+        if period in _PM_PERIODS:
+            if hour == 0:
+                invalid = True
+                continue
+            if 1 <= hour <= 11:
+                hour += 12
+        elif period in _AM_PERIODS:
+            if hour >= 13:
+                invalid = True
+                continue
+        elif period == "中午":
+            if hour in (1, 2):
+                hour += 12
+            elif not 11 <= hour <= 14:
+                invalid = True
+                continue
+        elif period == "凌晨":
+            if hour == 12:
+                hour = 0
+            elif hour > 11:
+                invalid = True
+                continue
+        clocks.append((hour, minute, m.span()))
+    return clocks, invalid
+
+
+def _extract_dates(segment, base, has_time_hint):
+    dates = []
+    invalid = False
+    for m in _DATE_RE.finditer(segment):
+        try:
+            if m.group("y"):
+                day = datetime(int(m.group("y")), int(m.group("m")), int(m.group("d")))
+            elif m.group("rel_m"):
+                mod = m.group("rel_m")
+                if mod.startswith(("上", "每")):
+                    invalid = True
+                    continue
+                month = base.month + (1 if mod.startswith("下") else 0)
+                year = base.year + (1 if month > 12 else 0)
+                month = 1 if month > 12 else month
+                day = datetime(year, month, int(m.group("rel_md")))
+            elif m.group("md_m"):
+                month, dom = int(m.group("md_m")), int(m.group("md_d"))
+                year = base.year + (1 if (month, dom) < (base.month, base.day) else 0)
+                day = datetime(year, month, dom)
+            elif m.group("off_n"):
+                count = _parse_cn_int(m.group("off_n"))
+                if not count or count <= 0:
+                    invalid = True
+                    continue
+                unit = m.group("off_u")
+                if unit == "天":
+                    day = base + timedelta(days=count)
+                elif unit == "个月":
+                    day = _add_months(base, count)
+                else:
+                    day = base + timedelta(days=count * 7)
+            elif m.group("wk_d"):
+                if m.group("wk_bad"):
+                    invalid = True
+                    continue
+                target_wd = _WEEKDAYS[m.group("wk_d")]
+                mod = m.group("wk_mod") or ""
+                week_start = base - timedelta(days=base.weekday())
+                if mod.startswith("下"):
+                    day = week_start + timedelta(days=7 + target_wd)
+                elif mod in ("这", "本"):
+                    day = week_start + timedelta(days=target_wd)
+                else:
+                    day = base + timedelta(days=(target_wd - base.weekday()) % 7)
+            else:
+                word = m.group("day_word")
+                if word in ("今天", "今日"):
+                    # 裸“今天”（如“今天领到了优惠”）不当成提醒日期，须配有时段或具体时分。
+                    if not has_time_hint:
+                        continue
+                    offset = 0
+                elif word in ("今晚", "今夜", "今早", "今晨"):
+                    offset = 0
+                elif word in ("明天", "明日", "明早", "明晨", "明晚"):
+                    offset = 1
+                elif word == "后天":
+                    offset = 2
+                else:
+                    offset = 3
+                day = base + timedelta(days=offset)
+            dates.append((day.replace(hour=0, minute=0, second=0, microsecond=0), m.span()))
+        except (ValueError, OverflowError):
+            invalid = True
+    return dates, invalid
+
+
+def _is_pure_time_clause(clause):
+    stripped = _DATE_RE.sub("", clause)
+    stripped = _CLOCK_RE.sub("", stripped)
+    stripped = _PERIOD_RE.sub("", stripped)
+    stripped = re.sub(r"[\s在于到从左右前后]+", "", stripped)
+    return not stripped
+
+
+def _parse_segment(segment, base):
+    clocks, clock_invalid = _extract_clocks(segment)
+    periods = list(_PERIOD_RE.finditer(segment))
+    has_time_hint = bool(clocks or periods)
+    dates, date_invalid = _extract_dates(segment, base, has_time_hint)
+    if clock_invalid or date_invalid:
+        return None, "invalid"
+    if not dates:
+        return None, "missing_date"
+    if len(dates) > 1 or len(clocks) > 1:
+        return None, "ambiguous"
+    if clocks:
+        hour, minute, _ = clocks[0]
+    elif periods:
+        defaults = {_PERIOD_DEFAULTS.get(p.group(0)) for p in periods}
+        if None in defaults:
+            return None, "missing_time"
+        if len(defaults) > 1:
+            return None, "ambiguous"
+        hour, minute = next(iter(defaults))
+    else:
+        hour, minute = 9, 0
+    due = dates[0][0].replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return due.strftime("%Y-%m-%d %H:%M"), ""
+
+
+def _parse_time_detail(text, ts):
+    """解析本人给出的唯一日期和可选时段/时分；相对时间以原消息而非跑批时刻为准。"""
+    base = datetime.fromtimestamp(ts)
+    clauses = [c.strip() for c in re.split(r"[，,。；;\n]+", text) if c.strip()]
+    reminder_idx = [i for i, c in enumerate(clauses) if "提醒" in c]
+    if len(reminder_idx) == 1:
+        idx = reminder_idx[0]
+        parsed, reason = _parse_segment(clauses[idx], base)
+        if parsed or reason != "missing_date":
+            return parsed, reason
+        # 兼容“明天9点，提醒我xxx”这类逗号分隔的纯时间前句，但不误抓生活事实里的日期。
+        if idx > 0 and _is_pure_time_clause(clauses[idx - 1]):
+            return _parse_segment(clauses[idx - 1] + " " + clauses[idx], base)
+        return None, "missing_date"
+    return _parse_segment(text, base)
+
+
 def _parse_time(text, ts):
     """解析本人给出的唯一日期和时分；相对时间以原消息而非跑批时刻为准。"""
-    clocks = re.findall(r"(?<!\d)([01]?\d|2[0-3])[:：]([0-5]\d)(?!\d)", text)
-    dates = re.findall(r"(?<!\d)(\d{4})[-年/.](\d{1,2})[-月/.](\d{1,2})日?(?!\d)", text)
-    offsets = re.findall(r"(?<![一二两三四五六七八九十\d])([一二两三四五六七八九十]|\d{1,3})(天|周|星期)后", text)
-    if len(clocks) != 1 or len(dates) + len(offsets) != 1:
-        return None
-    base = datetime.fromtimestamp(ts)
-    try:
-        if dates:
-            day = datetime(*map(int, dates[0]))
-        else:
-            number, unit = offsets[0]
-            count = int(number) if number.isdigit() else "零一二三四五六七八九十".index(number.replace("两", "二"))
-            if count <= 0:
-                return None
-            day = base + timedelta(days=count * (1 if unit == "天" else 7))
-        hour, minute = map(int, clocks[0])
-        due = day.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        return due.strftime("%Y-%m-%d %H:%M")
-    except (ValueError, OverflowError):
-        return None
+    return _parse_time_detail(text, ts)[0]
 
 
 def verified_time(text, ts, at):
@@ -87,36 +318,96 @@ def verified_time(text, ts, at):
     return isinstance(at, str) and bool(at) and _parse_time(text, ts) == at
 
 
+def _task_grounded(task, text):
+    if not isinstance(task, str):
+        return False
+    task = task.strip()
+    if not 0 < len(task) <= 120 or re.search(r"[\r\n]", task):
+        return False
+    if task in text:
+        return True
+    task_chars = re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", task)
+    if len(task_chars) < 2:
+        return False
+    text_chars = set(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", text))
+    return sum(1 for ch in task_chars if ch in text_chars) / len(task_chars) >= 0.8
+
+
+_GENERIC_TASK_RE = re.compile("|".join(sorted(_GENERIC_TASK_WORDS, key=len, reverse=True)))
+
+
+def _best_task_anchor(task, text):
+    if task in text:
+        return task
+    cleaned = _GENERIC_TASK_RE.sub(" ", task)
+    best = ""
+    for token in re.findall(r"[\u4e00-\u9fffA-Za-z0-9]{2,}", cleaned):
+        n = len(token)
+        for length in range(n, 1, -1):
+            if length <= len(best):
+                break
+            for start in range(n - length + 1):
+                sub = token[start:start + length]
+                if sub in text:
+                    best = sub
+                    break
+    return best
+
+
+def _match_active(active_rows, text, target):
+    exact = [r for r in active_rows if r["task"] in text]
+    if exact:
+        if len(exact) == 1 and exact[0]["id"] == target:
+            return exact[0], exact[0]["task"]
+        return None, ""
+    anchors = [(r, _best_task_anchor(r["task"], text)) for r in active_rows]
+    hits = [(r, a) for r, a in anchors if a]
+    if len(hits) == 1 and hits[0][0]["id"] == target:
+        return hits[0]
+    return None, ""
+
+
 async def apply_action(db, job, item):
-    action, task, at = ((item.get(k) if item.get(k) is not None else "") for k in ("action", "task", "at"))
+    action, task = ((item.get(k) if item.get(k) is not None else "") for k in ("action", "task"))
     text, room = job["content"], job["parent_id"]
     if job["result"].get("locked"):
         return "none"
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
     if not action:
-        if _REMINDER_INTENT.search(text) and not re.search(r"不[用要]提醒|如果|假如|[?？]", text):
-            parsed = _parse_time(text, job["source_ts"])
+        if (_REMINDER_INTENT.search(text)
+                and not re.search(r"不[用要]提醒|如果|假如", text)
+                and not _QUESTION_REMINDER.search(text)):
+            parsed, reason = _parse_time_detail(text, job["source_ts"])
             if parsed and parsed <= now_str:
                 return "expired"
+            if reason:
+                job["result"]["reason"] = reason
             return "unconfirmed"
         return "none"
-    if action not in ("add", "move", "cancel") or "提醒" not in text or re.search(r"假如|如果|不要取消|别取消|[?？]", text):
+    if (action not in ("add", "move", "cancel")
+            or "提醒" not in text
+            or re.search(r"假如|如果", text)
+            or _CANCEL_NEGATION.search(text)
+            or _QUESTION_REMINDER.search(text)):
         return "unconfirmed"
+    at = ""
     if action != "cancel":
-        parsed = _parse_time(text, job["source_ts"])
+        parsed, reason = _parse_time_detail(text, job["source_ts"])
         if not parsed:
+            job["result"]["reason"] = reason
             return "unconfirmed"
-        if not at and parsed <= now_str:
+        if parsed <= now_str:
             return "expired"
-        if not isinstance(at, str) or parsed != at:
-            return "unconfirmed"
-        if at <= now_str:
-            return "expired"
+        # 以原消息确定性解析出的时间为准，避免模型算错相对日期或留空导致误拒。
+        item["at"] = parsed
+        at = parsed
     if action == "add":
         if re.search(r"取消.{0,20}提醒|不[要用]提醒|提醒.{0,6}(?:改到|改为|延期)", text):
             return "unconfirmed"
-        if not isinstance(task, str) or not 0 < len(task.strip()) <= 120 or task not in text:
+        if not _task_grounded(task, text):
             return "unconfirmed"
+        task = task.strip()
+        item["task"] = task
         cursor = await db.execute(
             "INSERT INTO schedules(id,type,trigger_at,content,created_at,status,origin,origin_room_id) "
             "SELECT ?,'steward',?,?,?,'active',?,? WHERE NOT EXISTS "
@@ -124,16 +415,18 @@ async def apply_action(db, job, item):
             "AND origin_room_id=? AND trigger_at=? AND content=?)",
             (job["source_id"], at, task, time.time(), actor(), room, actor(), room, at, task))
         return "added" if cursor.rowcount else "duplicate"
-    matches = [r for r in await active(db, room) if r["task"] in text]
-    if len(matches) != 1 or matches[0]["id"] != item.get("target"):
+    chosen, anchor = _match_active(await active(db, room), text, item.get("target"))
+    if not chosen:
+        job["result"]["reason"] = "ambiguous_target"
         return "unconfirmed"
-    sid = matches[0]["id"]
-    item["task"] = matches[0]["task"]
+    sid = chosen["id"]
+    item["task"] = chosen["task"]
     # 事项本身可以叫「决定是否取消会员」；只有事项之外的明确操作词才是对提醒的指令。
-    before, _, after = text.rpartition(matches[0]["task"])
+    before, _, after = text.rpartition(anchor)
     instruction = before + "事项" + after
     if action == "cancel" and re.search(
-            r"(?:取消|撤销|不用再|别再).*提醒|提醒(?:请|帮我|给我|可以|先|直接|就)?(?:取消|撤销)", instruction):
+            r"(?:取消|撤销|不用再|别再).*提醒|提醒(?:请|帮我|给我|可以|先|直接|就)?(?:取消|撤销)(?:掉|吧|了)?(?:$|[，,。！!\s])",
+            instruction):
         from schedule_history import finish_schedule
         await finish_schedule(db, sid, "cancelled")
         return "cancelled"
@@ -194,8 +487,9 @@ async def edit(db, msg, content):
 def feedback(job, result):
     item = result.get("item", {})
     state = result.get("reminder")
+    reason = result.get("reason", "")
     task = item.get("task")
-    label = task if isinstance(task, str) and task and task in job["content"] else job["content"][:32]
+    label = task.strip() if _task_grounded(task, job["content"]) else job["content"][:32]
     lines = []
     if state in ("added", "moved"):
         lines.append(f"{'已设置' if state == 'added' else '已改期'}：{item['at']} · {label}")
@@ -207,8 +501,16 @@ def feedback(job, result):
     elif state == "unconfirmed":
         if item.get("action") == "cancel":
             lines.append("未取消提醒，请补充要取消的提醒事项：" + label)
+        elif reason == "ambiguous":
+            lines.append("未设置或更改提醒，消息里包含多个时间，请补充唯一明确的日期或时间：" + label)
+        elif reason == "invalid":
+            lines.append("未设置或更改提醒，日期或时间无效，请补充有效日期（如“明天”“1月5日”“3天后”）：" + label)
+        elif reason == "missing_time":
+            lines.append("未设置或更改提醒，请补充具体几点：" + label)
+        elif reason == "ambiguous_target":
+            lines.append("未更改提醒，请补充更具体的事项名称以匹配已有提醒：" + label)
         else:
-            lines.append("未设置或更改提醒，请补充明确的事项、日期和时分：" + label)
+            lines.append("未设置或更改提醒，请补充明确日期（如“明天”“1月5日”“下周五”“3天后”，时分可省略）：" + label)
     elif state == "duplicate":
         lines.append("已有相同提醒，未重复设置：" + label)
     return lines

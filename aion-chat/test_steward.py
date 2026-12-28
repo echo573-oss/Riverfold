@@ -522,3 +522,107 @@ class StewardTests(_DirectCase):
             await db.commit()
         replayed = await recent_steward_reminders(Response())
         self.assertEqual(replayed, [dict(id="cm_due_100", room_id=self.man, sender="system")])
+
+    def test_natural_time_parser_and_safety_boundaries(self):
+        # 基准时间：2026-12-28 10:00（周一）
+        base_ts = datetime(2026, 12, 28, 10, 0).timestamp()
+        cases = {
+            "明天提醒我看看要不要取消续订": "2026-12-29 09:00",
+            "后天下午提醒我拿快递": "2026-12-30 14:00",
+            "大后天晚上8点半提醒我吃药": "2026-12-31 20:30",
+            "明晚8点提醒我取消续订": "2026-12-29 20:00",
+            "明早7点零5分提醒我出门": "2026-12-29 07:05",
+            "今晚提醒我复盘": "2026-12-28 20:00",
+            "今天下午3点一刻提醒我开会": "2026-12-28 15:15",
+            "今天中午1点提醒我回电话": "2026-12-28 13:00",
+            "明天9点00分提醒我打卡": "2026-12-29 09:00",
+            "明天9点30提醒我打卡": "2026-12-29 09:30",
+            "明天晚上20点提醒我交报告": "2026-12-29 20:00",
+            "明天凌晨2点提醒我抢票": "2026-12-29 02:00",
+            "周五下午2点提醒我写周报": "2027-01-01 14:00",
+            "下周一提醒我交房租": "2027-01-04 09:00",
+            "下礼拜三傍晚提醒我取衣服": "2027-01-06 18:00",
+            "12月30号提醒我续费": "2026-12-30 09:00",
+            "1月5日晚上8点提醒我取消续订": "2027-01-05 20:00",
+            "下个月10号提醒我还款": "2027-01-10 09:00",
+            "2027年1月15日10点提醒我体检": "2027-01-15 10:00",
+            "1个月后提醒我复查": "2027-01-28 09:00",
+            "2个星期后提醒我换滤芯": "2027-01-11 09:00",
+            "十五天后提醒我交费": "2027-01-12 09:00",
+            "今天领到了优惠，明天提醒我看看要不要取消续订": "2026-12-29 09:00",
+            "2026-12-28领了会员，1月5号晚上8点提醒我取消续订": "2027-01-05 20:00",
+            "明天9点，提醒我看看要不要取消续订": "2026-12-29 09:00",
+            "明天提醒我早一点睡觉": "2026-12-29 09:00",
+            "明天提醒我整理两点意见": "2026-12-29 09:00",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(steward._parse_time(text, base_ts), expected)
+
+        # 月底加月截断：2027-01-31 + 1个月 -> 2027-02-28
+        jan31 = datetime(2027, 1, 31, 10, 0).timestamp()
+        self.assertEqual(steward._parse_time("1个月后提醒我复查", jan31), "2027-02-28 09:00")
+
+        rejected = {
+            "今天领到了优惠，续费前提醒我取消": "missing_date",
+            "今天领到了优惠，提醒我看看要不要取消续订": "missing_date",
+            "2026-12-28领到了优惠，提醒我取消": "missing_date",
+            "明天或后天提醒我交水费": "ambiguous",
+            "明天9点或10点提醒我开会": "ambiguous",
+            "明天早上或晚上提醒我吃药": "ambiguous",
+            "明天凌晨提醒我": "missing_time",
+            "每周五提醒我交周报": "invalid",
+            "上周五提醒我交周报": "invalid",
+            "每月5号提醒我交房租": "invalid",
+            "明天25点提醒我": "invalid",
+            "明天9点65分提醒我": "invalid",
+            "明天上午20点提醒我": "invalid",
+        }
+        for text, expected_reason in rejected.items():
+            with self.subTest(rejected=text):
+                parsed, reason = steward._parse_time_detail(text, base_ts)
+                self.assertIsNone(parsed)
+                self.assertEqual(reason, expected_reason)
+
+    async def test_natural_reminder_workflow_and_keyword_matching(self):
+        # 1) 口语日期 + 省略时分 + 事项末尾问号 + 模型算错时间与微调语序，仍以确定性时间入库。
+        tomorrow_0900 = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d 09:00")
+        day2_2000 = (datetime.now() + timedelta(days=2)).strftime("%Y-%m-%d 20:00")
+        await self.send(self.man, "今天领到了优惠，明天提醒我看看要不要取消续订？", record_only=True)
+        await self.send(self.man, "明天9点会提醒我吗？", record_only=True)
+        await self.batch([
+            dict(i=0, fact="今天领到了优惠", action="add", task="看要不要取消续订", at="2099-01-01 00:00"),
+            dict(i=1, action="add", task="提醒我", at=tomorrow_0900),
+        ])
+        rows = await self.rows("SELECT id,content,trigger_at FROM schedules WHERE status='active'")
+        self.assertEqual([(r[1], r[2]) for r in rows], [("看要不要取消续订", tomorrow_0900)])
+        sid = rows[0][0]
+
+        # 2) 不必背出完整事项名，用唯一关键词即可改期与取消。
+        await self.send(self.man, "把续订的提醒改到后天晚上8点", record_only=True)
+        await self.batch([dict(i=0, action="move", target=sid, at="")])
+        self.assertEqual(
+            [tuple(r) for r in await self.rows("SELECT content,trigger_at FROM schedules WHERE status='active'")],
+            [("看要不要取消续订", day2_2000)],
+        )
+        await self.send(self.man, "取消续订的提醒", record_only=True)
+        await self.batch([dict(i=0, action="cancel", target=sid)])
+        self.assertEqual(await self.rows("SELECT id FROM schedules WHERE status='active'"), [])
+
+        # 3) 多条提醒含相同关键词时必须拒绝模糊取消；“提醒取消XX”不误删已有提醒。
+        await self.send(self.man, "后天提醒我视频会员续订", record_only=True)
+        await self.send(self.man, "大后天提醒我云盘续订", record_only=True)
+        await self.batch([
+            dict(i=0, action="add", task="视频会员续订", at=""),
+            dict(i=1, action="add", task="云盘续订", at=""),
+        ])
+        ids = dict(await self.rows("SELECT content,id FROM schedules WHERE status='active'"))
+        await self.send(self.man, "取消续订的提醒", record_only=True)
+        await self.send(self.man, "下个月续费前提醒取消云盘续订", record_only=True)
+        await self.send(self.man, "不要取消云盘续订的提醒", record_only=True)
+        await self.batch([
+            dict(i=0, action="cancel", target=ids["视频会员续订"]),
+            dict(i=1, action="cancel", target=ids["云盘续订"]),
+            dict(i=2, action="cancel", target=ids["云盘续订"]),
+        ])
+        self.assertEqual(len(await self.rows("SELECT id FROM schedules WHERE status='active'")), 2)
