@@ -1239,3 +1239,31 @@ test('reading companion skips resident direct and expanded rooms when selecting 
   assert.equal(ctx.replyConnorRoomId, 'lumi');
   assert.equal(ctx.replyGroupRoomId, 'grp');
 });
+
+test('steward life memory shortcut lives in sidebar shortcuts and toggles with steward access', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'static', 'chatroom.html'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'static', 'chatroom.css'), 'utf8');
+  assert.doesNotMatch(html, /id="fieldStewardLife"/);
+  assert.match(html, /id="chatroomShortcutsBody"[\s\S]*?<button[^>]*id="crStewardLifeShortcut"[^>]*hidden[^>]*onclick="crOpenStewardLife\(\)"[^>]*>[\s\S]*?<span>生活记忆<\/span><\/button>/);
+  assert.match(css, /\.sidebar-shortcut-grid > button\[hidden\]\s*\{\s*display:\s*none;\s*\}/);
+
+  const nodes = {
+    stewardMode: { hidden: true, textContent: '', title: '', setAttribute() {} },
+    crStewardLifeShortcut: { hidden: true },
+    fieldResidentDigest: { hidden: true },
+    residentDigestBtn: { disabled: false, textContent: '' },
+  };
+  const ctx = {
+    currentRoom: { ...DIRECT, steward: true },
+    crPendingResidentDigests: new Set(),
+    crRoomAccess: room => (room?.steward ? 'chat' : 'full'),
+    localStorage: { getItem: () => 'ask' },
+    document: { body: { dataset: {} }, getElementById: id => nodes[id] || null },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(block('function crRecordOnly', 'let activeTab ='), ctx);
+  ctx.crApplyRoomAccess(ctx.currentRoom);
+  assert.equal(nodes.crStewardLifeShortcut.hidden, false);
+  ctx.crApplyRoomAccess({ id: 'd', type: 'connor_1v1' });
+  assert.equal(nodes.crStewardLifeShortcut.hidden, true);
+});

@@ -3312,8 +3312,8 @@ function crApplyRoomAccess(room = currentRoom) {
     mode.title = crRecordOnly() ? '切换到问管家' : '切换到记一笔';
   }
   document.body.dataset.roomAccess = crRoomAccess(room);
-  const lifeField = document.getElementById('fieldStewardLife');
-  if (lifeField) lifeField.hidden = !room?.steward;
+  const lifeShortcut = document.getElementById('crStewardLifeShortcut');
+  if (lifeShortcut) lifeShortcut.hidden = !room?.steward;
   const digestField = document.getElementById('fieldResidentDigest');
   if (digestField) {
     const actor = room?.resident_direct?.id;
@@ -6970,7 +6970,6 @@ async function triggerDigest() {
 
 function crOpenStewardLife() {
   if (!currentRoom?.steward) return;
-  closeSettings();
   openMemory(true);
 }
 

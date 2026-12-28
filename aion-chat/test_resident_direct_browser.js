@@ -488,9 +488,14 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       assert.match(await page.locator('[data-msg-id="cm_steward_2"]').innerText(), /后续一条记录/);
 
       await page.evaluate(() => openSettings());
-      const lifeEntry = page.locator('#fieldStewardLife button');
-      await lifeEntry.waitFor();
+      assert.equal(await page.locator('#fieldStewardLife').count(), 0);
       assert.equal(await page.locator('#residentDigestBtn').isVisible(), false);
+      await page.evaluate(() => closeSettings());
+      if (width <= 768) await page.evaluate(() => openSidebar());
+      const shortcutsToggle = page.locator('[data-wtoc-toggle="shortcuts"]');
+      if (await shortcutsToggle.getAttribute('aria-expanded') !== 'true') await shortcutsToggle.click();
+      const lifeEntry = page.locator('#crStewardLifeShortcut');
+      await lifeEntry.waitFor({ state: 'visible' });
       await lifeEntry.click();
       await page.waitForURL('**/life-memory?*');
       await page.getByRole('button', { name: '个人偏好', exact: true }).click();
@@ -513,6 +518,8 @@ test('新居民单聊在真实页面上按名字头像显示、只开放聊天�
       await page.waitForFunction(() => currentRoom?.id === 'm');
       await mode.waitFor();
       await page.evaluate(() => selectRoom('d'));
+      if (width <= 768) await page.evaluate(() => openSidebar());
+      if (await shortcutsToggle.getAttribute('aria-expanded') !== 'true') await shortcutsToggle.click();
       assert.equal(await mode.isVisible(), false);
       assert.equal(await lifeEntry.isVisible(), false);
       await page.close();

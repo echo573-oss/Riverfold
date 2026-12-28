@@ -2650,7 +2650,7 @@ body[data-chatroom-surface="lumi"] [data-room-surface="group"],
 body:not(.peer-dm-surface) [data-peer-only],
 body.peer-dm-surface [data-peer-hide],
 body[data-room-access="chat"] [data-full-access-only],
-body.peer-dm-surface :is(#roomTitle, #headerActions, #crSysLogBtn, #crStarredShortcut),
+body.peer-dm-surface :is(#roomTitle, #headerActions, #crSysLogBtn, #crStarredShortcut, #crStewardLifeShortcut),
 #peerDmRoomList [hidden] { display: none; }
 /* 普通聊天输入区会用内联 display 显示；旁观时仍要完整隐藏。 */
 body.peer-dm-surface #chatArea > :not(.chat-header, #peerDmRoom) { display: none !important; }
@@ -3684,7 +3684,12 @@ body[data-theme="light"] .toast {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.sidebar-shortcut-grid > button:last-child:nth-child(odd) {
+.sidebar-shortcut-grid > button[hidden] {
+  display: none;
+}
+.sidebar-shortcut-grid > button:last-child:nth-child(odd),
+.sidebar-shortcut-grid > button:nth-child(odd):has(+ #crStewardLifeShortcut[hidden]),
+#crStewardLifeShortcut {
   grid-column: 1 / -1;
 }
 .sidebar-nav-icon {
