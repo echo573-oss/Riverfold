@@ -1,13 +1,13 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-page-theme="subpage">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>工具与能力</title>
-<link rel="stylesheet" href="/static/common.css?v=20261228-a340d0">
+<link rel="stylesheet" href="/static/common.css?v=20261228-69f712">
 <link rel="manifest" href="/manifest.json">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="theme-color" content="#ff8359">
+<meta name="theme-color" content="#f6f1e7">
 <style>
 .capabilities-page {
   max-width: 920px;
@@ -15,9 +15,9 @@
 .cap-toolbar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
-  padding: 12px 0 16px;
+  padding: 6px 0 16px;
 }
 .cap-summary {
   flex: 1;
@@ -27,31 +27,37 @@
 }
 .cap-action {
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface2);
+  border-radius: 10px;
+  background: var(--surface);
   color: var(--text);
-  padding: 8px 12px;
+  min-height: 36px;
+  padding: 6px 12px;
   font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  transition: background .15s ease, border-color .15s ease;
 }
 .cap-action:hover {
-  border-color: var(--accent);
+  background: var(--surface2);
+  border-color: var(--border-strong);
 }
 .cap-groups {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 22px;
   padding-bottom: 40px;
 }
 .cap-group {
-  border-top: 1px solid var(--border);
-  padding-top: 12px;
+  padding-top: 2px;
 }
 .cap-group-title {
   margin: 0 0 10px;
-  color: var(--text);
-  font-size: 15px;
-  font-weight: 700;
+  color: var(--text2);
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: .02em;
 }
 .cap-list {
   display: grid;
@@ -61,12 +67,12 @@
 .cap-row {
   min-width: 0;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 14px;
   background: var(--surface);
-  padding: 12px;
+  padding: 14px 15px;
   display: grid;
   grid-template-columns: 1fr auto;
-  gap: 10px;
+  gap: 12px;
   align-items: start;
 }
 .cap-main {
@@ -80,36 +86,37 @@
 }
 .cap-name {
   color: var(--text);
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 14.5px;
+  font-weight: 650;
   line-height: 1.35;
 }
 .cap-status {
   border-radius: 999px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   font-size: 11px;
+  font-weight: 600;
   line-height: 1.5;
   background: var(--surface2);
   color: var(--text2);
 }
 .cap-status.on {
-  color: #fff;
-  background: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 .cap-status.wait {
-  color: #8a5a00;
-  background: #fff0bf;
+  color: var(--warn);
+  background: var(--warn-soft);
 }
 .cap-desc {
   margin-top: 6px;
   color: var(--text2);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 12.5px;
+  line-height: 1.55;
 }
 .cap-note {
-  margin-top: 4px;
+  margin-top: 5px;
   color: var(--text3);
-  font-size: 11px;
+  font-size: 11.5px;
   line-height: 1.45;
 }
 .cap-empty {
@@ -120,16 +127,20 @@
 }
 .proactive-card {
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 14px;
   background: var(--surface);
-  margin-bottom: 16px;
+  margin-bottom: 14px;
   overflow: hidden;
 }
 .proactive-card-title {
-  padding: 11px 12px;
-  font-size: 14px;
-  font-weight: 700;
-  border-bottom: 1px solid var(--border);
+  padding: 13px 15px;
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--text);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+}
+details.proactive-card:not([open]) .proactive-card-title {
+  border-bottom-color: transparent;
 }
 .proactive-role-row {
   display: grid;
@@ -287,8 +298,8 @@
 
 <script src="/static/cacl.js?v=20261214-7e878f"></script>
 <script src="/static/external-widget-bridge.js?v=20261226-b92766"></script>
-<script src="/static/theme.js?v=20261228-f2be6f"></script>
-<script src="/static/common.js?v=20261228-1fac7b"></script>
+<script src="/static/theme.js?v=20261228-7ee879"></script>
+<script src="/static/common.js?v=20261228-0a26cc"></script>
 <script>
 let capabilityPayload = null;
 let capabilityBusy = false;

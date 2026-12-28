@@ -8,7 +8,7 @@
   padding: 24px 26px 20px;
   border: 1px solid var(--border-strong, var(--border, rgba(160, 140, 150, 0.32)));
   border-radius: 20px;
-  background: var(--surface, #fffaf6);
+  background: var(--dialog-bg, var(--surface, #fffaf6));
   color: var(--text, #382618);
   box-shadow: var(--dialog-shadow, 0 22px 72px rgba(10, 12, 28, 0.34));
   backdrop-filter: blur(22px) saturate(1.14);

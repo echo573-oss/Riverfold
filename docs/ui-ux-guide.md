@@ -17,13 +17,13 @@
 
 统一基础零件，不统一设计作品：普通子页默认获得温和克制的双主题审美底线；日常生活页与重点体验页保留独立艺术表达。
 
-- **三类主题职责划分（禁止混用）**：
-  1. **普通子页默认审美基准（新增子页必选）**：在 `<html>` 声明 `data-page-theme="subpage"`，加载 `common.css` + `theme.js`（需要确认/提示/输入弹窗时加 `aion-dialog.css` + `aion-dialog.js`）。浅色保持暖米白居家感，深色自动继承 `theme.css` 中 `:root[data-page-theme="subpage"][data-theme="dark"]` 定义的低饱和暖炭石色与柔和灰绿主色（含背景、顶栏、输入框、列表、滚动条、Toast、状态栏 `theme-color` 与 `aion-dialog` 弹窗背景），**无需每页重复手写深色修补逻辑**。
+- **三类主题职责划分（禁止混用；浅色为主力体验）**：
+  1. **普通子页默认审美基准（新增与治理子页必选）**：在 `<html>` 声明 `data-page-theme="subpage"`，加载 `common.css` + `theme.js`（或 `common.js`，需要确认/提示/输入弹窗时加 `aion-dialog.css` + `aion-dialog.js`）。**浅色模式是日常主力体验**：`common.css` 中 `:root[data-page-theme="subpage"]` 提供温润暖米纸底（`#f6f1e7` / `#fffcf6` / `#efeae0`）、清晰暖墨文字与柔和灰绿主色（`#496253`），避免浅色背景白字（如旧 `#ff8359` 橙底白字）、过淡辅助字、默认蓝链与冷蓝卡片；深色模式由 `theme.css` 同名选择器承接暖炭石色，满足基本可读性与协调即可，不再单独投入精力精修深色配色。
   2. **聊天 / 剧场历史星空主题与未迁移旧页**：`theme.css` 无 `data-page-theme="subpage"` 时的默认深蓝星空（`#050923` + `#8e6cff`）仅保留给聊天页、剧场与未迁移历史页面，**严禁**让新增普通子页直接裸吃这套紫蓝夜空色板，也不顺手批量迁移无关旧页。
-  3. **独立艺术设计页**：如寄往以后（`aion-chat/static/future-art/`）、日记（`diary-paper.css`）、手账（`journal.css`）等拥有独立视觉语言，继续保留，不强行收编。
+  3. **独立艺术设计页**：如主页、寄往以后（`aion-chat/static/future-art/`）、日记（`diary-paper.css`）、手账（`journal.css`）等拥有独立视觉语言，继续保留，不纳入普通子页统一治理。
 - **严禁**引入通用后台管理系统风、冷冰冰的 SaaS 表格表单风、过密的横线/方框套娃，或 AI 模板味（紫蓝霓虹渐变、无意义数据角标）。
 - **主题与皮肤变量（必须使用，禁止硬编码前景色/背景色）**：
-  - 基础色板与控件变量（`common.css` + `theme.css`）：`--bg`、`--surface`、`--surface2`、`--surface3`、`--border`、`--border-strong`、`--text`、`--text2`、`--text3`、`--accent`（文字/链接/激活态/聚焦描边）、`--accent-solid`（实心主按钮与开关填充，配合 `--accent-contrast` 保底深浅双主题对比度；浅色未覆写时自然回退 `--accent`）、`--danger`、`--danger-solid`、`--dialog-bg`、`--dialog-backdrop`、`--dialog-shadow`。
+  - 基础色板与控件变量（`common.css` + `theme.css`）：`--bg`、`--surface`、`--surface2`、`--surface3`、`--border`、`--border-strong`、`--text`、`--text2`、`--text3`、`--accent`（文字/链接/激活态/聚焦描边）、`--accent-solid`（实心主按钮与开关填充，配合 `--accent-contrast` 保底深浅双主题对比度）、`--accent-soft`（温和浅底状态胶囊/选中态）、`--danger`、`--danger-solid`、`--danger-soft`、`--warn`、`--warn-soft`、`--soft-shadow`、`--dialog-bg`、`--dialog-backdrop`、`--dialog-shadow`。
   - 聊天/剧场双主题（`aion-chat/static/chat-day-glass.css`、`aion-chat/static/theme.css`）：`--user-bg`、`--ai-bg`、`--glass-panel`、`--glass-popup`、`--glass-shadow`、`--soft-shadow`；通过 `data-theme="light" | "dark"` 与 `window.AionTheme` 切换。
   - 自定义皮肤（`aion-chat/static/skin-loader.js`）：壁纸通过 `--aion-skin-*` 注入，聊天区浮层与卡片须使用语义变量或半透明磨砂底色，确保换壁纸后文字依然清晰可读。
 - **已有共享组件与交互参考**：
@@ -76,7 +76,7 @@
    - 保持 HTML / CSS / JS 分离；涉及聊天界面改动时，成对检查私聊（`chat.*`）与聊天室（`chatroom.*`）是否需要同步。
    - 修改 `static/` 下任何 JS / CSS 后，按 `AGENTS.md` 同步更新引用处的 `?v=` 版本号（及 Android 本地副本）。
 3. **交付前（真实渲染自审）**
-   - **审美自审（新增或大改用户可见页面/弹窗必做）**：用合成数据完成**桌面宽屏 + 手机窄屏（390px）× 浅色 + 深色**实际渲染截图自查，并覆盖本次新增的重要弹窗状态（按需复用 `scripts/device-visual/page-shot.js`，不进日常测试门禁）。重点核查：无非预期紫蓝色残留、无过密横线/边框、文字与按钮对比度清晰、无横向溢出、交互闭环完整（无裸样式、无工程腔文案、热区够大、浮层可正常关闭）。纯后端改动与微小文案调整不执行此步骤。
+   - **审美自审（新增或大改用户可见页面/弹窗必做）**：用合成数据完成**浅色模式重点验收（桌面宽屏 + 手机窄屏 390px + 典型弹窗），深色模式做必要回归核查**（按需复用 `scripts/device-visual/page-shot.js`，不进日常测试门禁）。重点核查：浅色背景与文字/按钮对比度清晰（无浅底白字、无默认蓝链）、无过密横线/边框与冷蓝/紫橙渐变模板味、深色无非预期紫蓝残留、窄屏无溢出、交互闭环完整。纯后端改动与微小文案调整不执行此步骤。
    - **视觉回归（仅改聊天页共享 CSS 或拆合样式时按需）**：用 `scripts/device-visual/` 的聊天页视觉回归工具做改动前后对照（浏览器计算样式 + 截图，Find N3 真机内外屏），用法与判读见该目录 `README.md`；不进日常快测与发布门禁。
 
 ---

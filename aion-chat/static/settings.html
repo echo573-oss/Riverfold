@@ -1,97 +1,110 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-page-theme="subpage">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>设置</title>
-<link rel="stylesheet" href="/static/common.css?v=20261228-a340d0">
+<link rel="stylesheet" href="/static/common.css?v=20261228-69f712">
 <link rel="stylesheet" href="/static/image-anchors.css?v=20261127-c2ade2">
-<link rel="stylesheet" href="/static/resident-admin-settings.css?v=20261224-4b931e">
+<link rel="stylesheet" href="/static/resident-admin-settings.css?v=20261228-c9da66">
 <script src="/static/skin-loader.js?v=20261114-83815b"></script>
 <script src="/static/home-style.js?v=20261205-719f7d"></script>
 <link rel="manifest" href="/manifest.json">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="theme-color" content="#ff8359">
+<meta name="theme-color" content="#f6f1e7">
 <style>
 .settings-page.sub-page {
-  max-width: none;
+  max-width: 920px;
   width: 100%;
-  margin: 0;
+  margin: 0 auto;
 }
 .settings-content {
   max-width: none;
   width: 100%;
   margin: 0;
-  padding-left: clamp(16px, 3vw, 28px);
-  padding-right: clamp(16px, 3vw, 28px);
-  padding-bottom: 120px;
+  padding: 12px clamp(14px, 3vw, 24px) 112px;
 }
 .settings-dock {
   position: fixed;
   left: 50%;
-  bottom: 14px;
+  bottom: max(12px, env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   z-index: 100;
-  width: min(760px, calc(100vw - 32px));
-  padding: 9px;
-  border: 1px solid rgba(255,255,255,0.1);
-  border-radius: 999px;
-  background: rgba(10,12,34,.9);
-  box-shadow: 0 18px 44px rgba(0,0,0,.36);
+  width: min(680px, calc(100vw - 24px));
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  box-shadow: var(--soft-shadow);
   backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   display: flex;
   align-items: center;
   justify-content: center;
 }
 .dock-actions {
   display: flex;
-  gap: 9px;
+  gap: 8px;
   width: 100%;
 }
 .action-btn {
-  border: 1px solid rgba(255,255,255,.14);
-  border-radius: 999px;
-  padding: 10px 16px;
-  color: #fff;
+  border: 1px solid var(--border-strong);
+  border-radius: 11px;
+  min-height: 40px;
+  padding: 8px 16px;
+  color: var(--text);
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: .01em;
   cursor: pointer;
-  background: rgba(255,255,255,.07);
-  transition: transform .15s ease, box-shadow .15s ease, background .15s ease;
+  background: var(--surface);
+  transition: background .15s ease, border-color .15s ease, opacity .15s ease;
 }
 .settings-dock .action-btn {
   flex: 1;
 }
 .action-btn:hover {
-  transform: translateY(-1px);
-  background: rgba(255,255,255,.11);
+  background: var(--surface2);
 }
 .action-btn.primary {
-  border-color: rgba(255,255,255,.25);
-  background: linear-gradient(135deg, #8b5cf6, #ff8359);
-  box-shadow: 0 10px 26px rgba(139,92,246,.26);
+  border-color: transparent;
+  background: var(--accent-solid);
+  color: var(--accent-contrast);
+  box-shadow: none;
+}
+.action-btn.primary:hover {
+  background: var(--accent-solid);
+  opacity: .9;
 }
 .action-btn.secondary {
-  color: rgba(255,255,255,.78);
+  color: var(--text);
+  background: var(--surface2);
+  border-color: var(--border);
+}
+.action-btn.secondary:hover {
+  background: var(--surface3);
 }
 .action-btn.add {
-  padding: 9px 14px;
-  background: rgba(139,92,246,.18);
-  border-color: rgba(139,92,246,.32);
+  padding: 8px 14px;
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--accent);
+}
+.action-btn.add:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .settings-card {
   margin: 12px 0;
-  border: 1px solid rgba(255,255,255,0.09);
-  border-radius: 18px;
-  background: rgba(255,255,255,0.045);
-  box-shadow: 0 12px 36px rgba(0,0,0,0.16);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--soft-shadow);
   overflow: hidden;
 }
 .settings-card summary {
   cursor: pointer;
   list-style: none;
-  padding: 16px 18px;
+  padding: 15px 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -106,25 +119,27 @@
   min-width: 0;
 }
 .summary-title strong {
-  color: #fff;
-  font-size: 16px;
+  color: var(--text);
+  font-size: 15.5px;
+  font-weight: 650;
   letter-spacing: .01em;
 }
 .summary-title span {
-  color: rgba(255,255,255,0.56);
-  font-size: 12px;
-  line-height: 1.4;
+  color: var(--text2);
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 .summary-chevron {
-  color: rgba(255,255,255,0.55);
+  color: var(--text3);
+  font-size: 18px;
   transition: transform .18s ease;
 }
 .settings-card[open] .summary-chevron { transform: rotate(90deg); }
 .transport-settings-card {
-  margin-top: 28px;
+  margin-top: 22px;
 }
 .transport-settings-card .summary-title strong {
-  color: #ffad8c;
+  color: var(--accent);
 }
 .card-body {
   padding: 0 18px 18px;
@@ -144,8 +159,8 @@
   gap: 12px;
 }
 .tts-loudness-heading output { font-weight: 700; white-space: nowrap; }
-#ttsLoudnessInput { width: 100%; min-height: 44px; margin: 4px 0; accent-color: var(--accent, #ff8359); }
-.tts-loudness-scale { font-size: 12px; opacity: .65; }
+#ttsLoudnessInput { width: 100%; min-height: 44px; margin: 4px 0; accent-color: var(--accent); }
+.tts-loudness-scale { font-size: 12px; color: var(--text3); }
 .field {
   min-width: 0;
 }
@@ -161,24 +176,24 @@
 }
 .hint {
   margin: 0 0 12px 0;
-  color: rgba(255,255,255,0.58);
-  font-size: 12px;
+  color: var(--text2);
+  font-size: 12.5px;
   line-height: 1.55;
 }
 .sub-block {
-  border: 1px solid rgba(255,255,255,0.08);
-  border-radius: 15px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
   padding: 14px;
-  background: rgba(0,0,0,0.12);
+  background: var(--bg);
 }
 .sub-block + .sub-block {
   margin-top: 12px;
 }
 .sub-title {
   margin: 0 0 6px;
-  color: #ffad8c;
+  color: var(--accent);
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 650;
 }
 .route-list {
   display: flex;
@@ -186,10 +201,10 @@
   gap: 12px;
 }
 .route-card {
-  border: 1px solid rgba(255,255,255,0.09);
-  border-radius: 16px;
-  padding: 10px;
-  background: rgba(0,0,0,0.14);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px;
+  background: var(--bg);
 }
 .route-head, .model-row-head {
   display: flex;
@@ -199,17 +214,17 @@
   margin-bottom: 8px;
 }
 .route-title {
-  color: #fff;
+  color: var(--text);
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 650;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .route-title small {
-  color: rgba(255,255,255,0.46);
-  font-size: 11px;
+  color: var(--text3);
+  font-size: 11.5px;
   font-weight: 500;
   margin-left: 8px;
 }
@@ -222,25 +237,25 @@
   flex-shrink: 0;
 }
 .ghost-btn {
-  border: 1px solid rgba(255,255,255,0.12);
-  background: rgba(255,255,255,0.06);
-  color: rgba(255,255,255,0.78);
-  border-radius: 999px;
-  padding: 8px 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 7px 12px;
   cursor: pointer;
-  font-weight: 650;
-  transition: background .15s ease, transform .15s ease;
+  font-size: 13px;
+  font-weight: 600;
+  transition: background .15s ease, border-color .15s ease;
 }
 .ghost-btn:hover {
-  background: rgba(255,255,255,0.1);
-  transform: translateY(-1px);
+  background: var(--surface2);
 }
 .danger-btn {
-  color: #ffb6a6;
+  color: var(--danger);
 }
 .route-icon-btn {
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   padding: 0;
   border-radius: 50%;
   display: inline-flex;
@@ -257,8 +272,8 @@
 }
 .route-models {
   margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px solid rgba(255,255,255,0.08);
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }
 .route-body.is-collapsed {
   display: none;
@@ -275,12 +290,12 @@
 .model-index {
   display: block;
   margin: 0 0 4px;
-  color: rgba(255,255,255,0.48);
-  font-size: 11px;
-  line-height: 1.2;
+  color: var(--text2);
+  font-size: 11.5px;
+  line-height: 1.3;
 }
 .route-card .form-input {
-  min-height: 36px;
+  min-height: 38px;
   padding: 8px 10px;
   margin: 0;
 }
@@ -289,10 +304,10 @@
   gap: 8px;
 }
 .model-card {
-  border: 1px solid rgba(255,255,255,0.1);
-  border-radius: 14px;
-  padding: 8px;
-  background: rgba(255,255,255,0.035);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px;
+  background: var(--surface);
 }
 .transport-mode-options {
   display: grid;
@@ -301,20 +316,19 @@
 }
 .transport-mode-btn {
   min-height: 42px;
-  border: 1px solid rgba(255,255,255,0.12);
-  border-radius: 12px;
-  background: rgba(255,255,255,0.045);
-  color: rgba(255,255,255,0.72);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface2);
+  color: var(--text2);
   font: inherit;
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
 }
 .transport-mode-btn.is-active {
-  border-color: rgba(25,184,184,0.78);
-  background: rgba(25,184,184,0.18);
-  color: #dfffff;
-  box-shadow: 0 0 0 1px rgba(25,184,184,0.12) inset;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .model-card-head {
   display: flex;
@@ -325,8 +339,8 @@
 }
 .model-index {
   margin: 0;
-  font-weight: 700;
-  color: rgba(255,255,255,0.62);
+  font-weight: 650;
+  color: var(--text2);
 }
 .model-card-actions {
   display: inline-flex;
@@ -362,7 +376,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  color: rgba(255,255,255,0.76);
+  color: var(--text2);
   font-size: 13px;
   padding-bottom: 10px;
   white-space: nowrap;
@@ -371,19 +385,19 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid rgba(255,255,255,0.1);
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
   border-radius: 999px;
-  background: rgba(255,255,255,0.035);
-  color: rgba(255,255,255,0.76);
+  background: var(--surface2);
+  color: var(--text2);
   font-size: 12px;
   white-space: nowrap;
 }
 .vision-toggle input {
   width: 14px;
   height: 14px;
-  accent-color: #19b8b8;
+  accent-color: var(--accent);
 }
 .model-delete {
   width: 28px;
@@ -403,9 +417,9 @@
   justify-content: center;
   height: 36px;
   padding: 0;
-  border: 1px solid rgba(255,255,255,0.1);
+  border: 1px solid var(--border);
   border-radius: 10px;
-  background: rgba(255,255,255,0.035);
+  background: var(--surface2);
 }
 .model-row .ghost-btn {
   height: 36px;
@@ -415,12 +429,13 @@
 .check-field input {
   width: 16px;
   height: 16px;
+  accent-color: var(--accent);
 }
 .empty-route {
-  border: 1px dashed rgba(255,255,255,0.16);
-  border-radius: 15px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 13px;
   padding: 18px;
-  color: rgba(255,255,255,0.58);
+  color: var(--text2);
   font-size: 13px;
   text-align: center;
 }
@@ -432,64 +447,29 @@
 }
 .settings-page .section-actions .btn-save,
 .settings-page .section-actions .btn-cancel {
-  border: 1px solid rgba(255,255,255,.14);
-  border-radius: 999px;
-  padding: 9px 14px;
-  min-height: 38px;
-  color: #fff;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 9px 16px;
+  min-height: 40px;
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 600;
   box-shadow: none;
   cursor: pointer;
 }
 .settings-page .section-actions .btn-save {
-  background: linear-gradient(135deg, rgba(139,92,246,.88), rgba(255,131,89,.72));
+  border-color: transparent;
+  background: var(--accent-solid);
+  color: var(--accent-contrast);
 }
 .settings-page .section-actions .btn-cancel {
-  background: rgba(255,255,255,.07);
+  background: var(--surface2);
+  color: var(--text);
 }
-.settings-page .section-actions .btn-save:hover,
+.settings-page .section-actions .btn-save:hover {
+  opacity: .9;
+}
 .settings-page .section-actions .btn-cancel:hover {
-  transform: translateY(-1px);
-}
-body[data-theme="light"] .summary-title span,
-body[data-theme="light"] .hint,
-body[data-theme="light"] .empty-route,
-body[data-theme="light"] .check-field,
-body[data-theme="light"] .route-field span,
-body[data-theme="light"] .model-index,
-body[data-theme="light"] .route-title small {
-  color: rgba(31,42,68,0.68);
-}
-body[data-theme="light"] .settings-card,
-body[data-theme="light"] .route-card,
-body[data-theme="light"] .sub-block,
-body[data-theme="light"] .settings-dock {
-  border-color: rgba(70,92,140,0.12);
-  background: rgba(244,247,255,.9);
-}
-body[data-theme="light"] .summary-title strong,
-body[data-theme="light"] .route-title {
-  color: #24304f;
-}
-body[data-theme="light"] .transport-settings-card .summary-title strong {
-  color: #c85f43;
-}
-body[data-theme="light"] .action-btn.secondary {
-  color: rgba(31,42,68,.75);
-  background: rgba(255,255,255,.65);
-}
-body[data-theme="light"] .ghost-btn {
-  color: rgba(31,42,68,.76);
-  background: rgba(255,255,255,.62);
-}
-body[data-theme="light"] .transport-mode-btn {
-  color: rgba(31,42,68,.72);
-  background: rgba(255,255,255,.62);
-}
-body[data-theme="light"] .transport-mode-btn.is-active {
-  color: #087979;
-  background: rgba(25,184,184,.13);
+  background: var(--surface3);
 }
 @media (max-width: 720px) {
   .settings-grid,
@@ -551,8 +531,8 @@ body[data-theme="light"] .transport-mode-btn.is-active {
 <body>
 <div class="sub-page settings-page">
   <div class="top-bar">
-    <button class="back-btn" onclick="location.href='/'">⬅</button>
-    <h2>⚙ 设置</h2>
+    <button class="back-btn" onclick="location.href='/'" aria-label="返回">‹</button>
+    <h2>设置</h2>
   </div>
   <div class="page-content settings-content">
     <div class="settings-dock">
@@ -1190,8 +1170,8 @@ body[data-theme="light"] .transport-mode-btn.is-active {
 
   </div>
 </div>
-<script src="/static/theme.js?v=20261228-f2be6f"></script>
-<script src="/static/common.js?v=20261228-1fac7b"></script>
+<script src="/static/theme.js?v=20261228-7ee879"></script>
+<script src="/static/common.js?v=20261228-0a26cc"></script>
 <script src="/static/local-voice.js?v=20261025-07db6b"></script>
 <script src="/static/image-anchors.js?v=20261127-9aa4cf"></script>
 <script src="/static/tts-loudness-settings.js?v=20260920-9e9daf"></script>

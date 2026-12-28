@@ -3,7 +3,7 @@
 (function () {
   const KEY = 'aion_chat_theme';
   const STYLE_ID = 'aion-theme-css';
-  const STYLE_HREF = '/static/theme.css?v=20261228-71c876';
+  const STYLE_HREF = '/static/theme.css?v=20261228-78ff94';
 
   function normalizeTheme(theme) {
     return theme === 'light' ? 'light' : 'dark';
@@ -22,7 +22,7 @@
     const meta = document.querySelector('meta[name="theme-color"]');
     const isSubpage = document.documentElement?.dataset.pageTheme === 'subpage';
     const isTheater = document.body?.classList.contains('theater-page');
-    const lightColor = isTheater ? '#f5e5e4' : (isSubpage ? '#fff9f5' : '#eef3ff');
+    const lightColor = isTheater ? '#f5e5e4' : (isSubpage ? '#f6f1e7' : '#eef3ff');
     const darkColor = isSubpage ? '#1b1917' : '#050923';
     if (meta) meta.setAttribute('content', theme === 'dark' ? darkColor : lightColor);
     if (window.AionStatusBar) window.AionStatusBar.setBarStyle(theme);

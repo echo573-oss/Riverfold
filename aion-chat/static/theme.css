@@ -64,9 +64,13 @@ body[data-theme="light"] {
   --accent: #8fb09c;
   --accent-solid: #4d6b59;
   --accent-contrast: #ffffff;
+  --accent-soft: rgba(143, 176, 156, 0.16);
   --accent2: #a99278;
   --danger: #e07a7a;
   --danger-solid: #b94a4a;
+  --danger-soft: rgba(224, 122, 122, 0.16);
+  --warn: #d8a45c;
+  --warn-soft: rgba(216, 164, 92, 0.16);
   --user-bg: rgba(143, 176, 156, 0.18);
   --ai-bg: rgba(169, 146, 120, 0.16);
   --soft-shadow: 0 14px 40px rgba(0, 0, 0, 0.28);
