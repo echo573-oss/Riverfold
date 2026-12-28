@@ -279,6 +279,7 @@ public class AionPushService extends Service {
     private Handler mainHandler;  // 主线程 Handler，传感器回调需要 Looper
     private BackgroundTtsPlayer backgroundTtsPlayer;
     private BecomingNoisyMonitor becomingNoisyMonitor;
+    private Runnable coordinatorStopListener;
     private SharedPreferences.OnSharedPreferenceChangeListener backgroundTtsSettingsListener;
     private double backgroundTtsActiveAt;
     private boolean backgroundTtsClosing;
@@ -301,6 +302,11 @@ public class AionPushService extends Service {
         mainHandler = new Handler(Looper.getMainLooper());
         TtsPlaybackCoordinator.shared.ensureAndroidAudioFocus(this);
         backgroundTtsPlayer = new BackgroundTtsPlayer(this, mainHandler, this::onBackgroundTtsChanged);
+        coordinatorStopListener = () -> mainHandler.post(() -> {
+            stopMusic();
+            if (backgroundTtsPlayer != null) backgroundTtsPlayer.stop();
+        });
+        TtsPlaybackCoordinator.shared.registerStopListener(coordinatorStopListener);
         becomingNoisyMonitor = new BecomingNoisyMonitor(this, () -> mainHandler.post(() -> {
             stopMusic();
             if (backgroundTtsPlayer != null) backgroundTtsPlayer.stop();
@@ -610,6 +616,10 @@ public class AionPushService extends Service {
     public void onDestroy() {
         Log.i(TAG, "=== onDestroy ===");
         backgroundTtsClosing = true;
+        if (coordinatorStopListener != null) {
+            TtsPlaybackCoordinator.shared.unregisterStopListener(coordinatorStopListener);
+            coordinatorStopListener = null;
+        }
         if (becomingNoisyMonitor != null) {
             becomingNoisyMonitor.unregister();
             becomingNoisyMonitor = null;

@@ -139,12 +139,31 @@ public class Batch2NativeUxPolicyTest {
         assertTrue(events.contains("deniedC"));
         assertFalse(events.contains("startC"));
 
-        // 耳机断连 stopAll：归还焦点并通知停播监听
+        // 耳机断连或来电打断 stopAll：归还焦点并通知停播监听，之后仍可正常重新申请与释放
         allow[0] = true;
         Object ownerD = new Object();
         coordinator.request(ownerD, () -> events.add("startD"));
+        assertTrue(coordinator.isHoldingFocus());
         coordinator.stopAll();
+        assertFalse(coordinator.isHoldingFocus());
         assertTrue(events.contains("stopAll"));
         assertEquals(2, abandons.get());
+
+        // 重新播放后主动停播释放（含 ownerC 被拒那次共 4 次 acquire）
+        Object ownerE = new Object();
+        coordinator.request(ownerE, () -> events.add("startE"));
+        assertTrue(coordinator.isHoldingFocus());
+        assertEquals(4, acquires.get());
+        coordinator.release(ownerE);
+        assertFalse(coordinator.isHoldingFocus());
+        assertEquals(3, abandons.get());
+    }
+
+    @Test
+    public void backgroundAudioNoisyScriptPausesMusicMutexAndHtmlMediaAcrossFrames() {
+        String script = WebViewActivity.buildPauseWebMediaScript();
+        assertTrue(script.contains("AionMusicMutex?.pauseAllWebMusic"));
+        assertTrue(script.contains("audio,video"));
+        assertTrue(script.contains("iframe"));
     }
 }

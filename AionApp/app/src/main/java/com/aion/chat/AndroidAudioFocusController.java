@@ -18,7 +18,8 @@ final class AndroidAudioFocusController implements TtsPlaybackCoordinator.AudioF
     private final AudioManager.OnAudioFocusChangeListener listener = focusChange -> {
         if (focusChange == AudioManager.AUDIOFOCUS_LOSS
                 || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-            focused = false;
+            Log.i(TAG, "Audio focus lost change=" + focusChange + ", stopping TTS and releasing focus");
+            abandon();
             TtsPlaybackCoordinator.shared.stopAll();
         }
     };
@@ -28,7 +29,7 @@ final class AndroidAudioFocusController implements TtsPlaybackCoordinator.AudioF
     }
 
     @Override
-    public boolean acquire() {
+    public synchronized boolean acquire() {
         if (audioManager == null) return true;
         // 通话中避让，不打断电话/语音通话
         int mode = audioManager.getMode();
@@ -58,18 +59,26 @@ final class AndroidAudioFocusController implements TtsPlaybackCoordinator.AudioF
         }
         focused = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
         if (!focused) {
+            focusRequest = null;
             Log.i(TAG, "Audio focus request denied result=" + result);
         }
         return focused;
     }
 
     @Override
-    public void abandon() {
-        if (audioManager == null || !focused) return;
+    public synchronized void abandon() {
+        if (audioManager == null) {
+            focused = false;
+            focusRequest = null;
+            return;
+        }
+        if (!focused && focusRequest == null) return;
+        AudioFocusRequest req = focusRequest;
         focused = false;
+        focusRequest = null;
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
-                audioManager.abandonAudioFocusRequest(focusRequest);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && req != null) {
+                audioManager.abandonAudioFocusRequest(req);
             } else {
                 @SuppressWarnings("deprecation")
                 int ignored = audioManager.abandonAudioFocus(listener);

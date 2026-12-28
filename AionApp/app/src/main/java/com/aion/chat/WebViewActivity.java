@@ -79,6 +79,7 @@ public class WebViewActivity extends AppCompatActivity
     private boolean pageLoaded = false;
     private boolean activityResumed = false;
     private static java.lang.ref.WeakReference<WebViewActivity> visibleChat = new java.lang.ref.WeakReference<>(null);
+    private static java.lang.ref.WeakReference<WebViewActivity> activeChat = new java.lang.ref.WeakReference<>(null);
     private static long lastRenderCrashAtMs = 0L;
     private static int recentRenderCrashCount = 0;
     private BecomingNoisyMonitor becomingNoisyMonitor;
@@ -132,14 +133,31 @@ public class WebViewActivity extends AppCompatActivity
         });
     }
 
+    static String buildPauseWebMediaScript() {
+        return "(function(){"
+                + "function pauseWin(w){"
+                + "if(!w)return;"
+                + "try{w.AionMusicMutex?.pauseAllWebMusic?.('audio_becoming_noisy');}catch(e){}"
+                + "try{w.document?.querySelectorAll?.('audio,video').forEach(function(el){"
+                + "try{if(!el.paused)el.pause();}catch(e){}"
+                + "});}catch(e){}"
+                + "}"
+                + "pauseWin(window);"
+                + "try{document.querySelectorAll('iframe').forEach(function(f){pauseWin(f.contentWindow);});}catch(e){}"
+                + "})();";
+    }
+
     static void pausePlaybackOnAudioNoisy() {
-        WebViewActivity activity = visibleChat.get();
+        WebViewActivity activity = activeChat.get();
+        if (activity == null) activity = visibleChat.get();
         if (activity == null) return;
-        activity.mainHandler.post(() -> {
-            if (activity.webView == null) return;
-            String script = "(function(){function pause(w){try{w?.pauseAllWebMusic?.();}catch(e){}}"
-                    + "pause(window);document.querySelectorAll('iframe').forEach(f=>pause(f.contentWindow));})();";
-            try { activity.webView.evaluateJavascript(script, null); } catch (Exception ignored) {}
+        activity.pauseWebMediaOnAudioNoisy();
+    }
+
+    private void pauseWebMediaOnAudioNoisy() {
+        mainHandler.post(() -> {
+            if (webView == null || isDestroyed()) return;
+            try { webView.evaluateJavascript(buildPauseWebMediaScript(), null); } catch (Exception ignored) {}
         });
     }
 
@@ -436,9 +454,10 @@ public class WebViewActivity extends AppCompatActivity
                 }
             }
         }, "AionImageSaver");
+        activeChat = new java.lang.ref.WeakReference<>(this);
         becomingNoisyMonitor = new BecomingNoisyMonitor(this, () -> {
             TtsPlaybackCoordinator.shared.stopAll();
-            pausePlaybackOnAudioNoisy();
+            pauseWebMediaOnAudioNoisy();
         });
         becomingNoisyMonitor.register();
         webView.addJavascriptInterface(new RepairFileBridge(this, targetUrl), "AionRepairFiles");
@@ -1530,6 +1549,8 @@ public class WebViewActivity extends AppCompatActivity
 
     @Override
     protected void onDestroy() {
+        if (activeChat.get() == this) activeChat.clear();
+        if (visibleChat.get() == this) visibleChat.clear();
         if (becomingNoisyMonitor != null) {
             becomingNoisyMonitor.unregister();
             becomingNoisyMonitor = null;

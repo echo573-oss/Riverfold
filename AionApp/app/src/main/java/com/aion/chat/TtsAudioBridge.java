@@ -202,7 +202,10 @@ public final class TtsAudioBridge {
     public void pauseAudio(String playerId) {
         webView.post(() -> {
             MediaPlayer player = players.get(playerId);
-            if (player == null || !preparedPlayers.contains(playerId)) return;
+            if (player == null || !preparedPlayers.contains(playerId)) {
+                releasePlaybackOwner(playerId);
+                return;
+            }
             stopProgress(playerId);
             try {
                 if (player.isPlaying()) player.pause();

@@ -25,6 +25,7 @@ final class TtsPlaybackCoordinator {
         }
     }
 
+    private final Object lock = new Object();
     private Object active;
     private final ArrayDeque<Pending> pending = new ArrayDeque<>();
     private final CopyOnWriteArrayList<Runnable> stopListeners = new CopyOnWriteArrayList<>();
@@ -32,12 +33,22 @@ final class TtsPlaybackCoordinator {
     private boolean holdingFocus = false;
 
     void setAudioFocusController(AudioFocusController controller) {
-        this.focusController = controller;
+        synchronized (lock) {
+            this.focusController = controller;
+        }
     }
 
     void ensureAndroidAudioFocus(android.content.Context context) {
-        if (focusController == null && context != null) {
-            focusController = new AndroidAudioFocusController(context);
+        synchronized (lock) {
+            if (focusController == null && context != null) {
+                focusController = new AndroidAudioFocusController(context);
+            }
+        }
+    }
+
+    boolean isHoldingFocus() {
+        synchronized (lock) {
+            return holdingFocus;
         }
     }
 
@@ -52,9 +63,13 @@ final class TtsPlaybackCoordinator {
     }
 
     void stopAll() {
-        pending.clear();
-        active = null;
-        abandonFocusIfHeld();
+        AudioFocusController toAbandon;
+        synchronized (lock) {
+            pending.clear();
+            active = null;
+            toAbandon = takeFocusToAbandonLocked();
+        }
+        if (toAbandon != null) toAbandon.abandon();
         List<Runnable> snapshot = new ArrayList<>(stopListeners);
         for (Runnable listener : snapshot) {
             try { listener.run(); } catch (Exception ignored) {}
@@ -66,43 +81,67 @@ final class TtsPlaybackCoordinator {
     }
 
     void request(Object owner, Runnable start, Runnable onDenied) {
-        if (active == owner) {
-            if (!acquireFocusIfNeeded()) {
-                active = null;
-                if (onDenied != null) onDenied.run();
-                return;
+        Runnable actionToRun = null;
+        synchronized (lock) {
+            if (active == owner) {
+                if (!acquireFocusLocked()) {
+                    active = null;
+                    actionToRun = onDenied;
+                } else {
+                    actionToRun = start; // Continue the same message without yielding between its clips.
+                }
+            } else {
+                for (Pending item : pending) if (item.owner == owner) return;
+                pending.addLast(new Pending(owner, start, onDenied));
+                actionToRun = drainNextLocked();
             }
-            start.run(); // Continue the same message without yielding between its clips.
-            return;
         }
-        for (Pending item : pending) if (item.owner == owner) return;
-        pending.addLast(new Pending(owner, start, onDenied));
-        startNext();
+        if (actionToRun != null) actionToRun.run();
     }
 
     void release(Object owner) {
-        pending.removeIf(item -> item.owner == owner);
-        if (active == owner) active = null;
-        startNext();
-        if (active == null && pending.isEmpty()) {
-            abandonFocusIfHeld();
+        Runnable nextAction;
+        AudioFocusController toAbandon = null;
+        synchronized (lock) {
+            pending.removeIf(item -> item.owner == owner);
+            if (active == owner) active = null;
+            nextAction = drainNextLocked();
+            if (active == null && pending.isEmpty()) {
+                toAbandon = takeFocusToAbandonLocked();
+            }
         }
+        if (toAbandon != null) toAbandon.abandon();
+        if (nextAction != null) nextAction.run();
     }
 
-    private void startNext() {
+    private Runnable drainNextLocked() {
+        List<Runnable> deniedCallbacks = null;
         while (active == null && !pending.isEmpty()) {
             Pending item = pending.removeFirst();
-            if (!acquireFocusIfNeeded()) {
-                if (item.onDenied != null) item.onDenied.run();
+            if (!acquireFocusLocked()) {
+                if (item.onDenied != null) {
+                    if (deniedCallbacks == null) deniedCallbacks = new ArrayList<>();
+                    deniedCallbacks.add(item.onDenied);
+                }
                 continue;
             }
             active = item.owner;
-            item.start.run();
-            return;
+            if (deniedCallbacks == null) return item.start;
+            List<Runnable> batch = deniedCallbacks;
+            Runnable start = item.start;
+            return () -> {
+                for (Runnable d : batch) d.run();
+                start.run();
+            };
         }
+        if (deniedCallbacks == null) return null;
+        List<Runnable> batch = deniedCallbacks;
+        return () -> {
+            for (Runnable d : batch) d.run();
+        };
     }
 
-    private boolean acquireFocusIfNeeded() {
+    private boolean acquireFocusLocked() {
         AudioFocusController ctrl = focusController;
         if (ctrl == null) return true;
         if (holdingFocus) return true;
@@ -111,10 +150,9 @@ final class TtsPlaybackCoordinator {
         return granted;
     }
 
-    private void abandonFocusIfHeld() {
-        if (!holdingFocus) return;
+    private AudioFocusController takeFocusToAbandonLocked() {
+        if (!holdingFocus) return null;
         holdingFocus = false;
-        AudioFocusController ctrl = focusController;
-        if (ctrl != null) ctrl.abandon();
+        return focusController;
     }
 }
