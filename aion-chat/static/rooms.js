@@ -44,6 +44,7 @@
   let readingRequest = 0;
   let selectedId = null;
   const readingPositions = new Map();
+  let readingAnchor = null;
   const drafts = new Map();
   let overviewData = null;
   let activeRoom = 'user';
@@ -410,15 +411,43 @@
     });
   }
 
+  // 记住阅读区上缘附近的段落或留言。宽度变化后，原来的像素位置不再对应同一行。
+  function rememberAnchor() {
+    const body = $('detailBody');
+    if (!openedDetailNote || !body.clientWidth) return;
+    const rect = body.getBoundingClientRect();
+    const block = document.elementFromPoint(rect.left + rect.width / 2, rect.top + 24)
+      ?.closest('.detail-content > *, .comment-item');
+    readingAnchor = { width: body.clientWidth, scroll: body.scrollTop };
+    if (block && body.contains(block) && body.scrollTop > 0) {
+      readingAnchor.group = block.classList.contains('comment-item') ? '#detailCommentsList' : '.detail-content';
+      readingAnchor.index = Array.prototype.indexOf.call(block.parentElement.children, block);
+      readingAnchor.offset = block.getBoundingClientRect().top - rect.top;
+    }
+  }
+
+  function restoreAnchor(anchor) {
+    const body = $('detailBody');
+    const block = anchor?.group && body.querySelector(anchor.group)?.children[anchor.index];
+    if (block) {
+      body.scrollTop += block.getBoundingClientRect().top - body.getBoundingClientRect().top - anchor.offset;
+    } else {
+      body.scrollTop = anchor?.scroll || 0;
+    }
+    rememberAnchor();
+  }
+
   // 只在明确点选后打开；两种布局使用同一个阅读节点，折叠时不请求详情。
   function closeDetailModal() {
     ++readingRequest;
     if (openedDetailNote) {
-      readingPositions.set(openedDetailNote.id, $('detailBody').scrollTop);
+      rememberAnchor();
+      readingPositions.set(openedDetailNote.id, readingAnchor);
       const text = $('commentInput')?.value;
       if (text) drafts.set(openedDetailNote.id, { text, reply: replyToComment?.id });
       else drafts.delete(openedDetailNote.id);
     }
+    readingAnchor = null;
     selectedId = null;
     openedDetailNote = null;
     replyToComment = null;
@@ -446,7 +475,7 @@
       replyToComment = detail.comments?.find(c => c.id === draft?.reply) || null;
       renderDetailModal(detail);
       if (draft && $('commentInput')) $('commentInput').value = draft.text;
-      $('detailBody').scrollTop = readingPositions.get(noteId) || 0;
+      restoreAnchor(readingPositions.get(noteId));
       if (comments) jumpToComments();
       loadRoomNotes({ recordVisit: false });
     } catch (err) {
@@ -507,7 +536,7 @@
   function renderDetailModal(note) {
     const request = readingRequest;
     const body = $('detailBody');
-    const position = body.scrollTop;
+    const position = readingAnchor;
     const focused = document.activeElement === $('commentInput');
     const draft = $('commentInput')?.value || '';
     $('detailTitle').textContent = formatFullDateTime(note.created_at);
@@ -611,7 +640,7 @@
     body.querySelector('.jump').onclick = jumpToComments;
     if ($('commentInput')) $('commentInput').value = draft;
     if (focused) $('commentInput')?.focus({ preventScroll: true });
-    body.scrollTop = position;
+    restoreAnchor(position);
     // 绑定详情内事件
     $('detailBody').querySelector('[data-jump-note]')?.addEventListener('click', e => {
       const btn = e.currentTarget;
@@ -1167,7 +1196,39 @@
 
   // ── 事件绑定与初始化 ──────────────────────────────────────
 
+  // WebView 弹键盘时布局高度不变，嵌在聊天页时还需考虑外层可见区域。
+  function fitKeyboard() {
+    const view = window.visualViewport;
+    let top = view.offsetTop;
+    let bottom = top + view.height;
+    if (window.frameElement && window.parent.visualViewport) {
+      const parentView = window.parent.visualViewport;
+      const offset = parentView.offsetTop - window.frameElement.getBoundingClientRect().top;
+      top = Math.max(top, offset);
+      bottom = Math.min(bottom, offset + parentView.height);
+    }
+    const height = Math.max(0, bottom - top);
+    document.body.classList.toggle('keyboard', height < window.innerHeight - 100);
+    document.body.style.setProperty('--view-top', `${top}px`);
+    document.body.style.setProperty('--view-height', `${height}px`);
+  }
+
   function bindEvents() {
+    if (window.visualViewport) {
+      const views = [window.visualViewport];
+      if (window.frameElement && window.parent.visualViewport) views.push(window.parent.visualViewport);
+      for (const view of views) {
+        view.addEventListener('resize', fitKeyboard);
+        view.addEventListener('scroll', fitKeyboard);
+      }
+      window.addEventListener('pagehide', () => {
+        for (const view of views) {
+          view.removeEventListener('resize', fitKeyboard);
+          view.removeEventListener('scroll', fitKeyboard);
+        }
+      }, { once: true });
+      fitKeyboard();
+    }
     document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon); });
     for (const [toggle, panel] of [['monthToggle','months'], ['searchToggle','roomSearchInput'], ['filterToggle','filterPills']]) {
       $(toggle).onclick = () => {
@@ -1176,6 +1237,15 @@
         if (!$(panel).hidden && panel === 'roomSearchInput') $(panel).focus();
       };
     }
+    const reader = $('detailBody');
+    reader.addEventListener('scroll', () => {
+      if (!readingAnchor || readingAnchor.width === reader.clientWidth) rememberAnchor();
+    }, { passive: true });
+    new ResizeObserver(() => {
+      if (readingAnchor && reader.clientWidth && reader.clientWidth !== readingAnchor.width) {
+        restoreAnchor(readingAnchor);
+      }
+    }).observe(reader);
     const directory = document.querySelector('.rooms-page');
     directory.addEventListener('scroll', () => {
       if (activeMonth) return;

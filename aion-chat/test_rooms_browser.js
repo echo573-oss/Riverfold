@@ -26,7 +26,7 @@ test('折页：只有点选可读项才记已读，折叠时保留阅读位置�
       if(p==='/api/rooms/user/notes')return route.fulfill({json:{items:[]}});
       if(p.includes('/notes/')){
         opens.push([p,url.search]);
-        return route.fulfill({json:{...entry,content:'窗外下雪了。\n\n'.repeat(90),can_comment:true,comments:[]}});
+        return route.fulfill({json:{...entry,content:'窗外下雪了。\n\n'.repeat(90),can_comment:true,comments:Array.from({length:32},(_,i)=>({id:String(i),author_id:'aion',content:'雪天的留言。'.repeat(12)}))}});
       }
       return route.fulfill({json:{items:[],cards:[]}});
     });
@@ -47,6 +47,21 @@ test('折页：只有点选可读项才记已读，折叠时保留阅读位置�
       assert.equal(await page.locator('#commentInput').inputValue(),'还没写完');
       assert.ok(await page.locator('#detailBody').evaluate(el=>el.scrollTop>0 && el.scrollWidth<=el.clientWidth));
       assert.equal(await page.locator('#detailEditBtn').count(),0);
+    }
+    // 等待浏览器完成布局与滚动事件派发，再模拟下一次折叠。
+    const painted=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    await page.locator('#commentInput').blur();
+    await painted();
+    const fifth=page.locator('.comment-item').nth(4);
+    await fifth.evaluate(el=>el.scrollIntoView({block:'start'}));
+    const aligned=()=>page.waitForFunction(()=>{
+      const item=document.querySelectorAll('.comment-item')[4];
+      return Math.abs(item.getBoundingClientRect().top-document.querySelector('#detailBody').getBoundingClientRect().top)<3;
+    });
+    await aligned(); await painted();
+    for(const [width,height] of [[343,764],[698,751]]){
+      await page.setViewportSize({width,height});
+      await aligned(); await painted();
     }
     await page.locator('[data-room="user"]').click();
     await page.waitForSelector('.rooms-empty');

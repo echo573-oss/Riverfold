@@ -730,8 +730,8 @@ body[data-theme="dark"] .rooms-shell { background-blend-mode: soft-light, normal
   .rooms-shell::before { left:38%; mask:linear-gradient(90deg,transparent,#000 35%); opacity:.6; }
   body[data-theme=light] .rooms-shell { background:var(--paper) center/430px; }
   body[data-theme=light] .rooms-shell::after {
-    content:""; position:absolute; inset:auto auto 0 0; pointer-events:none; width:60%; height:11%;
-    background:var(--water) center bottom/100% 100%; mask:linear-gradient(90deg,#000 25%,transparent);
+    content:""; position:absolute; inset:auto auto 0 0; pointer-events:none; width:38%; height:10%;
+    background:var(--water) center bottom/100% 100%; mask:linear-gradient(90deg,#000 35%,transparent 92%);
   }
   body[data-theme=light] .rooms-shell #detailOverlay { background:none; backdrop-filter:none; }
   body[data-theme=light] .rooms-shell #detailOverlay:has(.letter) { background: url("snow/ice.webp") right -36px bottom 23%/42% auto no-repeat; }
@@ -911,4 +911,24 @@ body[data-theme=dark] .letter small { color:#ffb9be; }
     content:""; position:absolute; inset:-40px -40px auto auto; width:250px; height:210px;
     background:url("snow/ice.webp") center/contain no-repeat; opacity:.5; transform:rotate(180deg); pointer-events:none; z-index:-1;
   }
+}
+
+/* 只在键盘缩小可见区时收起底部溪流，输入位置不与状态栏重叠。 */
+.keyboard .rooms-shell, .keyboard .rooms-overlay {
+  top:var(--view-top);
+  height:var(--view-height);
+}
+.keyboard .rooms-page { margin-bottom:0; }
+.keyboard .rooms-shell { background:var(--paper); }
+.keyboard .rooms-shell::after { display:none; }
+.keyboard .rooms-modal { max-height:100%; }
+.keyboard #paperDialog {
+  top:calc(var(--view-top) + var(--view-height) / 2);
+  bottom:auto;
+  transform:translateY(-50%);
+  max-height:calc(var(--view-height) - 56px);
+}
+@media(min-width:650px) {
+  .keyboard #detailOverlay { top:0; height:100%; }
+  .keyboard .letter { margin:0 auto; }
 }
