@@ -8,11 +8,25 @@
     private: '私人页',
     sealed: '未开放',
   };
-  const EXPECT_ICONS = {
-    silent: '🌿 只是想让你看见，不用特意回复',
-    open: '💬 想说什么都可以',
-    eager: '✨ 很想听到你的回应',
+  const icons = {
+    chat: 'M3 4h18v13h-9l-5 4v-4H3Z',
+    write: 'M13 4H4v16h16v-9M10 11l9-9 3 3-9 9-4 1Z',
+    search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l7 7',
+    filter: 'M2 4h20l-8 9v8l-4-3v-5ZM9 8h6',
+    calendar: 'M3 5h18v16H3ZM3 10h18M8 3v4m8-4v4M8 14h1m3 0h1m3 0h1m-9 4h1m3 0h1',
+    key: 'M14 12a5 5 0 1 0-3-3L3 17v4h4v-3h3v-3Z',
+    lock: 'M5 10h14v11H5ZM8 10V7a4 4 0 1 1 8 0v3',
+    sound: 'M3 9h4l5-5v16l-5-5H3ZM16 9q3 3 0 6m3-9q5 6 0 12',
   };
+  function icon(name) {
+    return `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[name]}"/></svg>`;
+  }
+
+  function avatar(id) {
+    const art = { user: 'cedar', aion: 'stone', connor: 'candle' }[id];
+    return ROOM_ORDER.includes(id) ? `<img class="portrait" alt="" src="/static/snow/${art}.webp">` : '';
+  }
+
   const THOUGHT_ACTIONS = {
     memory_browse: '翻看记忆',
     diary_browse: '重读旧日记',
@@ -26,6 +40,11 @@
     friend_visit: '拜访好友',
   };
 
+  let feedRequest = 0;
+  let readingRequest = 0;
+  let selectedId = null;
+  const readingPositions = new Map();
+  const drafts = new Map();
   let overviewData = null;
   let activeRoom = 'user';
   let activeThoughtActor = 'aion';
@@ -42,7 +61,6 @@
   let userNotesCache = [];
   let openedDetailNote = null;
   let replyToComment = null;
-  let editingCommentId = null;
 
   // 编辑器状态
   let editorNote = null;
@@ -98,12 +116,12 @@
 
   function actorName(id) {
     const room = overviewData?.rooms?.find(r => r.owner_id === id);
-    if (room?.owner_label) return room.owner_label;
+    if (room?.actor_name) return room.actor_name;
     return { user: '知', aion: '岚', connor: 'Lumi' }[id] || id;
   }
 
   function syncBodyThemeFromStorage() {
-    const saved = localStorage.getItem('aion_chat_theme') || 'dark';
+    const saved = localStorage.getItem('aion_chat_theme') || 'light';
     window.AionTheme?.apply(saved, { persist: false });
   }
 
@@ -128,12 +146,8 @@
         ? `${r.note_count || 0} 篇记录`
         : (r.unseen_count > 0 ? `${r.unseen_count} 篇待读` : `${r.note_count || 0} 篇记录`);
       return `
-        <button type="button" class="room-tab ${isActive ? 'active' : ''}" data-room="${escHtml(r.owner_id)}">
-          <div class="room-tab-head">
-            <span class="room-tab-title">${escHtml(r.room_title)}</span>
-            <span class="room-tab-badge">${escHtml(badge)}</span>
-          </div>
-          <span class="room-tab-sub">${escHtml(subText)}</span>
+        <button type="button" class="room-tab ${isActive ? 'active' : ''}" aria-pressed="${isActive}" title="${escHtml(subText)}" data-room="${escHtml(r.owner_id)}">
+          ${avatar(r.owner_id)}<span>${escHtml(actorName(r.owner_id))}${badge ? ' · ' + escHtml(badge) : ''}</span>
         </button>`;
     }).join('');
 
@@ -148,6 +162,11 @@
   }
 
   function switchRoom(roomOwner) {
+    closeDetailModal();
+    roomPayload = null;
+    $('notesFeed').replaceChildren();
+    $('roomAlerts').hidden = true;
+    document.querySelector('.rooms-page').scrollTop = 0;
     activeRoom = roomOwner;
     if (activeRoom !== 'user' && activeFilter === 'private') {
       activeFilter = 'all';
@@ -187,6 +206,7 @@
   }
 
   async function loadRoomNotes(options = {}) {
+    const request = ++feedRequest;
     const params = new URLSearchParams();
     params.set('filter', activeFilter);
     if (activeMonth) params.set('month', activeMonth);
@@ -195,7 +215,9 @@
     params.set('record_visit', options.recordVisit === false ? 'false' : 'true');
 
     try {
-      roomPayload = await api('GET', `/api/rooms/${encodeURIComponent(activeRoom)}/notes?${params.toString()}`);
+      const payload = await api('GET', `/api/rooms/${encodeURIComponent(activeRoom)}/notes?${params.toString()}`);
+      if (request !== feedRequest) return;
+      roomPayload = payload;
       if (activeRoom === 'user' && activeFilter === 'all' && !activeMonth && !activeDate && !searchQuery.trim()) {
         userNotesCache = (roomPayload.items || []).filter(i => i.access_state === 'owner');
       }
@@ -207,17 +229,23 @@
         loadOverview().catch(() => {});
       }
     } catch (err) {
+      if (request !== feedRequest) return;
       $('notesFeed').innerHTML = `<div class="rooms-empty">加载房间失败：${escHtml(err.message || '请稍后再试')}</div>`;
     }
   }
 
   function renderMonthBar() {
     const label = $('monthLabel');
+    label.dataset.month = activeMonth || roomPayload?.items?.[0]?.day_key.slice(0, 7) || '';
+    $('monthToggle').title = activeMonth ? '选择月份' : '全部月份';
+    $('filterToggle').classList.toggle('applied', activeFilter !== 'all');
+    $('searchToggle').classList.toggle('applied', Boolean(searchQuery));
     if (activeMonth) {
       const [y, m] = activeMonth.split('-');
       label.textContent = `${y}年${Number(m)}月`;
     } else {
-      label.textContent = '全部月份';
+      const latest = roomPayload?.items?.[0]?.day_key;
+      label.textContent = latest ? latest.slice(0, 7).replace('-', '年') + '月' : '全部月份';
     }
     const chip = $('selectedDateChip');
     if (activeDate) {
@@ -253,6 +281,7 @@
 
   function renderMiniCalendar() {
     const panel = $('miniCalendarPanel');
+    $('toggleCalBtn').setAttribute('aria-expanded', String(calendarVisible));
     panel.hidden = !calendarVisible;
     if (!calendarVisible) return;
 
@@ -293,7 +322,7 @@
     const feed = $('notesFeed');
     const items = roomPayload?.items || [];
     if (!items.length) {
-      feed.innerHTML = `<div class="rooms-empty">这个筛选条件下还没有笔记<br>${activeRoom === 'user' ? '点击右上角「+ 写一篇」留下只属于这里的一页' : '门口的灯暂时还没亮起来'}</div>`;
+      feed.innerHTML = `<div class="rooms-empty">这个筛选条件下还没有笔记<br>${activeRoom === 'user' ? '点击右上角的书写图标留下只属于这里的一页' : '门口的灯暂时还没亮起来'}</div>`;
       return;
     }
 
@@ -310,7 +339,7 @@
       const [y, m] = ym.split('-');
       const monthTitle = m ? `${y}年${Number(m)}月` : ym;
       htmlParts.push(`
-        <div class="month-group">
+        <div class="month-group" data-month="${escHtml(ym)}">
           <div class="month-group-title">${escHtml(monthTitle)} · ${groupItems.length} 篇</div>
           <div class="month-group-cards">${groupItems.map(renderCardHTML).join('')}</div>
         </div>
@@ -318,60 +347,17 @@
     }
     feed.innerHTML = htmlParts.join('');
 
-    // 绑定卡片交互
-    feed.querySelectorAll('.note-card[data-open="1"]').forEach(card => {
-      card.addEventListener('click', e => {
-        if (e.target.closest('button, input, form')) return;
-        openNoteDetail(activeRoom, card.dataset.noteId);
-      });
+    const byId = new Map(items.map(item => [item.id, item]));
+    feed.querySelectorAll('[data-note-id]').forEach(card => {
+      const item = byId.get(card.dataset.noteId);
+      card.querySelector('.entry').onclick = () => {
+        if (item.can_read) openNoteDetail(item.owner_id, item.id);
+        else showThreshold(item);
+      };
+      const jump = card.querySelector('.jump');
+      if (jump) jump.onclick = () => openNoteDetail(item.owner_id, item.id, true);
     });
-
-    feed.querySelectorAll('.lock-form').forEach(form => {
-      form.addEventListener('submit', async e => {
-        e.preventDefault();
-        const noteId = form.dataset.noteId;
-        const input = form.querySelector('input');
-        const feedback = form.parentElement.querySelector('.lock-feedback');
-        const guess = input.value;
-        if (!guess.trim()) {
-          feedback.textContent = '先写下你猜到的暗号吧';
-          return;
-        }
-        try {
-          const res = await api('POST', `/api/rooms/${encodeURIComponent(activeRoom)}/notes/${encodeURIComponent(noteId)}/unlock`, {
-            passphrase: guess,
-          });
-          if (res.unlocked && res.note) {
-            showToast('这页暗号打开了');
-            openedDetailNote = res.note;
-            renderDetailModal(res.note);
-            loadRoomNotes({ recordVisit: false });
-          } else {
-            feedback.textContent = res.message || '还没打开';
-          }
-        } catch (err) {
-          feedback.textContent = err.message || '还没打开';
-        }
-      });
-    });
-
-    feed.querySelectorAll('[data-edit-id]').forEach(btn => {
-      btn.addEventListener('click', async e => {
-        e.stopPropagation();
-        const nid = btn.dataset.editId;
-        try {
-          const detail = await api('GET', `/api/rooms/user/notes/${encodeURIComponent(nid)}?mark_opened=false`);
-          openComposer(detail);
-        } catch (err) { showToast(err.message || '读取失败'); }
-      });
-    });
-
-    feed.querySelectorAll('[data-delete-id]').forEach(btn => {
-      btn.addEventListener('click', e => {
-        e.stopPropagation();
-        deleteUserNote(btn.dataset.deleteId);
-      });
-    });
+    highlightSelection();
 
     feed.querySelectorAll('[data-tts-id]').forEach(btn => {
       btn.addEventListener('click', e => {
@@ -385,110 +371,146 @@
 
   function renderCardHTML(item) {
     const state = item.access_state;
+    const id = escHtml(item.id);
+    const day = Number(item.day_key.slice(-2));
+    let title = escHtml(item.title || '无题');
+    let summary = plainSnippet(item.content || item.excerpt || '');
+    let time = formatTimeHM(item.created_at);
     if (state === 'sealed') {
-      return `
-        <article class="note-card sealed" data-note-id="${escHtml(item.id)}">
-          <div class="note-card-head">
-            <span class="note-status-badge sealed">门内有光</span>
-            <span class="note-date">${escHtml(item.day_key)} · 第 ${Number(item.day_seq || 1)} 篇</span>
-          </div>
-          <div class="note-excerpt">这一天在这里亮过一盏灯，正文尚未向你开放。</div>
-        </article>`;
+      title = icon('lock') + ' 尚未向你开放';
+      time = `第${Number(item.day_seq)}篇`;
+      summary = '';
+    } else if (state === 'locked_invited') {
+      title = icon('key') + ' 暗号页  ›';
+      summary = item.passphrase_hint || '作者没有留下文字提示，凭你们的默契试试吧';
     }
-
-    if (state === 'locked_invited') {
-      const hintText = item.passphrase_hint ? `线索提示：${item.passphrase_hint}` : '作者没有留下文字提示，凭你们的默契试试吧';
-      const expectChip = item.response_expectation_label
-        ? `<span class="note-chip">${escHtml(item.response_expectation_label)}</span>` : '';
-      return `
-        <article class="note-card" data-note-id="${escHtml(item.id)}">
-          <div class="note-card-head">
-            <span class="note-status-badge locked">暗号页 · 待打开</span>
-            <span class="note-date">${escHtml(item.day_key)} ${escHtml(formatTimeHM(item.created_at))}</span>
-            ${expectChip}
-          </div>
-          <div class="lock-hint">${escHtml(hintText)}</div>
-          <form class="lock-form" data-note-id="${escHtml(item.id)}">
-            <input type="text" placeholder="输入暗号试试看…" autocomplete="off">
-            <button type="submit">打开看看</button>
-          </form>
-          <div class="lock-feedback"></div>
-        </article>`;
-    }
-
-    // 可读正文卡片（owner / diary_open / locked_unlocked）
-    const statusKey = item.status || 'diary';
-    const statusText = state === 'locked_unlocked' ? '暗号页 · 已解锁' : (STATUS_LABELS[statusKey] || statusKey);
-    const titleText = item.title ? escHtml(item.title) : '无题';
-    const unreadChip = state !== 'owner' && !(item.opened_by_me ?? item.viewer_opened)
-      ? '<span class="note-chip unread">未读</span>' : '';
-    const newCommentChip = item.has_new_comments
-      ? '<span class="note-chip unread">有新留言</span>' : '';
-    const moodChip = item.mood ? `<span class="note-chip">${escHtml(item.mood)}</span>` : '';
-    const freezeChip = state === 'owner'
-      ? (item.is_frozen ? '<span class="note-chip frozen">已读固定</span>' : '<span class="note-chip">未读可改</span>')
-      : '';
-    const readersChip = state === 'owner'
-      ? `<span class="note-chip">可见：${item.readers?.length ? item.readers.map(actorName).join('、') : '仅自己'}</span>`
-      : '';
-
-    const canTts = activeRoom !== 'user';
-    const ttsBtn = canTts
-      ? `<button type="button" class="note-mini-btn" data-tts-id="${escHtml(item.id)}">▶ 朗读</button>`
-      : '';
-    const ownerBtns = state === 'owner'
-      ? `<button type="button" class="note-mini-btn" data-edit-id="${escHtml(item.id)}">${item.is_frozen ? '权限' : '编辑'}</button>`
-        + (!item.is_frozen ? `<button type="button" class="note-mini-btn danger" data-delete-id="${escHtml(item.id)}">删除</button>` : '')
-      : '';
-
-    const previewText = item.content || item.excerpt || (
-      state === 'diary_open' && !(item.opened_by_me ?? item.viewer_opened)
-        ? '尚未翻开正文，点击展开阅读。'
-        : ''
-    );
-    const previewHtml = previewText
-      ? `<div class="note-excerpt">${escHtml(plainSnippet(previewText))}</div>`
-      : '';
-
-    return `
-      <article class="note-card readable" data-open="1" data-note-id="${escHtml(item.id)}">
-        <div class="note-card-head">
-          <span class="note-status-badge ${escHtml(statusKey)}">${escHtml(statusText)}</span>
-          <span class="note-date">${escHtml(item.day_key)} ${escHtml(formatTimeHM(item.created_at))}</span>
-          ${unreadChip}${newCommentChip}${moodChip}${freezeChip}${readersChip}
-        </div>
-        <h3 class="note-title">${titleText}</h3>
-        ${previewHtml}
-        <div class="note-foot">
-          <span>${escHtml(EXPECT_ICONS[item.response_expectation] || '')}${item.comment_count ? ` · ${item.comment_count} 条留言` : ''}</span>
-          <div class="note-foot-actions">${ttsBtn}${ownerBtns}</div>
-        </div>
-      </article>`;
+    const flags = [];
+    if (state === 'owner') flags.push(STATUS_LABELS[item.status], item.is_frozen ? '已读固定' : '可编辑');
+    if (state === 'locked_unlocked') flags.push('已解锁');
+    if (item.can_read && !item.opened_by_me && state !== 'owner') flags.push('未读');
+    if (item.has_new_comments) flags.push('新留言');
+    return `<article class="note-card ${escHtml(state)}" data-note-id="${id}">
+      <button class="entry">
+        <span class="stamp"><b>${day}日</b> ${escHtml(time)}</span>
+        <span class="entry-copy"><strong>${title}</strong>
+          ${flags.length ? `<small>${escHtml(flags.join(' · '))}</small>` : ''}
+          ${summary ? `<span class="summary">${escHtml(summary)}</span>` : ''}
+        </span>
+      </button>
+      ${item.can_read ? `<div class="entry-actions">
+        ${state !== 'owner' ? `<button data-tts-id="${id}">朗读</button>` : ''}
+        <button class="jump">${icon('chat')} ${Number(item.comment_count) || 0} 条留言 ›</button>
+      </div>` : ''}
+    </article>`;
   }
 
-  async function openNoteDetail(roomOwner, noteId) {
+  function highlightSelection() {
+    $('notesFeed').querySelectorAll('.note-card').forEach(card => {
+      card.querySelector('.entry').setAttribute('aria-current', String(card.dataset.noteId === selectedId));
+    });
+  }
+
+  // 只在明确点选后打开；两种布局使用同一个阅读节点，折叠时不请求详情。
+  function closeDetailModal() {
+    ++readingRequest;
+    if (openedDetailNote) {
+      readingPositions.set(openedDetailNote.id, $('detailBody').scrollTop);
+      const text = $('commentInput')?.value;
+      if (text) drafts.set(openedDetailNote.id, { text, reply: replyToComment?.id });
+      else drafts.delete(openedDetailNote.id);
+    }
+    selectedId = null;
+    openedDetailNote = null;
+    replyToComment = null;
+    $('detailOverlay').classList.remove('show');
+    $('detailBody').replaceChildren();
+    highlightSelection();
+  }
+
+  function selectPage(id) {
+    closeDetailModal();
+    selectedId = id;
+    highlightSelection();
+    $('detailOverlay').classList.add('show');
+    return readingRequest;
+  }
+
+  async function openNoteDetail(roomOwner, noteId, comments = false) {
+    const request = selectPage(noteId);
+    $('detailTitle').textContent = '翻页中…';
     try {
       const detail = await api('GET', `/api/rooms/${encodeURIComponent(roomOwner)}/notes/${encodeURIComponent(noteId)}?mark_opened=true`);
+      if (request !== readingRequest) return;
       openedDetailNote = detail;
-      replyToComment = null;
-      editingCommentId = null;
+      const draft = drafts.get(noteId);
+      replyToComment = detail.comments?.find(c => c.id === draft?.reply) || null;
       renderDetailModal(detail);
-      $('detailOverlay').classList.add('show');
+      if (draft && $('commentInput')) $('commentInput').value = draft.text;
+      $('detailBody').scrollTop = readingPositions.get(noteId) || 0;
+      if (comments) jumpToComments();
       loadRoomNotes({ recordVisit: false });
     } catch (err) {
+      if (request !== readingRequest) return;
+      closeDetailModal();
       showToast(err.message || '还不能打开这一页');
     }
   }
 
-  function closeDetailModal() {
-    $('detailOverlay').classList.remove('show');
-    openedDetailNote = null;
-    replyToComment = null;
-    editingCommentId = null;
+  function jumpToComments() {
+    $('detailBody').querySelector('.comments-section').scrollIntoView({ block: 'start' });
+  }
+
+  function showThreshold(item) {
+    const request = selectPage(item.id);
+    const body = $('detailBody');
+    const sealed = item.access_state === 'sealed';
+    $('detailTitle').textContent = sealed ? `${item.day_key} · 第${item.day_seq}篇` : formatFullDateTime(item.created_at);
+    if (sealed) {
+      body.innerHTML = `<div class="door">这一天在这里亮过一盏灯，<br>正文尚未向你开放。</div>`;
+      return;
+    }
+    if (!item.can_unlock) return;
+    body.innerHTML = `<form class="letter">
+      <h2>暗号页 ${icon('lock')}</h2>
+      <p>${escHtml(item.passphrase_hint || '凭你们的默契试试吧')}</p>
+      <label>${icon('key')}<input aria-label="暗号" placeholder="输入暗号" autocomplete="off"></label>
+      <button>揭开</button><small role="status"></small>
+    </form>`;
+    const form = body.querySelector('form');
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const guess = form.querySelector('input').value;
+      const feedback = form.querySelector('small');
+      if (!guess.trim()) {
+        feedback.textContent = '先写下你猜到的暗号吧';
+        return;
+      }
+      const submit = form.querySelector('button');
+      if (submit.disabled) return;
+      submit.disabled = true;
+      try {
+        const res = await api('POST', `/api/rooms/${encodeURIComponent(item.owner_id)}/notes/${encodeURIComponent(item.id)}/unlock`, { passphrase: guess });
+        if (request !== readingRequest) return;
+        if (res.unlocked && res.note) {
+          openedDetailNote = res.note;
+          renderDetailModal(res.note);
+          loadRoomNotes({ recordVisit: false });
+        } else feedback.textContent = res.message || '还没打开';
+      } catch (err) {
+        feedback.textContent = err.message || '还没打开';
+      } finally {
+        submit.disabled = false;
+      }
+    };
   }
 
   function renderDetailModal(note) {
-    $('detailTitle').textContent = note.title || '无题';
+    const request = readingRequest;
+    const body = $('detailBody');
+    const position = body.scrollTop;
+    const focused = document.activeElement === $('commentInput');
+    const draft = $('commentInput')?.value || '';
+    $('detailTitle').textContent = formatFullDateTime(note.created_at);
     const isOwner = note.access_state === 'owner';
     const statusText = note.access_state === 'locked_unlocked'
       ? '暗号页 · 已解锁'
@@ -500,23 +522,23 @@
         const whoList = (note.opened_readers || []).map(r => `${actorName(r.viewer_id)}`).join('、');
         freezeHtml = `
           <div class="detail-freeze-banner">
-            🔒 原文已固定：<strong>${escHtml(whoList || '受邀者')}</strong> 已实际读过正文，标题、正文与心情不能无痕修改，也不再撤回已读者的可见权限。你可以继续补充留言、扩邀新读者，或基于此篇另写关联新笔记。
+            原文已固定：<strong>${escHtml(whoList || '受邀者')}</strong> 已实际读过正文，标题、正文与心情不能无痕修改，也不再撤回已读者的可见权限。你可以继续补充留言、扩邀新读者，或基于此篇另写关联新笔记。
           </div>`;
       } else {
         freezeHtml = `
           <div class="detail-freeze-banner mutable">
-            ✏️ 目前还没有受邀者实际读过正文：你可以随时修改标题正文、调整可见范围或流转状态（私人页 ⇄ 暗号页 ⇄ 日记）。
+            目前还没有受邀者实际读过正文：你可以随时修改标题正文、调整可见范围或流转状态（私人页 ⇄ 暗号页 ⇄ 日记）。
           </div>`;
       }
     } else if (note.is_frozen) {
-      freezeHtml = `<div class="detail-freeze-banner">📖 你已打开过这篇正文：作者为你保留了永久可见权，原文也会保持此刻的原貌。</div>`;
+      freezeHtml = `<div class="detail-freeze-banner">你已打开过这篇正文：作者为你保留了永久可见权，原文也会保持此刻的原貌。</div>`;
     }
 
     let passphraseHtml = '';
     if (isOwner && note.status === 'locked') {
       const pwText = note.passphrase
-        ? `🔑 暗号：<strong>${escHtml(note.passphrase)}</strong>`
-        : '🔑 暗号：未保留原文（写于支持查看原暗号之前，未读前可编辑重设）';
+        ? `暗号：<strong>${escHtml(note.passphrase)}</strong>`
+        : '暗号：未保留原文（写于支持查看原暗号之前，未读前可编辑重设）';
       const hintPart = note.passphrase_hint ? ` · 提示：${escHtml(note.passphrase_hint)}` : '';
       passphraseHtml = `<div class="detail-expect-banner">${pwText}${hintPart}</div>`;
     }
@@ -525,9 +547,9 @@
     if (note.referenced_note) {
       const ref = note.referenced_note;
       if (ref.accessible) {
-        refHtml = `<button type="button" class="detail-ref-link" data-jump-note="${escHtml(ref.id)}" data-jump-owner="${escHtml(ref.owner_id)}">🔗 关联笔记：《${escHtml(ref.title || '无题')}》（${escHtml(ref.day_key)}）</button>`;
+        refHtml = `<button type="button" class="detail-ref-link" data-jump-note="${escHtml(ref.id)}" data-jump-owner="${escHtml(ref.owner_id)}">关联笔记：《${escHtml(ref.title || '无题')}》（${escHtml(ref.day_key)}）</button>`;
       } else {
-        refHtml = `<div class="detail-expect-banner">🔗 关联了一篇 ${escHtml(ref.day_key)} 的旧笔记（当前未向你开放正文）</div>`;
+        refHtml = `<div class="detail-expect-banner">关联了一篇 ${escHtml(ref.day_key)} 的旧笔记（当前未向你开放正文）</div>`;
       }
     }
 
@@ -555,7 +577,7 @@
           <button type="button" class="note-mini-btn" id="cancelReplyBtn">取消回复</button>
         </div>
         <form class="comment-compose" id="commentForm">
-          <textarea id="commentInput" placeholder="写下想补充或回应的话（保留作者、时间与回复关系）…"></textarea>
+          <textarea id="commentInput" placeholder="写下留言…"></textarea>
           <div style="display:flex;justify-content:flex-end;">
             <button type="submit" class="btn-primary">发送留言</button>
           </div>
@@ -563,27 +585,33 @@
       : `<div style="font-size:12px;color:var(--text3);">作者本篇未向你开放留言权限。</div>`;
 
     $('detailBody').innerHTML = `
+      <h1>${escHtml(note.title || '无题')}</h1>
       <div class="detail-meta-bar">
         <span class="note-status-badge ${escHtml(note.status)}">${escHtml(statusText)}</span>
-        <span class="note-date">${escHtml(formatFullDateTime(note.created_at))}</span>
+
         ${note.mood ? `<span class="note-chip">${escHtml(note.mood)}</span>` : ''}
         ${isOwner ? `<span class="note-chip">可见：${note.readers?.length ? note.readers.map(actorName).join('、') : '仅自己'}</span>` : ''}
         ${isOwner ? `<span class="note-chip">可留言：${note.commenters?.length ? note.commenters.map(actorName).join('、') : '仅作者'}</span>` : ''}
       </div>
-      <div class="detail-expect-banner">${escHtml(EXPECT_ICONS[note.response_expectation] || note.response_expectation_label || '')}</div>
+      <div class="reading-tools"><span>${escHtml(note.response_expectation_label || '')}</span>${ttsSection}
+        <button class="note-mini-btn jump">${icon('chat')} 留言 ${comments.length}</button>
+      </div>
       ${passphraseHtml}
-      ${freezeHtml}
       ${refHtml}
-      ${ttsSection}
       <div class="detail-content chatroom-md">${renderMarkdownBody(note.content)}</div>
+      ${freezeHtml ? `<details class="rights"><summary>${isOwner ? '编辑与阅读权限' : '阅读权限'}</summary>${freezeHtml}</details>` : ''}
       ${ownerButtons}
       <section class="comments-section">
-        <h4>留言板（${comments.length}）</h4>
+        <h4>留言 · ${comments.length}</h4>
         <div id="detailCommentsList" style="display:flex;flex-direction:column;gap:8px;">${commentsHtml}</div>
         ${canCommentHtml}
       </section>
     `;
 
+    body.querySelector('.jump').onclick = jumpToComments;
+    if ($('commentInput')) $('commentInput').value = draft;
+    if (focused) $('commentInput')?.focus({ preventScroll: true });
+    body.scrollTop = position;
     // 绑定详情内事件
     $('detailBody').querySelector('[data-jump-note]')?.addEventListener('click', e => {
       const btn = e.currentTarget;
@@ -629,7 +657,7 @@
         const cid = btn.dataset.editCid;
         const target = comments.find(x => x.id === cid);
         if (!target) return;
-        const nextText = window.prompt('修改这条留言（保存后会保留“已编辑”标记）：', target.content);
+        const nextText = await askOnPaper('修改留言（保存后标为已编辑）', target.content);
         if (nextText === null) return;
         if (!nextText.trim()) {
           showToast('留言内容不能为空');
@@ -639,7 +667,7 @@
           const res = await api('PUT', `/api/rooms/${encodeURIComponent(note.owner_id)}/notes/${encodeURIComponent(note.id)}/comments/${encodeURIComponent(cid)}`, {
             content: nextText.trim(),
           });
-          if (res.note) {
+          if (request === readingRequest && res.note) {
             openedDetailNote = res.note;
             renderDetailModal(res.note);
             loadRoomNotes({ recordVisit: false });
@@ -654,13 +682,16 @@
       e.preventDefault();
       const input = $('commentInput');
       const text = input.value.trim();
-      if (!text) return;
+      if (!text || input.readOnly) return;
+      input.readOnly = true;
       try {
         const res = await api('POST', `/api/rooms/${encodeURIComponent(note.owner_id)}/notes/${encodeURIComponent(note.id)}/comments`, {
           content: text,
           reply_to_comment_id: replyToComment?.id || null,
         });
-        if (res.note) {
+        if (res.note && drafts.get(note.id)?.text.trim() === text) drafts.delete(note.id);
+        if (request === readingRequest && res.note) {
+          $('commentInput').value = '';
           replyToComment = null;
           openedDetailNote = res.note;
           renderDetailModal(res.note);
@@ -668,6 +699,8 @@
         }
       } catch (err) {
         showToast(err.message || '留言失败');
+      } finally {
+        input.readOnly = false;
       }
     });
 
@@ -687,7 +720,7 @@
         </div>`
       : '';
     return `
-      <div class="comment-item">
+      <div class="comment-item">${avatar(c.author_id)}
         <div class="comment-head">
           <span><span class="comment-author">${escHtml(c.author_label || actorName(c.author_id))}</span>${editedMark}</span>
           <span>${escHtml(formatFullDateTime(c.created_at))}</span>
@@ -698,8 +731,21 @@
       </div>`;
   }
 
+  function askOnPaper(title, text) {
+    const dialog = $('paperDialog');
+    const input = dialog.querySelector('textarea');
+    input.hidden = text === undefined;
+    input.value = text || '';
+    dialog.querySelector('label').textContent = title;
+    dialog.returnValue = '';
+    dialog.showModal();
+    return new Promise(resolve => {
+      dialog.onclose = () => resolve(dialog.returnValue === 'ok' ? (input.hidden || input.value) : null);
+    });
+  }
+
   async function deleteUserNote(noteId) {
-    if (!window.confirm('确定删除这篇尚未被读过的笔记吗？')) return false;
+    if (!await askOnPaper('确定删除这篇尚未被读过的笔记吗？')) return false;
     try {
       await api('DELETE', `/api/rooms/user/notes/${encodeURIComponent(noteId)}`);
       showToast('已删除');
@@ -842,7 +888,9 @@
         showToast('已写入知的房间');
       }
       closeComposer();
+      closeDetailModal();
       activeRoom = 'user';
+      loadThoughtCards();
       renderRoomTabs();
       renderFilters();
       await loadOverview();
@@ -859,7 +907,7 @@
       const id = btn.dataset.ttsId;
       const playing = roomTtsPlayingId === id && !roomTtsAudio.paused;
       const loading = roomTtsLoadingId === id;
-      btn.textContent = loading ? '⏳ 生成中' : (playing ? '⏹ 停止' : '▶ 朗读');
+      btn.innerHTML = loading ? '生成中…' : (playing ? '停止' : icon('sound') + ' 朗读');
       btn.classList.toggle('playing', playing);
     });
   }
@@ -1120,6 +1168,24 @@
   // ── 事件绑定与初始化 ──────────────────────────────────────
 
   function bindEvents() {
+    document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon); });
+    for (const [toggle, panel] of [['monthToggle','months'], ['searchToggle','roomSearchInput'], ['filterToggle','filterPills']]) {
+      $(toggle).onclick = () => {
+        $(panel).hidden = !$(panel).hidden;
+        $(toggle).setAttribute('aria-expanded', String(!$(panel).hidden));
+        if (!$(panel).hidden && panel === 'roomSearchInput') $(panel).focus();
+      };
+    }
+    const directory = document.querySelector('.rooms-page');
+    directory.addEventListener('scroll', () => {
+      if (activeMonth) return;
+      const top = document.querySelector('.tools').getBoundingClientRect().bottom;
+      const current = [...directory.querySelectorAll('.month-group')].find(group => group.getBoundingClientRect().bottom > top);
+      if (current && current.dataset.month !== $('monthLabel').dataset.month) {
+        $('monthLabel').dataset.month = current.dataset.month;
+        $('monthLabel').textContent = current.dataset.month.replace('-', '年') + '月';
+      }
+    }, { passive: true });
     $('newNoteBtn').addEventListener('click', () => openComposer(null));
     $('closeDetailBtn').addEventListener('click', closeDetailModal);
     $('detailOverlay').addEventListener('click', e => {
@@ -1168,14 +1234,15 @@
       } catch (err) { showToast(err.message || '操作失败'); }
     });
 
+    const visibleMonth = () => activeMonth || $('monthLabel').dataset.month || '';
     $('prevMonthBtn').addEventListener('click', () => {
-      activeMonth = shiftMonth(activeMonth, -1);
+      activeMonth = shiftMonth(visibleMonth(), -1);
       activeDate = '';
       renderMonthBar();
       loadRoomNotes({ recordVisit: false });
     });
     $('nextMonthBtn').addEventListener('click', () => {
-      activeMonth = shiftMonth(activeMonth, 1);
+      activeMonth = shiftMonth(visibleMonth(), 1);
       activeDate = '';
       renderMonthBar();
       loadRoomNotes({ recordVisit: false });
@@ -1189,7 +1256,7 @@
     $('toggleCalBtn').addEventListener('click', () => {
       calendarVisible = !calendarVisible;
       if (calendarVisible && !activeMonth) {
-        activeMonth = currentMonthStr();
+        activeMonth = visibleMonth() || currentMonthStr();
         renderMonthBar();
         loadRoomNotes({ recordVisit: false });
       } else {
@@ -1216,7 +1283,10 @@
       $('thoughtsDrawer').hidden = !opening;
       $('recentThoughtsBtn').classList.toggle('active', opening);
       $('recentThoughtsBtn').setAttribute('aria-expanded', String(opening));
-      if (opening) loadRecentThoughts();
+      if (opening) {
+        document.querySelector('.rooms-page').scrollTop = 0;
+        loadRecentThoughts();
+      }
     });
     document.querySelectorAll('#thoughtsActorTabs .thought-actor-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -1239,7 +1309,7 @@
     $('thoughtCardForm').addEventListener('submit', submitThoughtCard);
 
     document.addEventListener('keydown', e => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || $('paperDialog').open) return;
       if ($('thoughtCardOverlay').classList.contains('show')) closeThoughtCardModal();
       else if ($('composerOverlay').classList.contains('show')) closeComposer();
       else if ($('detailOverlay').classList.contains('show')) closeDetailModal();
@@ -1268,9 +1338,10 @@
         loadRoomNotes({ recordVisit: false });
         loadThoughtCards();
         if (openedDetailNote && msg.data?.owner_id === openedDetailNote.owner_id) {
+          const current = openedDetailNote;
           api('GET', `/api/rooms/${encodeURIComponent(openedDetailNote.owner_id)}/notes/${encodeURIComponent(openedDetailNote.id)}?mark_opened=false`)
             .then(detail => {
-              if (openedDetailNote?.id === detail.id) {
+              if (openedDetailNote === current && current.id === detail.id) {
                 openedDetailNote = detail;
                 renderDetailModal(detail);
               }

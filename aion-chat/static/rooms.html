@@ -2,31 +2,31 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>私人空间 - Aion</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
+<title>折页 · 私人空间</title>
 <link rel="stylesheet" href="/static/common.css?v=20261228-fe87c0">
 <link rel="stylesheet" href="/static/content-markdown.css?v=20260905-fe63ec">
-<link rel="stylesheet" href="/static/rooms.css?v=20261225-516498">
+<link rel="stylesheet" href="/static/rooms.css?v=20261228-dc2f0a">
 <link rel="manifest" href="/manifest.json">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#050923">
 <script src="/static/skin-loader.js?v=20261114-83815b"></script>
 </head>
 <body data-theme="dark">
-<div class="sub-page rooms-shell">
-  <header class="top-bar rooms-topbar">
+<div class="rooms-shell">
+  <header class="rooms-topbar">
     <button type="button" class="back-btn" onclick="navigateSubPageBack()" aria-label="返回">‹</button>
-    <h2>私人空间</h2>
+    <h2><i>Riverfold</i>折页</h2>
     <div class="rooms-top-actions">
-      <button type="button" class="rooms-pill-btn" id="recentThoughtsBtn" aria-expanded="false">
-        <span>💭 近期想法</span>
+      <button type="button" class="rooms-pill-btn" id="recentThoughtsBtn" title="近期想法" aria-label="近期想法" aria-expanded="false">
+        <span data-icon="chat"></span>
         <span class="rooms-pill-count" id="recentThoughtCount"></span>
       </button>
-      <button type="button" class="rooms-write-btn" id="newNoteBtn">+ 写一篇</button>
+      <button type="button" class="rooms-write-btn" id="newNoteBtn" aria-label="写一篇" title="写一篇" data-icon="write"></button>
     </div>
   </header>
 
-  <main class="page-content rooms-page">
+  <main class="rooms-page">
     <!-- 三个独立房间切换栏 -->
     <section class="room-tabs" id="roomTabs" aria-label="切换独立房间"></section>
 
@@ -56,15 +56,19 @@
 
     <!-- 筛选栏 / 月份切换 / 日历 / 搜索 -->
     <section class="room-controls">
+      <div class="tools">
+        <button id="monthToggle" aria-expanded="false"><span id="monthLabel">全部月份</span> ▾</button>
+        <button id="searchToggle" data-icon="search" aria-label="搜索" aria-expanded="false"></button>
+        <button id="filterToggle" data-icon="filter" aria-label="筛选" aria-expanded="false"></button>
+        <button id="toggleCalBtn" data-icon="calendar" aria-label="日历" aria-expanded="false"></button>
+      </div>
+      <button type="button" class="room-date-chip" id="selectedDateChip" hidden></button>
       <div class="room-filter-row">
-        <div class="room-filters" id="filterPills"></div>
-        <div class="room-month-bar">
-          <button type="button" class="room-month-btn" id="prevMonthBtn" aria-label="上个月">◀</button>
-          <span class="room-month-label" id="monthLabel">全部月份</span>
-          <button type="button" class="room-month-btn" id="nextMonthBtn" aria-label="下个月">▶</button>
+        <div class="room-filters" id="filterPills" hidden></div>
+        <div class="room-month-bar" id="months" hidden>
+          <button type="button" class="room-month-btn" id="prevMonthBtn" aria-label="上个月">上月</button>
+          <button type="button" class="room-month-btn" id="nextMonthBtn" aria-label="下个月">下月</button>
           <button type="button" class="room-month-btn" id="allMonthBtn">全部</button>
-          <button type="button" class="room-month-btn" id="toggleCalBtn">日历</button>
-          <button type="button" class="room-date-chip" id="selectedDateChip" hidden></button>
         </div>
       </div>
       <div class="mini-cal" id="miniCalendarPanel" hidden>
@@ -73,7 +77,7 @@
         </div>
         <div class="mini-cal-grid" id="miniCalendarGrid"></div>
       </div>
-      <input type="search" class="room-search-input" id="roomSearchInput" placeholder="搜索当前已开放笔记的标题、正文或心情…" autocomplete="off">
+      <input type="search" class="room-search-input" id="roomSearchInput" hidden placeholder="搜索当前已开放笔记的标题、正文或心情…" autocomplete="off">
     </section>
 
     <!-- 按月分组卡片流 -->
@@ -91,10 +95,10 @@
       <div class="thought-cards-list" id="thoughtCardsList"></div>
     </section>
   </main>
-</div>
+  <div class="flyleaf">选一页，慢慢读。</div>
 
 <!-- 笔记详情 & 留言板弹窗 -->
-<div class="rooms-overlay" id="detailOverlay" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+<div class="rooms-overlay" id="detailOverlay" role="region" aria-labelledby="detailTitle">
   <div class="rooms-modal">
     <div class="rooms-modal-head">
       <h3 id="detailTitle">笔记详情</h3>
@@ -103,6 +107,18 @@
     <div class="rooms-modal-body" id="detailBody"></div>
   </div>
 </div>
+
+</div>
+<dialog id="paperDialog">
+  <form method="dialog">
+    <label for="paperText"></label>
+    <textarea id="paperText"></textarea>
+    <div class="modal-footer-btns">
+      <button class="btn-secondary" value="cancel">取消</button>
+      <button class="btn-primary" value="ok">确定</button>
+    </div>
+  </form>
+</dialog>
 
 <!-- 新建 / 编辑笔记弹窗 -->
 <div class="rooms-overlay" id="composerOverlay" role="dialog" aria-modal="true" aria-labelledby="composerHeading">
@@ -221,6 +237,6 @@
 <script src="/static/common.js?v=20261228-6a48c5"></script>
 <script src="/static/vendor/markdown-it-15.0.1.min.js?v=20260905-f9f377"></script>
 <script src="/static/chatroom-markdown.js?v=20261106-6f615b"></script>
-<script src="/static/rooms.js?v=20261121-0862ec"></script>
+<script src="/static/rooms.js?v=20261228-83486e"></script>
 </body>
 </html>
