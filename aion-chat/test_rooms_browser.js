@@ -10,7 +10,7 @@ test('折页：只有点选可读项才记已读，折叠时保留阅读位置�
     page.setDefaultTimeout(5000);
     const errors=[], opens=[];
     const entry={owner_id:'aion',id:'winter',day_key:'2026-12-28',created_at:1798440000,
-      title:'初雪',status:'diary',can_read:true,access_state:'diary_open',opened_by_me:false};
+      title:'初雪',mood:'平静',status:'diary',can_read:true,access_state:'diary_open',opened_by_me:false};
     const items=[entry,
       {...entry,id:'secret',can_read:false,can_unlock:true,access_state:'locked_invited',passphrase_hint:'提示'},
       {...entry,id:'sealed:aion:2026-12-28:1',can_read:false,access_state:'sealed',day_seq:1}];
@@ -56,6 +56,12 @@ test('折页：只有点选可读项才记已读，折叠时保留阅读位置�
     assert.ok(bounds.bottom<=bounds.height*0.88);
     assert.ok(Math.abs(bounds.indexBottom-bounds.bottom)<1);
     assert.ok(bounds.send<=bounds.bottom);
+    assert.equal(await page.locator('#notesFeed [data-tts-id],#notesFeed .jump').count(),0);
+    assert.equal(await page.locator('#detailBody .note-mood').innerText(),'平静');
+    assert.ok(await page.locator('#detailBody .note-mood').isVisible());
+    assert.ok(await page.locator('#detailBody [data-tts-id]').isVisible());
+    await page.evaluate(()=>document.fonts.ready);
+    assert.ok(await page.evaluate(()=>[...document.fonts].some(f=>f.family==='Zhuque' && f.status==='loaded')));
     const more=page.locator('.note-more summary');
     assert.equal(await page.locator('.detail-meta-bar').isVisible(),false);
     await more.click();

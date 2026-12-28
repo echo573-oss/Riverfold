@@ -354,19 +354,9 @@
         if (item.can_read) openNoteDetail(item.owner_id, item.id);
         else showThreshold(item);
       };
-      const jump = card.querySelector('.jump');
-      if (jump) jump.onclick = () => openNoteDetail(item.owner_id, item.id, true);
     });
     highlightSelection();
 
-    feed.querySelectorAll('[data-tts-id]').forEach(btn => {
-      btn.addEventListener('click', e => {
-        e.stopPropagation();
-        toggleNoteTts(activeRoom, btn.dataset.ttsId);
-      });
-    });
-
-    refreshTtsButtons();
   }
 
   function renderCardHTML(item) {
@@ -397,10 +387,6 @@
           ${summary ? `<span class="summary">${escHtml(summary)}</span>` : ''}
         </span>
       </button>
-      ${item.can_read ? `<div class="entry-actions">
-        ${state !== 'owner' ? `<button data-tts-id="${id}">朗读</button>` : ''}
-        <button class="jump">${icon('chat')} ${Number(item.comment_count) || 0} 条留言 ›</button>
-      </div>` : ''}
     </article>`;
   }
 
@@ -464,7 +450,7 @@
     return readingRequest;
   }
 
-  async function openNoteDetail(roomOwner, noteId, comments = false) {
+  async function openNoteDetail(roomOwner, noteId) {
     const request = selectPage(noteId);
     $('detailTitle').textContent = '翻页中…';
     try {
@@ -476,7 +462,6 @@
       renderDetailModal(detail);
       if (draft && $('commentInput')) $('commentInput').value = draft.text;
       restoreAnchor(readingPositions.get(noteId));
-      if (comments) jumpToComments();
       loadRoomNotes({ recordVisit: false });
     } catch (err) {
       if (request !== readingRequest) return;
@@ -622,7 +607,6 @@
           <div class="note-options">
             <div class="detail-meta-bar">
               <span>${escHtml(statusText)}</span>
-              ${note.mood ? `<span>${escHtml(note.mood)}</span>` : ''}
               ${isOwner ? `<span>可见：${note.readers?.length ? note.readers.map(actorName).map(escHtml).join('、') : '仅自己'}</span>
               <span>可留言：${note.commenters?.length ? note.commenters.map(actorName).map(escHtml).join('、') : '仅作者'}</span>` : ''}
             </div>
@@ -635,6 +619,7 @@
           </div>
         </details>
       </div>
+      ${note.mood ? `<div class="note-mood">${escHtml(note.mood)}</div>` : ''}
       ${refHtml}
       <div class="detail-content chatroom-md">${renderMarkdownBody(note.content)}</div>
       <section class="comments-section">
