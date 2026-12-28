@@ -1050,15 +1050,10 @@ async def list_room_notes(
                 if needle not in haystack:
                     continue
 
-            if filter_kind == "diary" and proj["status"] != "diary":
-                continue
-            elif filter_kind == "locked":
-                if viewer_id == room_owner:
-                    if proj["status"] != "locked":
-                        continue
-                else:
-                    if proj["status"] != "locked":
-                        continue
+            # 未开放页没有 status，按类型筛选时不能用原始行推断它的类型。
+            if filter_kind in ("diary", "locked"):
+                if proj.get("status") != filter_kind:
+                    continue
             elif filter_kind == "private":
                 if viewer_id == room_owner:
                     if proj["status"] != "private":

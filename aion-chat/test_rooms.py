@@ -167,6 +167,11 @@ class RoomsSystemTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(stub["content"], "")
             self.assertNotIn("status", stub)
 
+        for kind, expected in (("diary", open_diary), ("locked", locked)):
+            filtered = client.get(f"/api/rooms/aion/notes?filter={kind}&record_visit=false")
+            self.assertEqual(filtered.status_code, 200)
+            self.assertEqual([item["id"] for item in filtered.json()["items"]], [expected["id"]])
+
         # 搜索不能命 Private / Uninvited / 未解锁 Locked
         for query in ("SECRET_BODY_ALPHA", "UNINVITED_TITLE", "LOCKED_BODY", "星光坠落处"):
             s_resp = client.get(f"/api/rooms/aion/notes?q={query}&record_visit=false")
