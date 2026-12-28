@@ -52,13 +52,13 @@ D:\AionsHome\.venv\Scripts\python.exe scripts\cli_delegate.py `
 ```
 
 - 首次派发可先加 `--dry-run` 预演查看生成的 `prompt.md` 与命令。
-- 若第一轮审阅发现局部问题需要返修，传入 `--worktree <上一轮输出的 worktree 路径>` 即可在原 worktree 上续修，无需重拉。
+- 若第一轮审阅发现局部问题需要返修，传入 `--worktree <上一轮输出的 worktree 路径>` 即可在原 worktree 上续修，无需重拉。同一根因问题最多自动返修两轮（新样例/边界/变体计入同一轮次，禁拆分、重编号或换引擎重置计数）；两轮仍未通过须停止自动返修并升级用户裁决（细则见 `reviews/BRIEF-TEMPLATE.md`）。
 
 ### 3. 主 Agent 审阅、整合与合线
 
 1. 检查脚本输出的 `status`（须为 `PASS`，主工作区改动为空、`forbidden_hits` 与 `out_of_scope` 为空、`guard-check` 退出码为 `0`）。
-2. 阅读 `worktree.patch` 与相关源码，重点核对：边界校验、双库/数据隔离、异常兜底与同类调用方一致性。
-3. 审定通过后，将目标文件合回主工作区，按需完成前端整合与 `?v=` 同步，在主工作区跑对应增量单测与 `scripts/guard-check.py --paths ...`，再按路径显式提交。
+2. 阅读 `worktree.patch` 与相关源码，按 `reviews/BRIEF-TEMPLATE.md` 的复审原则独立核查（除边界校验、双库/数据隔离、异常兜底与同类调用方一致性外，一并看需求/入口贯通、胶水代码、成本与必要性及测试有效性），问题按四档裁决（`阻断交付` / `建议本次修复` / `可以延后` / `接受现状`）。
+3. 审定通过后，将目标文件合回主工作区，按需完成前端整合与 `?v=` 同步；若整合引入改动、冲突或依赖/环境变化则在主工作区定向补跑增量单测（worktree 内已有可信通过证据且未变的测试直接采信、不机械重跑），跑 `scripts/guard-check.py --paths ...`，再按路径显式提交。
 
 ### 4. 清理临时 worktree
 
