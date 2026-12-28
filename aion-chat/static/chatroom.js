@@ -3793,7 +3793,28 @@ function crFetchRoomMessages(options = {}) {
       if (options?.reason === 'android_resume' && !options.snapshot && !options.replaceHistory
           && crRenderedRoomId === roomId && (inHistorySlice || awayFromBottom)) {
         const prevScrollTop = hasScrollBox ? messagesEl.scrollTop : 0;
-        if (inHistorySlice) {
+        const latestIds = new Set(msgs.map(m => m?.id).filter(Boolean));
+        const existingMsgs = Object.values(crMessagesById);
+        const hasOverlap = existingMsgs.some(m => m?.id && latestIds.has(m.id));
+        const hasGap = !inHistorySlice && msgs.length >= 100 && existingMsgs.length > 0 && !hasOverlap;
+        const compareCursor = (aTs, aId, bTs, bId) => {
+          const numA = typeof aTs === 'number' ? aTs : Number(aTs);
+          const numB = typeof bTs === 'number' ? bTs : Number(bTs);
+          if (Number.isFinite(numA) && Number.isFinite(numB)) {
+            if (numA !== numB) return numA < numB ? -1 : 1;
+          } else {
+            const strA = String(aTs ?? '');
+            const strB = String(bTs ?? '');
+            if (strA !== strB) return strA < strB ? -1 : 1;
+          }
+          const idA = String(aId ?? '');
+          const idB = String(bId ?? '');
+          return idA === idB ? 0 : (idA < idB ? -1 : 1);
+        };
+        if (inHistorySlice || hasGap) {
+          if (hasGap && typeof crHistoryPager !== 'undefined') {
+            crHistoryPager.enterHistorySlice?.({ hasNewer: true });
+          }
           for (const msg of msgs) {
             if (!msg?.id) continue;
             const existing = crMessagesById[msg.id];
@@ -3805,21 +3826,31 @@ function crFetchRoomMessages(options = {}) {
               const seen = typeof crFinalMessageIds !== 'undefined' && crFinalMessageIds?.has?.(msg.id);
               if (!seen) {
                 if (typeof crFinalMessageIds !== 'undefined') crFinalMessageIds?.add?.(msg.id);
-                crHistoryPager.onLiveMessageWhileInHistory();
+                if (typeof crHistoryPager !== 'undefined') crHistoryPager.onLiveMessageWhileInHistory?.();
               }
             }
           }
+        } else if (msgs.length === 0) {
+          if (existingMsgs.length > 0) {
+            oldestMsgTs = null;
+            oldestMsgId = "";
+            newestMsgTs = null;
+            newestMsgId = "";
+            noMoreMessages = true;
+            renderMessages([]);
+          }
         } else {
-          const latestIds = new Set(msgs.map(m => m?.id).filter(Boolean));
-          const windowStartTs = msgs[0]?.created_at;
-          if (windowStartTs != null) {
-            for (const existing of Object.values(crMessagesById)) {
-              if (!existing?.id || existing.created_at == null) continue;
-              if (existing.created_at >= windowStartTs && !latestIds.has(existing.id)) {
-                delete crMessagesById[existing.id];
-                if (hasScrollBox && typeof messagesEl.querySelector === 'function') {
-                  messagesEl.querySelector(`[data-msg-id="${existing.id}"]`)?.remove?.();
-                }
+          const fullWindow = msgs.length < 100;
+          const head = msgs[0];
+          for (const existing of existingMsgs) {
+            if (!existing?.id || latestIds.has(existing.id)) continue;
+            const insideWindow = fullWindow
+              || (head && compareCursor(existing.created_at, existing.id, head.created_at, head.id) > 0);
+            if (insideWindow) {
+              delete crMessagesById[existing.id];
+              window.AionOfflineChat?.remove?.('room:' + roomId, existing.id);
+              if (hasScrollBox && typeof messagesEl.querySelector === 'function') {
+                messagesEl.querySelector(`[data-msg-id="${existing.id}"]`)?.remove?.();
               }
             }
           }
@@ -3831,8 +3862,9 @@ function crFetchRoomMessages(options = {}) {
               else crMessagesById[msg.id] = msg;
             }
           }
+          if (fullWindow) noMoreMessages = true;
           const last = msgs[msgs.length - 1];
-          if (last && (newestMsgTs == null || last.created_at >= newestMsgTs)) {
+          if (last && (newestMsgTs == null || compareCursor(last.created_at, last.id, newestMsgTs, newestMsgId) >= 0)) {
             newestMsgTs = last.created_at;
             newestMsgId = last.id || "";
           }
@@ -3877,7 +3909,7 @@ function crFetchRoomMessages(options = {}) {
     // and retry after the burst instead of repainting an obsolete snapshot.
     setTimeout(() => {
       if (currentRoom?.id === roomId && load.generation === crRoomMessageGeneration && !crRoomMessageLoad) {
-        refreshCurrentChatroomFromServer();
+        refreshCurrentChatroomFromServer(options);
       }
     }, 500);
     return false;
@@ -9574,16 +9606,30 @@ window.ExpressiveVoice?.configure((url, text) => {
   crFinishTTSForMsg(id, now, crAmbientClientId);
 }, { audio: _ttsEngine.audio, isPlaying: () => _ttsEngine.playing, stop: crStopTTS, scope: 'chatroom' });
 
+function crCloseTopAionModalDialog() {
+  const dialogs = document.querySelectorAll?.('dialog.aion-modal-dialog');
+  if (!dialogs || !dialogs.length) return false;
+  for (let i = dialogs.length - 1; i >= 0; i--) {
+    const dialog = dialogs[i];
+    const isOpen = dialog && (dialog.open || dialog.hasAttribute?.('open'));
+    if (!isOpen) continue;
+    // 复用 aion-dialog.js 原生 cancel 监听，确保对应的 Promise 正常 resolve
+    if (typeof Event === 'function' && typeof dialog.dispatchEvent === 'function') {
+      dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+    }
+    if (dialog.isConnected !== false && (dialog.open || dialog.hasAttribute?.('open'))) {
+      const btn = dialog.querySelector?.('.aion-modal-btn-cancel, .aion-modal-btn-confirm');
+      if (btn && typeof btn.click === 'function') btn.click();
+    }
+    return true;
+  }
+  return false;
+}
+
 window.handleAionBack = function handleChatroomBack() {
   if (window.AionImageViewer?.close?.()) return true;
   if (document.querySelector('.image-save-menu-overlay')) { closeImageSaveMenu(); return true; }
-  const dialogOverlay = document.querySelector('.aion-dialog-overlay');
-  if (dialogOverlay) {
-    const cancelBtn = dialogOverlay.querySelector('.aion-dialog-cancel, button[data-role="cancel"]');
-    if (cancelBtn) cancelBtn.click();
-    else dialogOverlay.remove();
-    return true;
-  }
+  if (crCloseTopAionModalDialog()) return true;
   if (typeof _crCamOverlay !== 'undefined' && _crCamOverlay) { crCloseCamera(); return true; }
   if (document.getElementById('crGeneratedSongPlayerOverlay')) { crCloseGeneratedSongPlayer(); return true; }
   const emberPopover = document.querySelector('.ember-header-popover:not([hidden])');
