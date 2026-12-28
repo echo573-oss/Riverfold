@@ -945,9 +945,9 @@ class ScheduleManager:
             except Exception:
                 pass
 
-        # 推送音乐卡片（带 autoplay 标记，前端自动播放）
+        # 推送音乐卡片（带 autoplay 与 alarm 标记，仅闹钟走闹铃音频流）
         if music_cards:
-            music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards, 'autoplay': True}
+            music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards, 'autoplay': True, 'alarm': True}
             await manager.broadcast({"type": "music", "data": music_data})
 
     # ── 触发定时监控 ─────────────────────────────

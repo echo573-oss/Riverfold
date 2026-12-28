@@ -257,6 +257,7 @@ public class AionPushService extends Service {
     public static final String ACTION_START_PHONE_SCREEN = "start_phone_screen_projection";
     public static final String ACTION_STOP_PHONE_SCREEN = "stop_phone_screen_projection";
     public static final String ACTION_TEST_ACCESSIBILITY_SCREEN = "test_accessibility_screen";
+    public static final String ACTION_STOP_PLAYBACK = "com.aion.chat.STOP_BACKGROUND_PLAYBACK";
     public static final String EXTRA_RESULT_CODE = "result_code";
     public static final String EXTRA_RESULT_DATA = "result_data";
     private final Object phoneScreenLock = new Object();
@@ -277,6 +278,7 @@ public class AionPushService extends Service {
     private volatile StepCounterTracker stepTracker;
     private Handler mainHandler;  // 主线程 Handler，传感器回调需要 Looper
     private BackgroundTtsPlayer backgroundTtsPlayer;
+    private BecomingNoisyMonitor becomingNoisyMonitor;
     private SharedPreferences.OnSharedPreferenceChangeListener backgroundTtsSettingsListener;
     private double backgroundTtsActiveAt;
     private boolean backgroundTtsClosing;
@@ -297,7 +299,15 @@ public class AionPushService extends Service {
         Log.i(TAG, "=== onCreate ===");
         createNotificationChannels();
         mainHandler = new Handler(Looper.getMainLooper());
+        TtsPlaybackCoordinator.shared.ensureAndroidAudioFocus(this);
         backgroundTtsPlayer = new BackgroundTtsPlayer(this, mainHandler, this::onBackgroundTtsChanged);
+        becomingNoisyMonitor = new BecomingNoisyMonitor(this, () -> mainHandler.post(() -> {
+            stopMusic();
+            if (backgroundTtsPlayer != null) backgroundTtsPlayer.stop();
+            TtsPlaybackCoordinator.shared.stopAll();
+            WebViewActivity.pausePlaybackOnAudioNoisy();
+        }));
+        becomingNoisyMonitor.register();
         backgroundTtsSettingsListener = (prefs, key) -> {
             if ("background_tts_stop".equals(key)) { backgroundTtsPlayer.stop(); return; }
             if (!"background_tts_updated".equals(key)) return;
@@ -417,6 +427,13 @@ public class AionPushService extends Service {
                 serverUrl = ws;
             }
 
+            if (ACTION_STOP_PLAYBACK.equals(action)) {
+                stopMusic();
+                if (backgroundTtsPlayer != null) backgroundTtsPlayer.stop();
+                TtsPlaybackCoordinator.shared.stopAll();
+                updateKeepAlive(PushServiceStartPolicy.keepAliveText(wsConnected.get()));
+                return START_STICKY;
+            }
             if (PushServiceStartPolicy.ACTION_SET_FOREGROUND.equals(action)) {
                 isForegroundActive = intent.getBooleanExtra("active", false);
                 if (!isForegroundActive) backgroundTtsActiveAt = System.currentTimeMillis() / 1000.0;
@@ -593,6 +610,10 @@ public class AionPushService extends Service {
     public void onDestroy() {
         Log.i(TAG, "=== onDestroy ===");
         backgroundTtsClosing = true;
+        if (becomingNoisyMonitor != null) {
+            becomingNoisyMonitor.unregister();
+            becomingNoisyMonitor = null;
+        }
         getSharedPreferences(PREFS, MODE_PRIVATE)
                 .unregisterOnSharedPreferenceChangeListener(backgroundTtsSettingsListener);
         if (backgroundTtsPlayer != null) backgroundTtsPlayer.stop();
@@ -2896,7 +2917,7 @@ public class AionPushService extends Service {
                 }
                 case "schedule_alarm": {
                     String c = data != null ? data.optString("content", "闹铃") : "闹铃";
-                    showNotif(CH_ALARM, "⏰ 闹铃", c, true);
+                    showNotif(CH_ALARM, "⏰ 闹铃", c, true, false, "", true);
                     break;
                 }
                 case "monitor_alert": {
@@ -2929,15 +2950,16 @@ public class AionPushService extends Service {
                     break;
                 }
                 case "music": {
-                    // 后台自动播放音乐（前台由 WebView JS 处理）
+                    // 后台自动播放音乐（前台由 WebView JS 处理）；仅闹钟走闹铃流
                     if (!isForegroundActive && data != null) {
+                        boolean isAlarm = data.optBoolean("alarm", false);
                         JSONArray cards = data.optJSONArray("cards");
                         if (cards != null && cards.length() > 0) {
                             JSONObject firstCard = cards.optJSONObject(0);
                             if (firstCard != null) {
                                 int songId = firstCard.optInt("id", 0);
                                 if (songId > 0) {
-                                    playMusicStream(songId);
+                                    playMusicStream(songId, isAlarm);
                                 }
                             }
                         }
@@ -3215,12 +3237,12 @@ public class AionPushService extends Service {
     //  原生音乐播放（后台 WebView 冻结时由 MediaPlayer 接管）
     // ══════════════════════════════════════════════════════════
 
-    private void playMusicStream(int songId) {
+    private void playMusicStream(int songId, boolean isAlarm) {
         // ws://host:port/ws → http://host:port
         String httpBase = serverUrl.replace("ws://", "http://").replace("wss://", "https://");
         if (httpBase.endsWith("/ws")) httpBase = httpBase.substring(0, httpBase.length() - 3);
         String streamUrl = httpBase + "/api/music/stream/" + songId;
-        Log.i(TAG, "♪ Playing music: " + streamUrl);
+        Log.i(TAG, "♪ Playing music (alarm=" + isAlarm + "): " + streamUrl);
 
         stopMusic();
 
@@ -3228,38 +3250,54 @@ public class AionPushService extends Service {
             mediaPlayer = new MediaPlayer();
             mediaPlayer.setAudioAttributes(new AudioAttributes.Builder()
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .setUsage(AudioAttributes.USAGE_ALARM)  // 走闹钟音频流，可穿透勿扰模式
+                    .setUsage(isAlarm ? AudioAttributes.USAGE_ALARM : AudioAttributes.USAGE_MEDIA)
                     .build());
-            mediaPlayer.setDataSource(streamUrl);
-            mediaPlayer.setOnPreparedListener(MediaPlayer::start);
+            java.util.Map<String, String> headers = new java.util.HashMap<>();
+            try {
+                String cookie = android.webkit.CookieManager.getInstance().getCookie(streamUrl);
+                if (cookie != null && !cookie.isEmpty()) headers.put("Cookie", cookie);
+            } catch (Exception ignored) {}
+            mediaPlayer.setDataSource(this, android.net.Uri.parse(streamUrl), headers);
+            mediaPlayer.setOnPreparedListener(mp -> {
+                mp.start();
+                updateKeepAlive(PushServiceStartPolicy.keepAliveText(wsConnected.get()));
+            });
             mediaPlayer.setOnCompletionListener(mp -> {
                 Log.i(TAG, "♪ Music finished");
                 mp.release();
                 if (mediaPlayer == mp) mediaPlayer = null;
+                updateKeepAlive(PushServiceStartPolicy.keepAliveText(wsConnected.get()));
             });
             mediaPlayer.setOnErrorListener((mp, what, extra) -> {
                 Log.e(TAG, "♪ MediaPlayer error: " + what + "/" + extra);
                 mp.release();
                 if (mediaPlayer == mp) mediaPlayer = null;
+                updateKeepAlive(PushServiceStartPolicy.keepAliveText(wsConnected.get()));
                 return true;
             });
             mediaPlayer.prepareAsync();
+            updateKeepAlive(PushServiceStartPolicy.keepAliveText(wsConnected.get()));
         } catch (Exception e) {
             Log.e(TAG, "♪ Music play error: " + e.getMessage());
             if (mediaPlayer != null) {
                 try { mediaPlayer.release(); } catch (Exception ignored) {}
                 mediaPlayer = null;
             }
+            updateKeepAlive(PushServiceStartPolicy.keepAliveText(wsConnected.get()));
         }
     }
 
     private void stopMusic() {
+        boolean hadPlayer = mediaPlayer != null;
         if (mediaPlayer != null) {
             try {
                 if (mediaPlayer.isPlaying()) mediaPlayer.stop();
                 mediaPlayer.release();
             } catch (Exception ignored) {}
             mediaPlayer = null;
+        }
+        if (hadPlayer) {
+            updateKeepAlive(PushServiceStartPolicy.keepAliveText(wsConnected.get()));
         }
     }
 
@@ -3287,14 +3325,18 @@ public class AionPushService extends Service {
 
     private void onBackgroundTtsChanged() {
         if (backgroundTtsClosing) return;
+        String statusText = PushServiceStartPolicy.keepAliveText(wsConnected.get());
+        boolean updatedForeground = false;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             int types = getForegroundServiceType();
             if (types != 0) {
                 if (backgroundTtsPlayer.hasPending()) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
                 else types &= ~ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
-                startForeground(NOTIF_FOREGROUND, buildKeepAlive(PushServiceStartPolicy.keepAliveText(wsConnected.get())), types);
+                startForeground(NOTIF_FOREGROUND, buildKeepAlive(statusText), types);
+                updatedForeground = true;
             }
         }
+        if (!updatedForeground) updateKeepAlive(statusText);
         sendBackgroundTtsState();
     }
 
@@ -3442,16 +3484,25 @@ public class AionPushService extends Service {
                 optNonNullString(data, "content")
         );
         boolean lumi = "connor_1v1".equals(optNonNullString(data, "room_type"));
+        String convId = optNonNullString(data, "conv_id");
         String roomId = optNonNullString(data, "room_id");
-        String messageId = optNonNullString(data, "id");
-        String path = lumi && !roomId.isEmpty()
-                ? "/chatroom?view=lumi&room=" + android.net.Uri.encode(roomId)
-                    + (messageId.isEmpty() ? "" : "&msg=" + android.net.Uri.encode(messageId)) : "";
-        showNotif(lumi ? CH_LUMI_DM : CH_MESSAGE, title, preview, true, false, path);
+        String path = NotificationRoutePolicy.conversationPath(data);
+        String channel = lumi ? CH_LUMI_DM : CH_MESSAGE;
+        if (isForegroundActive) {
+            WebViewActivity.checkVisibleConversation(convId, roomId, visible -> {
+                if (Boolean.TRUE.equals(visible)) {
+                    Log.d(TAG, "Suppress foreground notification for visible conversation path=" + path);
+                    return;
+                }
+                showNotif(channel, title, preview, true, false, path, false);
+            });
+            return;
+        }
+        showNotif(channel, title, preview, true, false, path, false);
     }
 
     private void showNotif(String ch, String title, String text, boolean high) {
-        showNotif(ch, title, text, high, false);
+        showNotif(ch, title, text, high, false, "", false);
     }
 
     private void showNotif(
@@ -3461,25 +3512,38 @@ public class AionPushService extends Service {
             boolean high,
             boolean silent
     ) {
-        showNotif(ch, title, text, high, silent, "");
+        showNotif(ch, title, text, high, silent, "", false);
     }
 
     private void showNotif(String ch, String title, String text, boolean high, boolean silent, String path) {
+        showNotif(ch, title, text, high, silent, path, false);
+    }
+
+    private void showNotif(String ch, String title, String text, boolean high, boolean silent, String path, boolean fullScreenAlarm) {
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm == null) return;
 
         Log.i(TAG, "NOTIFY " + title + ": " + text);
 
         boolean steward = "steward".equals(ch);
+        boolean hasRoute = !steward && NotificationRoutePolicy.isAllowedPath(path);
         Intent i = new Intent(this, steward ? WebViewActivity.class : LauncherActivity.class);
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        if (!path.isEmpty()) i.putExtra("url", getHttpBase() + path);
         if (steward) {
+            i.putExtra("url", getHttpBase() + path);
             i.putExtra(StewardReminder.EXTRA, path);
+            i.setData(android.net.Uri.parse("riverfold:" + path));
+        } else if (hasRoute) {
+            i.putExtra("url", getHttpBase() + path);
+            i.putExtra(NotificationRoutePolicy.EXTRA_PATH, path);
             i.setData(android.net.Uri.parse("riverfold:" + path));
         }
         PendingIntent pi = PendingIntent.getActivity(this, notifCounter, i,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        String category = fullScreenAlarm || CH_ALARM.equals(ch)
+                ? NotificationCompat.CATEGORY_ALARM
+                : NotificationCompat.CATEGORY_MESSAGE;
 
         NotificationCompat.Builder b = new NotificationCompat.Builder(this, ch)
                 .setSmallIcon(R.mipmap.ic_launcher)
@@ -3489,15 +3553,21 @@ public class AionPushService extends Service {
                 .setPriority(high ? NotificationCompat.PRIORITY_HIGH : NotificationCompat.PRIORITY_DEFAULT)
                 .setContentIntent(pi)
                 .setAutoCancel(true)
-                .setCategory(high ? NotificationCompat.CATEGORY_ALARM : NotificationCompat.CATEGORY_MESSAGE)
+                .setCategory(category)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC);
 
         if (silent) {
             b.setSilent(true);
         }
-        if (high) {
-            if (!silent) b.setDefaults(NotificationCompat.DEFAULT_ALL);
-            b.setFullScreenIntent(pi, true);  // 锁屏时亮屏弹出
+        if (high && !silent) {
+            b.setDefaults(NotificationCompat.DEFAULT_ALL);
+        }
+        if (fullScreenAlarm) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || nm.canUseFullScreenIntent()) {
+                b.setFullScreenIntent(pi, true);  // 仅日程闹铃在锁屏时亮屏弹出
+            } else {
+                Log.w(TAG, "USE_FULL_SCREEN_INTENT 未授权，闹铃降级为高优先级横幅");
+            }
         }
 
         if (steward) nm.notify(path, NOTIF_MSG_BASE, b.build());
@@ -4142,14 +4212,23 @@ public class AionPushService extends Service {
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(this, 0, i,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        return new NotificationCompat.Builder(this, CH_KEEPALIVE)
+        boolean playingBackgroundAudio = mediaPlayer != null
+                || (backgroundTtsPlayer != null && backgroundTtsPlayer.hasPending());
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CH_KEEPALIVE)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(getString(R.string.app_name))
-                .setContentText(text)
+                .setContentText(playingBackgroundAudio ? text + " · 正在播放" : text)
                 .setContentIntent(pi)
                 .setOngoing(true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-                .build();
+                .setPriority(NotificationCompat.PRIORITY_LOW);
+        if (playingBackgroundAudio) {
+            Intent stopIntent = new Intent(this, AionPushService.class);
+            stopIntent.setAction(ACTION_STOP_PLAYBACK);
+            PendingIntent stopPi = PendingIntent.getService(this, 1, stopIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            builder.addAction(0, "停止播放", stopPi);
+        }
+        return builder.build();
     }
 
     private void updateKeepAlive(String text) {

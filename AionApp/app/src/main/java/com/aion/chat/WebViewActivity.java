@@ -79,6 +79,9 @@ public class WebViewActivity extends AppCompatActivity
     private boolean pageLoaded = false;
     private boolean activityResumed = false;
     private static java.lang.ref.WeakReference<WebViewActivity> visibleChat = new java.lang.ref.WeakReference<>(null);
+    private static long lastRenderCrashAtMs = 0L;
+    private static int recentRenderCrashCount = 0;
+    private BecomingNoisyMonitor becomingNoisyMonitor;
 
     static void checkVisibleRoom(String room, java.util.function.Consumer<Boolean> done) {
         WebViewActivity activity = visibleChat.get();
@@ -90,7 +93,54 @@ public class WebViewActivity extends AppCompatActivity
                 + org.json.JSONObject.quote(room) + "}catch{return false}};"
                 + "return matches(window)||[...document.querySelectorAll('iframe')].some(f=>"
                 + "f.dataset.aionSubPageVisible!=='0'&&f.offsetWidth&&matches(f.contentWindow))})()";
-        activity.webView.evaluateJavascript(script, value -> done.accept(activity.activityResumed && "true".equals(value)));
+        activity.mainHandler.post(() -> {
+            if (!activity.activityResumed || !activity.pageLoaded || activity.webView == null) {
+                done.accept(false);
+                return;
+            }
+            activity.webView.evaluateJavascript(script, value -> done.accept(activity.activityResumed && "true".equals(value)));
+        });
+    }
+
+    static void checkVisibleConversation(String convId, String roomId, java.util.function.Consumer<Boolean> done) {
+        if (roomId != null && !roomId.isEmpty()) {
+            checkVisibleRoom(roomId, done);
+            return;
+        }
+        if (convId == null || convId.isEmpty()) {
+            done.accept(false);
+            return;
+        }
+        WebViewActivity activity = visibleChat.get();
+        if (activity == null || !activity.activityResumed || !activity.pageLoaded || activity.webView == null) {
+            done.accept(false);
+            return;
+        }
+        String script = "(()=>{try{"
+                + "if(document.hidden)return false;"
+                + "const ov=document.getElementById('subPageOverlay');"
+                + "if(ov&&ov.classList.contains('show'))return false;"
+                + "return typeof window.getCurrentConversationId==='function'&&window.getCurrentConversationId()==="
+                + org.json.JSONObject.quote(convId) + ";"
+                + "}catch(e){return false;}})()";
+        activity.mainHandler.post(() -> {
+            if (!activity.activityResumed || !activity.pageLoaded || activity.webView == null) {
+                done.accept(false);
+                return;
+            }
+            activity.webView.evaluateJavascript(script, value -> done.accept(activity.activityResumed && "true".equals(value)));
+        });
+    }
+
+    static void pausePlaybackOnAudioNoisy() {
+        WebViewActivity activity = visibleChat.get();
+        if (activity == null) return;
+        activity.mainHandler.post(() -> {
+            if (activity.webView == null) return;
+            String script = "(function(){function pause(w){try{w?.pauseAllWebMusic?.();}catch(e){}}"
+                    + "pause(window);document.querySelectorAll('iframe').forEach(f=>pause(f.contentWindow));})();";
+            try { activity.webView.evaluateJavascript(script, null); } catch (Exception ignored) {}
+        });
     }
 
     static void notifyNativeMessages() {
@@ -353,23 +403,44 @@ public class WebViewActivity extends AppCompatActivity
         webView.addJavascriptInterface(new Object() {
             @JavascriptInterface
             public void save(String base64Data, String filename) {
+                Uri inserted = null;
                 try {
                     byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
+                    ImageSaveFormat.Resolved resolved = ImageSaveFormat.resolve(bytes, filename);
                     ContentValues values = new ContentValues();
-                    values.put(MediaStore.Images.Media.DISPLAY_NAME, filename);
-                    values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
-                    values.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Aion");
-                    Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
-                    if (uri != null) {
-                        java.io.OutputStream os = getContentResolver().openOutputStream(uri);
-                        if (os != null) { os.write(bytes); os.close(); }
+                    values.put(MediaStore.Images.Media.DISPLAY_NAME, resolved.displayName);
+                    values.put(MediaStore.Images.Media.MIME_TYPE, resolved.mimeType);
+                    values.put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis());
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        values.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Aion");
+                        values.put(MediaStore.Images.Media.IS_PENDING, 1);
+                    }
+                    inserted = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                    if (inserted == null) throw new java.io.IOException("MediaStore insert returned null");
+                    try (java.io.OutputStream os = getContentResolver().openOutputStream(inserted)) {
+                        if (os == null) throw new java.io.IOException("openOutputStream returned null");
+                        os.write(bytes);
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ContentValues done = new ContentValues();
+                        done.put(MediaStore.Images.Media.IS_PENDING, 0);
+                        getContentResolver().update(inserted, done, null, null);
                     }
                     mainHandler.post(() -> Toast.makeText(WebViewActivity.this, "图片已保存到相册", Toast.LENGTH_SHORT).show());
                 } catch (Exception e) {
-                    mainHandler.post(() -> Toast.makeText(WebViewActivity.this, "保存失败: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+                    if (inserted != null) {
+                        try { getContentResolver().delete(inserted, null, null); } catch (Exception ignored) {}
+                    }
+                    android.util.Log.w("AionImageSaver", "保存图片失败", e);
+                    mainHandler.post(() -> Toast.makeText(WebViewActivity.this, "保存图片失败，请重试", Toast.LENGTH_SHORT).show());
                 }
             }
         }, "AionImageSaver");
+        becomingNoisyMonitor = new BecomingNoisyMonitor(this, () -> {
+            TtsPlaybackCoordinator.shared.stopAll();
+            pausePlaybackOnAudioNoisy();
+        });
+        becomingNoisyMonitor.register();
         webView.addJavascriptInterface(new RepairFileBridge(this, targetUrl), "AionRepairFiles");
 
         webView.addJavascriptInterface(new Object() {
@@ -568,6 +639,34 @@ public class WebViewActivity extends AppCompatActivity
                     showErrorPage(view, error.getDescription().toString());
                 }
             }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                boolean didCrash = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail != null && detail.didCrash();
+                android.util.Log.e("AionWebView", "WebView 渲染进程终止 didCrash=" + didCrash + "，尝试仅重建页面以保全推送服务");
+                pageLoaded = false;
+                if (view != null) {
+                    if (view.getParent() instanceof android.view.ViewGroup) {
+                        ((android.view.ViewGroup) view.getParent()).removeView(view);
+                    }
+                    try { view.destroy(); } catch (Exception ignored) {}
+                    if (webView == view) webView = null;
+                }
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (now - lastRenderCrashAtMs > 10_000L) {
+                    recentRenderCrashCount = 0;
+                }
+                lastRenderCrashAtMs = now;
+                recentRenderCrashCount++;
+                if (recentRenderCrashCount <= 2 && !isFinishing() && !isDestroyed()) {
+                    mainHandler.post(() -> {
+                        if (!isFinishing() && !isDestroyed()) recreate();
+                    });
+                } else {
+                    mainHandler.post(() -> Toast.makeText(WebViewActivity.this, "页面渲染异常，请重新打开小家", Toast.LENGTH_SHORT).show());
+                }
+                return true;
+            }
         });
 
         webView.setWebChromeClient(new WebChromeClient() {
@@ -603,12 +702,23 @@ public class WebViewActivity extends AppCompatActivity
                 }
             }
 
-            // ── 文件上传（图片/视频选择） ──
+            // ── 文件上传（图片/视频/文档选择） ──
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
                                              FileChooserParams params) {
+                if (fileCallback != null) {
+                    try { fileCallback.onReceiveValue(null); } catch (Exception ignored) {}
+                    fileCallback = null;
+                }
                 fileCallback = callback;
-                Intent intent = params.createIntent();
+                FileChooserIntentFactory.Spec spec = FileChooserIntentFactory.resolve(
+                        params != null ? params.getAcceptTypes() : null);
+                Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType(spec.primaryType);
+                if (spec.extraMimeTypes != null && spec.extraMimeTypes.length > 0) {
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, spec.extraMimeTypes);
+                }
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 try {
                     fileChooserLauncher.launch(intent);
@@ -1014,12 +1124,16 @@ public class WebViewActivity extends AppCompatActivity
             return;
         }
         if (openOfflineShortcut(intent.getAction())) return;
-        String destination = StewardReminder.destination(targetUrl, intent.getStringExtra(StewardReminder.EXTRA));
-        if (destination != null && webView != null) {
-            targetUrl = destination;
-            pageLoaded = false;
-            sharedAssetCache.freezeForPageLoad();
-            webView.loadUrl(targetUrl);
+        String stewardPath = intent.getStringExtra(StewardReminder.EXTRA);
+        String stewardDestination = StewardReminder.destination(targetUrl, stewardPath);
+        if (stewardDestination != null && webView != null) {
+            navigateToNotificationDestination(stewardPath, stewardDestination);
+            return;
+        }
+        String notifPath = intent.getStringExtra(NotificationRoutePolicy.EXTRA_PATH);
+        String notifDestination = NotificationRoutePolicy.destination(targetUrl, notifPath);
+        if (notifDestination != null && webView != null) {
+            navigateToNotificationDestination(notifPath, notifDestination);
             return;
         }
         if (!intent.hasExtra(AttentionCall.EXTRA_MESSAGE)) return;
@@ -1036,6 +1150,27 @@ public class WebViewActivity extends AppCompatActivity
             attentionCallDialog = null;
         }
         if (activityResumed) showAttentionCall();
+    }
+
+    private void navigateToNotificationDestination(String path, String fallbackUrl) {
+        if (webView == null) return;
+        String script = pageLoaded ? NotificationRoutePolicy.inPageNavigationScript(path) : null;
+        if (script != null) {
+            webView.evaluateJavascript(script, value -> {
+                if ("\"handled\"".equals(value)) return;
+                reloadNotificationDestination(fallbackUrl);
+            });
+            return;
+        }
+        reloadNotificationDestination(fallbackUrl);
+    }
+
+    private void reloadNotificationDestination(String url) {
+        if (webView == null || url == null || url.isEmpty()) return;
+        targetUrl = url;
+        pageLoaded = false;
+        sharedAssetCache.freezeForPageLoad();
+        webView.loadUrl(targetUrl);
     }
 
     private void openOfflineVoice() {
@@ -1395,6 +1530,10 @@ public class WebViewActivity extends AppCompatActivity
 
     @Override
     protected void onDestroy() {
+        if (becomingNoisyMonitor != null) {
+            becomingNoisyMonitor.unregister();
+            becomingNoisyMonitor = null;
+        }
         if (localAsrBridge != null) localAsrBridge.shutdown();
         if (attentionCallDialog != null) attentionCallDialog.dismiss();
         mainHandler.removeCallbacksAndMessages(null);

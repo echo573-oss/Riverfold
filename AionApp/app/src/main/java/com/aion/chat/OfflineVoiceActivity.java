@@ -71,7 +71,9 @@ public final class OfflineVoiceActivity extends AppCompatActivity {
                 activeButton = button;
                 activeLabel = label;
                 button.setText("停止  " + label);
-                TtsPlaybackCoordinator.shared.request(playbackOwner, () -> playSegment(entry, 0));
+                TtsPlaybackCoordinator.shared.ensureAndroidAudioFocus(this);
+                TtsPlaybackCoordinator.shared.request(playbackOwner, () -> playSegment(entry, 0),
+                        () -> runOnUiThread(this::stopPlayback));
             });
             rows.addView(button);
         }
@@ -130,8 +132,12 @@ public final class OfflineVoiceActivity extends AppCompatActivity {
         active = null;
     }
 
+    private final Runnable noisyStopListener = () -> runOnUiThread(this::stopPlayback);
+
     @Override protected void onStart() {
         super.onStart();
+        TtsPlaybackCoordinator.shared.ensureAndroidAudioFocus(this);
+        TtsPlaybackCoordinator.shared.registerStopListener(noisyStopListener);
         int generation = ++loadGeneration;
         status.setText("正在读取本机语音…");
         new Thread(() -> {
@@ -142,6 +148,7 @@ public final class OfflineVoiceActivity extends AppCompatActivity {
 
     @Override protected void onStop() {
         loadGeneration++;
+        TtsPlaybackCoordinator.shared.unregisterStopListener(noisyStopListener);
         stopPlayback();
         super.onStop();
     }

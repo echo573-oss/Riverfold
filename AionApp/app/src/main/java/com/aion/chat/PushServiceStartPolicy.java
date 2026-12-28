@@ -53,8 +53,9 @@ final class PushServiceStartPolicy {
     }
 
     static String messageNotificationPreview(String content) {
-        String text = content == null ? "" : content;
-        return text.length() > 100 ? text.substring(0, 100) + "..." : text;
+        String cleaned = FloatingChatSession.displayBody(content);
+        if (cleaned.isEmpty()) return "发来一条新消息";
+        return cleaned.length() > 100 ? cleaned.substring(0, 100) + "..." : cleaned;
     }
 
     private static boolean hasText(String value) {

@@ -53,8 +53,17 @@ public class LauncherActivity extends AppCompatActivity {
             finish();
             return;
         }
+        String notifPath = getIntent().getStringExtra(NotificationRoutePolicy.EXTRA_PATH);
+        if (!NotificationRoutePolicy.isAllowedPath(notifPath)) notifPath = "";
+
         if (LauncherResumePolicy.shouldFinishWithoutLaunching(
                 isTaskRoot(), forceAddressPicker)) {
+            if (!notifPath.isEmpty()) {
+                Intent forward = new Intent(this, WebViewActivity.class);
+                forward.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                forward.putExtra(NotificationRoutePolicy.EXTRA_PATH, notifPath);
+                startActivity(forward);
+            }
             finish();
             return;
         }
@@ -68,7 +77,8 @@ public class LauncherActivity extends AppCompatActivity {
                     prefs.getString(KEY_URL, URL_HOME));
             prefs.edit().putString(KEY_URL, savedUrl).apply();
             refreshHomecomingBackup(savedUrl, false);
-            launchWebView(savedUrl);
+            String target = NotificationRoutePolicy.destination(savedUrl, notifPath);
+            launchWebView(target != null ? target : savedUrl);
             return;
         }
         refreshHomecomingBackup(
