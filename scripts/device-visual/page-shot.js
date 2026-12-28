@@ -26,7 +26,7 @@ const MIME = {
 
 const PRESET_VIEWPORTS = {
   desktop: { width: 1280, height: 800 },
-  mobile: { width: 390, height: 844 },
+  mobile: { width: 343, height: 764 },
 };
 
 function parseArgs(argv) {
@@ -66,7 +66,7 @@ function parseArgs(argv) {
         '  --url <路径与查询参数>      页面路由地址（默认 /preview）',
         '  --mock <json路径>          合成接口映射（{"/api/...": <响应体>}，按最长前缀/包含匹配）',
         '  --themes light,dark        要截的主题（默认 light,dark）',
-        '  --viewports desktop,mobile 视口（desktop=1280x800, mobile=390x844 或 WxH）',
+        '  --viewports desktop,mobile 视口（desktop=1280x800, mobile=343x764 Find N3 外屏，或 WxH）',
         '  --wait-ready <selector>    首屏就绪等待选择器',
         '  --click <selector>         首屏截图后点击（如打开详情弹窗），再截一张 *-after.png',
         '  --wait <selector>          --click 后等待选择器',

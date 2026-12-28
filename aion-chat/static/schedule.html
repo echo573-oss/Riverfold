@@ -1,16 +1,16 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-page-theme="subpage">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>日程管理</title>
-<link rel="stylesheet" href="/static/common.css?v=20261228-69f712">
+<link rel="stylesheet" href="/static/common.css?v=20261228-fe87c0">
 <link rel="manifest" href="/manifest.json">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="theme-color" content="#ff8359">
+<meta name="theme-color" content="#f6f1e7">
 <style>
-.schedule-page { --sch-muted:#67584f; --sch-subtle:#76665d; --sch-accent-text:#9f3c19; --sch-accent-fg:#31170f; --sch-add-bg:#f47a33; --sch-add-fg:#32180e; --sch-alarm:#7a3d00; --sch-reminder:#31598c; --sch-monitor:#26634f; --sch-completed:#3159a5; --sch-cancelled:#a12649; flex:1; display:flex; flex-direction:column; min-height:0; overflow:hidden; padding:12px 16px 16px; gap:16px; padding-bottom:max(16px,env(safe-area-inset-bottom)); }
-body[data-theme="dark"] .schedule-page { --sch-muted:#c5c9ef; --sch-subtle:#aeb5e4; --sch-accent-text:#c7baff; --sch-accent-fg:#160b32; --sch-add-bg:#ff8a3d; --sch-add-fg:#2b1308; --sch-alarm:#ffbf86; --sch-reminder:#a9c9ff; --sch-monitor:#8be7c9; --sch-completed:#adc5ff; --sch-cancelled:#ff9ab7; }
+.schedule-page { --sch-muted:var(--text2); --sch-subtle:var(--text3); --sch-accent-text:var(--accent); --sch-accent-fg:var(--text); --sch-add-bg:var(--accent-solid); --sch-add-fg:var(--accent-contrast); --sch-alarm:var(--warn); --sch-reminder:#385b7c; --sch-monitor:#2e664d; --sch-completed:var(--accent); --sch-cancelled:var(--danger); flex:1; display:flex; flex-direction:column; min-height:0; overflow:hidden; padding:12px 16px 16px; gap:16px; padding-bottom:max(16px,env(safe-area-inset-bottom)); }
+body[data-theme="dark"] .schedule-page { --sch-muted:var(--text2); --sch-subtle:var(--text3); --sch-accent-text:var(--accent); --sch-accent-fg:var(--text); --sch-add-bg:var(--accent-solid); --sch-add-fg:var(--accent-contrast); --sch-alarm:var(--warn); --sch-reminder:#9bc0e0; --sch-monitor:#85c9a7; --sch-completed:var(--accent); --sch-cancelled:var(--danger); }
 .sch-tabs { display:grid; grid-template-columns:1fr 1fr; gap:4px; padding:5px; flex-shrink:0; border:1px solid var(--border); border-radius:16px; background:var(--surface2); }
 .sch-tab { min-height:40px; border:0; border-radius:12px; background:transparent; color:var(--sch-muted); font-size:13px; font-weight:600; cursor:pointer; transition:background .18s ease,color .18s ease,box-shadow .18s ease; }
 .sch-tab.active { background:var(--surface); color:var(--sch-accent-text); box-shadow:0 4px 14px color-mix(in srgb,var(--text) 10%,transparent); }
@@ -163,8 +163,8 @@ body[data-theme="dark"] .schedule-page { --sch-muted:#c5c9ef; --sch-subtle:#aeb5
     </section>
     </div>
 </div>
-<script src="/static/theme.js?v=20261228-7ee879"></script>
-<script src="/static/common.js?v=20261228-0a26cc"></script>
+<script src="/static/theme.js?v=20261228-69faf6"></script>
+<script src="/static/common.js?v=20261228-6a48c5"></script>
 <script src="/static/schedule-ui.js?v=20260905-d50059"></script>
 <script>
 let scheduleRequestId = 0;

@@ -66,16 +66,19 @@ test('theme.js 与 common.js 同步联动普通子页的 theme-color 元标签',
   }
 });
 
-test('首批记忆库系与样板工具页显式接入普通子页基准，独立艺术页与未迁移旧页不受影响', () => {
+test('首批记忆库系与已治理普通工具页显式接入普通子页基准，独立艺术页与退出维护页不受影响', () => {
   for (const adopted of [
     'memory.html', 'memory-mailbox.html', 'steward-life-memory.html',
     'settings.html', 'capabilities.html', 'activity-logs.html',
+    'memory-compression.html', 'schedule.html', 'user-profile.html',
+    'worldbook.html', 'monitor-logs.html', 'camera.html', 'location.html',
+    'themes.html', 'health.html', 'xhs-lite.html', 'xhs-lite-logs.html',
   ]) {
     const html = readStatic(adopted);
     assert.match(html, /<html[^>]*data-page-theme="subpage"/, `${adopted} 应声明 data-page-theme="subpage"`);
   }
-  for (const untouched of ['future-letters.html', 'diary.html', 'theater.html', 'chat.html', 'chatroom.html', 'monitor-logs.html']) {
+  for (const untouched of ['future-letters.html', 'diary.html', 'theater.html', 'chat.html', 'chatroom.html', 'repair.html', 'fund.html', 'ghost-forest.html']) {
     const html = readStatic(untouched);
-    assert.doesNotMatch(html, /data-page-theme="subpage"/, `${untouched} 本轮不应擅自切换为普通子页基准`);
+    assert.doesNotMatch(html, /data-page-theme="subpage"/, `${untouched} 不应被普通子页治理误改`);
   }
 });

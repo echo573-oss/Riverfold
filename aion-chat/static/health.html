@@ -1,20 +1,24 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-page-theme="subpage">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>健康</title>
-<link rel="stylesheet" href="/static/common.css?v=20261228-69f712">
+<link rel="stylesheet" href="/static/common.css?v=20261228-fe87c0">
 <link rel="manifest" href="/manifest.json">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="theme-color" content="#ff6f7d">
+<meta name="theme-color" content="#f6f1e7">
 <style>
 :root {
-  --health: #ff6f7d;
-  --health2: #41a67a;
-  --health3: #4f7dd9;
+  --health: #b54d58;
+  --health2: #3d7d5b;
+  --health3: #46658c;
 }
-.top-bar { background: rgba(255,246,247,.9); }
+body[data-theme="dark"] {
+  --health: #df848d;
+  --health2: #7bc49d;
+  --health3: #8eb3db;
+}
 .health-top-bar { padding-right: 12px; }
 .health-share-inline { display: flex; align-items: center; gap: 6px; color: var(--text3); font-size: 11px; flex-shrink: 0; }
 .health-share-inline .toggle-switch { width: 36px; height: 20px; }
@@ -71,8 +75,8 @@
 .step-diag-box.show { display: block; }
 .ring-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .action-btn { border: 0; border-radius: 8px; padding: 9px 8px; background: var(--surface2); color: var(--text); font-size: 13px; cursor: pointer; }
-.action-btn.primary { background: var(--health); color: #fff; font-weight: 700; }
-.action-btn.warn { background: #fff1f0; color: #c2413d; }
+.action-btn.primary { background: var(--accent-solid, var(--health)); color: var(--accent-contrast, #fff); font-weight: 600; }
+.action-btn.warn { background: var(--danger-soft, #fff1f0); color: var(--danger, #b54743); }
 .action-btn:disabled { opacity: .55; cursor: default; }
 .candidate-panel { display: none; margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .candidate-panel.show { display: block; }
@@ -90,7 +94,7 @@
 .vital-label { color: var(--text2); font-size: 12px; margin-bottom: 6px; }
 .vital-value { color: var(--text); font-size: 24px; line-height: 1.1; font-weight: 800; overflow-wrap: anywhere; }
 .vital-unit { color: var(--text3); font-size: 11px; margin-left: 2px; }
-.sleep-box { margin-top: 8px; background: #f6f8ff; border: 1px solid #e3e8fb; border-radius: 8px; padding: 10px; }
+.sleep-box { margin-top: 8px; background: var(--surface2); border: 1px solid var(--border); border-radius: 10px; padding: 10px; }
 .sleep-main { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
 .sleep-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .sleep-actions .action-btn { padding: 7px 10px; font-size: 12px; }
@@ -564,8 +568,8 @@
     </div>
   </div>
 </div>
-<script src="/static/theme.js?v=20261228-7ee879"></script>
-<script src="/static/common.js?v=20261228-0a26cc"></script>
+<script src="/static/theme.js?v=20261228-69faf6"></script>
+<script src="/static/common.js?v=20261228-6a48c5"></script>
 <script>
 const DT_HEALTH_HEART = 0x0506;
 const DT_HEALTH_BLOOD = 0x0508;

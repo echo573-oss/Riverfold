@@ -1,13 +1,13 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-page-theme="subpage">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>摄像头监控</title>
-<link rel="stylesheet" href="/static/common.css?v=20261228-69f712">
+<link rel="stylesheet" href="/static/common.css?v=20261228-fe87c0">
 <link rel="manifest" href="/manifest.json">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="theme-color" content="#ff8359">
+<meta name="theme-color" content="#f6f1e7">
 <style>
 .cam-preview-container { width:100%; background:#000; border-radius:8px; overflow:hidden; position:relative; min-height:200px; display:flex; align-items:center; justify-content:center; touch-action:none; user-select:none; cursor:grab; }
 .cam-preview-container:active { cursor:grabbing; }
@@ -36,10 +36,10 @@
 .cam-config-row input { width:60px; text-align:center; }
 .cam-config-row input[type="time"] { width:100%; min-width:0; }
 .cam-status { width:100%; box-sizing:border-box; font-size:11px; color:var(--text2); margin-top:10px; padding:8px 12px; text-align:center; border-radius:10px; background:var(--surface2); }
-.cam-source-tabs { width:100%; min-width:0; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:0; margin-bottom:10px; border-radius:10px; overflow:hidden; border:1px solid var(--border); }
-.cam-source-tab { min-width:0; padding:9px 4px; text-align:center; font-size:12px; line-height:1.25; cursor:pointer; background:var(--surface2); color:var(--text2); border:none; transition:all .2s; overflow-wrap:anywhere; }
-.cam-source-tab.active { background:var(--accent,#ff8359); color:#fff; font-weight:600; }
-.cam-source-tab:not(.active):hover { background:var(--surface3,#eee); }
+.cam-source-tabs { width:100%; min-width:0; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; padding:4px; margin-bottom:10px; border-radius:12px; background:var(--surface2); border:1px solid var(--border); }
+.cam-source-tab { min-width:0; min-height:36px; padding:7px 4px; text-align:center; font-size:12px; line-height:1.25; cursor:pointer; background:transparent; color:var(--text2); border:none; border-radius:9px; transition:background .15s, color .15s; overflow-wrap:anywhere; }
+.cam-source-tab.active { background:var(--surface); color:var(--accent); font-weight:650; box-shadow:0 1px 4px rgba(51,47,41,0.08); }
+.cam-source-tab:not(.active):hover { background:color-mix(in srgb, var(--surface) 50%, transparent); }
 .esp32-status-dot { display:inline-block; width:7px; height:7px; border-radius:50%; margin-left:4px; vertical-align:middle; }
 .esp32-status-dot.online { background:#4caf50; }
 .esp32-status-dot.offline { background:#f44336; }
@@ -61,10 +61,10 @@
 .cam-wake-row { display:grid; grid-template-columns:minmax(0,1fr); gap:7px; margin-bottom:10px; }
 .cam-wake-row label { font-size:11px; color:var(--text3); }
 .cam-wake-row select { width:100%; min-width:0; box-sizing:border-box; padding:9px 10px; border:1px solid var(--border); border-radius:10px; background:var(--surface2); color:var(--text); font-size:13px; }
-.cam-smart-note { margin:-2px 0 10px; padding:8px 10px; border-radius:9px; background:rgba(255,131,89,.10); color:var(--text2); font-size:11px; line-height:1.5; }
+.cam-smart-note { margin:-2px 0 10px; padding:8px 10px; border-radius:9px; background:var(--accent-soft); color:var(--text2); font-size:11.5px; line-height:1.5; }
 .cam-quiet-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px; margin-top:10px; }
 .cam-quiet-times { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:8px; margin-top:8px; font-size:12px; color:var(--text2); }
-.cam-apply-btn { width:100%; margin-top:12px; background:var(--accent,#ff8359); border-color:var(--accent,#ff8359); color:#fff; font-weight:600; }
+.cam-apply-btn { width:100%; margin-top:12px; background:var(--accent-solid); border-color:transparent; color:var(--accent-contrast); font-weight:600; }
 @media (max-width:520px) {
   .cam-source-card, .cam-sentinel-card { padding:12px; border-radius:12px; }
   .cam-settings-grid { gap:8px; }
@@ -217,8 +217,8 @@
     </div>
   </div>
 </div>
-<script src="/static/theme.js?v=20261228-7ee879"></script>
-<script src="/static/common.js?v=20261228-0a26cc"></script>
+<script src="/static/theme.js?v=20261228-69faf6"></script>
+<script src="/static/common.js?v=20261228-6a48c5"></script>
 <script src="/static/phone-camera-preview-policy.js?v=20260805-85d7ff"></script>
 <script>
 connectCommonWS();

@@ -1,13 +1,13 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-page-theme="subpage">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>定位地图 - Aion</title>
-<link rel="stylesheet" href="/static/common.css?v=20261228-69f712">
+<link rel="stylesheet" href="/static/common.css?v=20261228-fe87c0">
 <link rel="manifest" href="/manifest.json">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="theme-color" content="#ff8359">
+<meta name="theme-color" content="#f6f1e7">
 <style>
 .loc-panel-status { margin-bottom:12px; padding:14px; border:1px solid var(--border); border-radius:18px; background:var(--surface); box-shadow:0 4px 14px rgba(0,0,0,.04); }
 .loc-current { display:flex; align-items:center; gap:12px; padding:0 0 14px; }
@@ -21,11 +21,12 @@
 .loc-stat-val { display:block; margin-top:7px; font-size:12px; line-height:1.5; font-variant-numeric:tabular-nums; color:var(--text); overflow-wrap:anywhere; }
 #lpAmapUsage { font-size:11px; }
 .loc-sync-row { margin-bottom:14px; }
-.loc-btn { display:flex; align-items:center; justify-content:center; gap:5px; min-width:0; min-height:40px; padding:10px 12px; border:1px solid var(--accent); border-radius:12px; background:var(--accent); color:#fff; font-family:inherit; font-size:12px; line-height:1.5; cursor:pointer; transition:filter .2s, box-shadow .2s; }
-.loc-btn:hover { filter:brightness(1.05); }
-.loc-btn:active { filter:brightness(.96); }
+.loc-btn { display:flex; align-items:center; justify-content:center; gap:5px; min-width:0; min-height:40px; padding:10px 12px; border:1px solid transparent; border-radius:11px; background:var(--accent-solid); color:var(--accent-contrast); font-family:inherit; font-size:13px; font-weight:600; line-height:1.5; cursor:pointer; transition:opacity .15s, background .15s; }
+.loc-btn:hover { opacity:.92; }
+.loc-btn:active { opacity:.85; }
 .loc-btn:disabled { opacity:.65; cursor:wait; }
-.loc-btn-secondary { background:var(--surface); color:var(--text); border-color:var(--border); }
+.loc-btn-secondary { background:var(--surface2); color:var(--text); border-color:var(--border); }
+.loc-btn-secondary:hover { background:var(--surface3); opacity:1; }
 .loc-sync-row .loc-btn { width:100%; font-size:14px; }
 .loc-cfg-section { margin-top:12px; padding:14px; border:1px solid var(--border); border-radius:18px; background:var(--surface); box-shadow:0 4px 14px rgba(0,0,0,.04); }
 .loc-cfg-section h4 { display:flex; align-items:center; justify-content:space-between; font-size:15px; color:var(--text); cursor:pointer; padding:0; user-select:none; }
@@ -128,8 +129,8 @@
     </div>
   </div>
 </div>
-<script src="/static/theme.js?v=20261228-7ee879"></script>
-<script src="/static/common.js?v=20261228-0a26cc"></script>
+<script src="/static/theme.js?v=20261228-69faf6"></script>
+<script src="/static/common.js?v=20261228-6a48c5"></script>
 <script>
 connectCommonWS(msg => {
   if (msg.type === "location_update" && msg.data) {
