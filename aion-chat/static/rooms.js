@@ -9,7 +9,8 @@
     sealed: '未开放',
   };
   const icons = {
-    chat: 'M3 4h18v13h-9l-5 4v-4H3Z',
+    chat: 'M5 4h14q2 0 2 2v9q0 2-2 2h-7l-5 4v-4H5q-2 0-2-2V6q0-2 2-2Z',
+    book: 'M5 19a2 2 0 0 1 0-4h14V3H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h13v-5M8 3v8l3-2 3 2V3',
     write: 'M13 4H4v16h16v-9M10 11l9-9 3 3-9 9-4 1Z',
     search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l7 7',
     filter: 'M2 4h20l-8 9v8l-4-3v-5ZM9 8h6',
@@ -98,9 +99,8 @@
 
   function formatFullDateTime(ts) {
     if (!ts) return '';
-    return new Date(ts * 1000).toLocaleString('zh-CN', {
-      year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
-    });
+    const date = new Date(ts * 1000).toLocaleDateString('zh-CN', { dateStyle: 'long' });
+    return `${date} · ${formatTimeHM(ts)}`;
   }
 
   function currentMonthStr() {
@@ -176,7 +176,6 @@
     renderRoomTabs();
     renderFilters();
     loadRoomNotes({ recordVisit: true });
-    loadThoughtCards();
   }
 
   function renderFilters() {
@@ -439,6 +438,7 @@
 
   // 只在明确点选后打开；两种布局使用同一个阅读节点，折叠时不请求详情。
   function closeDetailModal() {
+    showThoughts(null);
     ++readingRequest;
     if (openedDetailNote) {
       rememberAnchor();
@@ -614,22 +614,29 @@
       : `<div style="font-size:12px;color:var(--text3);">作者本篇未向你开放留言权限。</div>`;
 
     $('detailBody').innerHTML = `
-      <h1>${escHtml(note.title || '无题')}</h1>
-      <div class="detail-meta-bar">
-        <span class="note-status-badge ${escHtml(note.status)}">${escHtml(statusText)}</span>
-
-        ${note.mood ? `<span class="note-chip">${escHtml(note.mood)}</span>` : ''}
-        ${isOwner ? `<span class="note-chip">可见：${note.readers?.length ? note.readers.map(actorName).join('、') : '仅自己'}</span>` : ''}
-        ${isOwner ? `<span class="note-chip">可留言：${note.commenters?.length ? note.commenters.map(actorName).join('、') : '仅作者'}</span>` : ''}
+      <div class="reading-heading">
+        <h1>${escHtml(note.title || '无题')}</h1>
+        ${ttsSection}
+        <details class="note-more">
+          <summary aria-label="日记信息与操作">…</summary>
+          <div class="note-options">
+            <div class="detail-meta-bar">
+              <span>${escHtml(statusText)}</span>
+              ${note.mood ? `<span>${escHtml(note.mood)}</span>` : ''}
+              ${isOwner ? `<span>可见：${note.readers?.length ? note.readers.map(actorName).map(escHtml).join('、') : '仅自己'}</span>
+              <span>可留言：${note.commenters?.length ? note.commenters.map(actorName).map(escHtml).join('、') : '仅作者'}</span>` : ''}
+            </div>
+            <div class="reading-tools"><span>${escHtml(note.response_expectation_label || '')}</span>
+              <button class="note-mini-btn jump">${icon('chat')} 留言 ${comments.length}</button>
+            </div>
+            ${passphraseHtml}
+            ${freezeHtml}
+            ${ownerButtons}
+          </div>
+        </details>
       </div>
-      <div class="reading-tools"><span>${escHtml(note.response_expectation_label || '')}</span>${ttsSection}
-        <button class="note-mini-btn jump">${icon('chat')} 留言 ${comments.length}</button>
-      </div>
-      ${passphraseHtml}
       ${refHtml}
       <div class="detail-content chatroom-md">${renderMarkdownBody(note.content)}</div>
-      ${freezeHtml ? `<details class="rights"><summary>${isOwner ? '编辑与阅读权限' : '阅读权限'}</summary>${freezeHtml}</details>` : ''}
-      ${ownerButtons}
       <section class="comments-section">
         <h4>留言 · ${comments.length}</h4>
         <div id="detailCommentsList" style="display:flex;flex-direction:column;gap:8px;">${commentsHtml}</div>
@@ -637,7 +644,10 @@
       </section>
     `;
 
-    body.querySelector('.jump').onclick = jumpToComments;
+    body.querySelector('.jump').onclick = () => {
+      body.querySelector('.note-more').open = false;
+      jumpToComments();
+    };
     if ($('commentInput')) $('commentInput').value = draft;
     if (focused) $('commentInput')?.focus({ preventScroll: true });
     restoreAnchor(position);
@@ -969,6 +979,21 @@
 
   // ── 近期想法抽屉（只读非隐私的岚 / Lumi 脑海念头） ────────────────
 
+  let thoughtPanel = null;
+  function showThoughts(panel) {
+    thoughtPanel = panel;
+    $('thoughtsDrawer').hidden = !panel;
+    $('longThoughtsBtn').setAttribute('aria-expanded', String(panel === 'long'));
+    $('recentThoughtsBtn').setAttribute('aria-expanded', String(panel === 'recent'));
+    if (!panel) return;
+    $('thoughtsDrawer').scrollTop = 0;
+    $('recentThoughtsList').hidden = panel !== 'recent';
+    $('thoughtCardsSection').hidden = panel !== 'long';
+    renderRecentThoughts();
+    if (panel === 'long') loadThoughtCards();
+    else loadRecentThoughts();
+  }
+
   function thoughtActorLabel(actor) {
     const fallback = actor === 'connor' ? 'Lumi' : '岚';
     const rooms = overviewData?.rooms || [];
@@ -979,13 +1004,13 @@
   function renderRecentThoughts() {
     const titleEl = $('thoughtsDrawerTitle');
     if (titleEl) {
-      titleEl.textContent = `${thoughtActorLabel(activeThoughtActor)}近期留在脑海里的念头（不含私人房间内容）`;
+      titleEl.textContent = thoughtPanel === 'long' ? '长期想法' : '近期想法';
     }
     document.querySelectorAll('#thoughtsActorTabs .thought-actor-btn').forEach(btn => {
       const actor = btn.dataset.thoughtActor;
       const count = (thoughtItemsByActor[actor] || []).length;
       btn.classList.toggle('active', actor === activeThoughtActor);
-      btn.textContent = count ? `${thoughtActorLabel(actor)} (${count})` : thoughtActorLabel(actor);
+      btn.textContent = thoughtPanel !== 'long' && count ? `${thoughtActorLabel(actor)} (${count})` : thoughtActorLabel(actor);
     });
     const items = thoughtItemsByActor[activeThoughtActor] || [];
     const list = $('recentThoughtsList');
@@ -1066,13 +1091,13 @@
   function renderThoughtCards() {
     const section = $('thoughtCardsSection');
     if (!section) return;
-    if (activeRoom !== 'aion' && activeRoom !== 'connor') {
+    if (activeThoughtActor !== 'aion' && activeThoughtActor !== 'connor') {
       section.hidden = true;
       return;
     }
     section.hidden = false;
-    const ownerLabel = thoughtActorLabel(activeRoom);
-    $('thoughtCardsTitle').textContent = `💡 ${ownerLabel}的长期想法映射区（${thoughtCards.length}）`;
+    const ownerLabel = thoughtActorLabel(activeThoughtActor);
+    $('thoughtCardsTitle').textContent = `${ownerLabel}的想法卡（${thoughtCards.length}）`;
     const list = $('thoughtCardsList');
     if (!thoughtCards.length) {
       list.innerHTML = `<div class="rooms-empty" style="padding:14px 10px;">${escHtml(ownerLabel)}还没有长期想法卡片。从近期想法「存长期卡」、或点右上角新增，都会直接写入对应记忆库。</div>`;
@@ -1110,7 +1135,13 @@
   }
 
   async function loadThoughtCards() {
-    const reqRoom = activeRoom;
+    if (thoughtPanel !== 'long') return;
+    const reqRoom = activeThoughtActor;
+    if ($('thoughtCardsSection').dataset.owner !== reqRoom) {
+      $('thoughtCardsSection').dataset.owner = reqRoom;
+      thoughtCards = [];
+      renderThoughtCards();
+    }
     if (reqRoom !== 'aion' && reqRoom !== 'connor') {
       thoughtCards = [];
       renderThoughtCards();
@@ -1118,20 +1149,20 @@
     }
     try {
       const res = await api('GET', `/api/rooms/${encodeURIComponent(reqRoom)}/thought-cards?limit=40`);
-      if (reqRoom !== activeRoom) return;
+      if (reqRoom !== activeThoughtActor || thoughtPanel !== 'long') return;
       thoughtCards = Array.isArray(res.cards) ? res.cards : [];
       renderThoughtCards();
     } catch (err) {
-      if (reqRoom !== activeRoom) return;
+      if (reqRoom !== activeThoughtActor || thoughtPanel !== 'long') return;
       $('thoughtCardsSection').hidden = false;
-      $('thoughtCardsList').innerHTML = `<div class="rooms-empty" style="padding:14px 10px;">长期想法映射区加载失败：${escHtml(err.message || '请稍后再试')}</div>`;
+      $('thoughtCardsList').innerHTML = `<div class="rooms-empty" style="padding:14px 10px;">长期想法加载失败：${escHtml(err.message || '请稍后再试')}</div>`;
     }
   }
 
   function openThoughtCardModal(card) {
-    if (activeRoom !== 'aion' && activeRoom !== 'connor') return;
+    if (activeThoughtActor !== 'aion' && activeThoughtActor !== 'connor') return;
     editingThoughtCardId = card ? card.id : null;
-    $('thoughtCardHeading').textContent = card ? `编辑 ${thoughtActorLabel(activeRoom)}的长期想法卡` : `为 ${thoughtActorLabel(activeRoom)} 新增长期想法卡`;
+    $('thoughtCardHeading').textContent = card ? `编辑 ${thoughtActorLabel(activeThoughtActor)}的长期想法卡` : `为 ${thoughtActorLabel(activeThoughtActor)} 新增长期想法卡`;
     $('thoughtCardContent').value = card?.content || '';
     $('thoughtCardKeywords').value = card?.keywords || '';
     $('thoughtCardOverlay').classList.add('show');
@@ -1145,7 +1176,7 @@
 
   async function submitThoughtCard(e) {
     e.preventDefault();
-    if (activeRoom !== 'aion' && activeRoom !== 'connor') return;
+    if (activeThoughtActor !== 'aion' && activeThoughtActor !== 'connor') return;
     const content = $('thoughtCardContent').value.trim();
     const keywords = $('thoughtCardKeywords').value.trim();
     if (content.length < 4) {
@@ -1158,7 +1189,7 @@
     try {
       const payload = { content, keywords };
       if (editingThoughtCardId) {
-        const saved = await api('PUT', `/api/rooms/${encodeURIComponent(activeRoom)}/thought-cards/${encodeURIComponent(editingThoughtCardId)}`, payload);
+        const saved = await api('PUT', `/api/rooms/${encodeURIComponent(activeThoughtActor)}/thought-cards/${encodeURIComponent(editingThoughtCardId)}`, payload);
         if (saved?.card?.embedding_stale) {
           showToast('长期想法卡正文已更新，但向量重算失败，暂时沿用旧向量索引');
         } else if (saved?.card?.embedding_ready === false) {
@@ -1167,7 +1198,7 @@
           showToast('长期想法卡已更新并同步记忆库');
         }
       } else {
-        const saved = await api('POST', `/api/rooms/${encodeURIComponent(activeRoom)}/thought-cards`, payload);
+        const saved = await api('POST', `/api/rooms/${encodeURIComponent(activeThoughtActor)}/thought-cards`, payload);
         if (saved?.card?.embedding_ready === false) {
           showToast('已新增长期想法卡；向量暂未生成，可稍后重建索引');
         } else {
@@ -1184,9 +1215,9 @@
   }
 
   async function archiveThoughtCard(cardId) {
-    if (activeRoom !== 'aion' && activeRoom !== 'connor') return;
+    if (activeThoughtActor !== 'aion' && activeThoughtActor !== 'connor') return;
     try {
-      await api('DELETE', `/api/rooms/${encodeURIComponent(activeRoom)}/thought-cards/${encodeURIComponent(cardId)}`);
+      await api('DELETE', `/api/rooms/${encodeURIComponent(activeThoughtActor)}/thought-cards/${encodeURIComponent(cardId)}`);
       await loadThoughtCards();
       showToast('长期想法卡已归档（记忆库同步归档）');
     } catch (err) {
@@ -1345,30 +1376,21 @@
       searchTimer = setTimeout(() => loadRoomNotes({ recordVisit: false }), 240);
     });
 
-    $('recentThoughtsBtn').addEventListener('click', () => {
-      const opening = $('thoughtsDrawer').hidden;
-      if (opening && (activeRoom === 'aion' || activeRoom === 'connor')) {
-        activeThoughtActor = activeRoom;
-      }
-      $('thoughtsDrawer').hidden = !opening;
-      $('recentThoughtsBtn').classList.toggle('active', opening);
-      $('recentThoughtsBtn').setAttribute('aria-expanded', String(opening));
-      if (opening) {
-        document.querySelector('.rooms-page').scrollTop = 0;
-        loadRecentThoughts();
-      }
-    });
+    for (const panel of ['recent', 'long']) {
+      const button = $(panel + 'ThoughtsBtn');
+      button.onclick = () => {
+        if (!thoughtPanel && ['aion','connor'].includes(activeRoom)) activeThoughtActor = activeRoom;
+        showThoughts(thoughtPanel === panel ? null : panel);
+      };
+      document.querySelector(`[data-panel="${panel}"]`).onclick = () => button.click();
+    }
     document.querySelectorAll('#thoughtsActorTabs .thought-actor-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        activeThoughtActor = btn.dataset.thoughtActor || 'aion';
-        renderRecentThoughts();
-      });
+      btn.onclick = () => {
+        activeThoughtActor = btn.dataset.thoughtActor;
+        showThoughts(thoughtPanel);
+      };
     });
-    $('closeThoughtsBtn').addEventListener('click', () => {
-      $('thoughtsDrawer').hidden = true;
-      $('recentThoughtsBtn').classList.remove('active');
-      $('recentThoughtsBtn').setAttribute('aria-expanded', 'false');
-    });
+    $('closeThoughtsBtn').onclick = () => showThoughts(null);
 
     $('newThoughtCardBtn').addEventListener('click', () => openThoughtCardModal(null));
     $('closeThoughtCardBtn').addEventListener('click', closeThoughtCardModal);
@@ -1382,6 +1404,8 @@
       if (e.key !== 'Escape' || $('paperDialog').open) return;
       if ($('thoughtCardOverlay').classList.contains('show')) closeThoughtCardModal();
       else if ($('composerOverlay').classList.contains('show')) closeComposer();
+      else if (thoughtPanel) showThoughts(null);
+      else if (document.querySelector('.note-more[open]')) document.querySelector('.note-more').open = false;
       else if ($('detailOverlay').classList.contains('show')) closeDetailModal();
     });
   }
@@ -1399,7 +1423,6 @@
     await Promise.all([
       loadRoomNotes({ recordVisit: true }),
       loadRecentThoughts(),
-      loadThoughtCards(),
     ]);
 
     connectCommonWS(msg => {
@@ -1422,7 +1445,7 @@
         loadRecentThoughts();
       } else if (
         ['memory_added', 'memory_updated', 'memory_deleted', 'memory_collection_changed'].includes(msg.type)
-        && (activeRoom === 'aion' || activeRoom === 'connor')
+        && thoughtPanel === 'long'
       ) {
         loadThoughtCards();
       }

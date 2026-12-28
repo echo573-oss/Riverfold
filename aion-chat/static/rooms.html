@@ -6,7 +6,7 @@
 <title>折页 · 私人空间</title>
 <link rel="stylesheet" href="/static/common.css?v=20261228-fe87c0">
 <link rel="stylesheet" href="/static/content-markdown.css?v=20260905-fe63ec">
-<link rel="stylesheet" href="/static/rooms.css?v=20261228-8e65ae">
+<link rel="stylesheet" href="/static/rooms.css?v=20261228-fd1b87">
 <link rel="manifest" href="/manifest.json">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#050923">
@@ -18,6 +18,7 @@
     <button type="button" class="back-btn" onclick="navigateSubPageBack()" aria-label="返回">‹</button>
     <h2><i>Riverfold</i>折页</h2>
     <div class="rooms-top-actions">
+      <button type="button" id="longThoughtsBtn" title="长期想法" aria-label="长期想法" aria-expanded="false" data-icon="book"></button>
       <button type="button" class="rooms-pill-btn" id="recentThoughtsBtn" title="近期想法" aria-label="近期想法" aria-expanded="false">
         <span data-icon="chat"></span>
         <span class="rooms-pill-count" id="recentThoughtCount"></span>
@@ -28,22 +29,8 @@
 
   <main class="rooms-page">
     <!-- 三个独立房间切换栏 -->
+    <h3 class="index-label">常驻</h3>
     <section class="room-tabs" id="roomTabs" aria-label="切换独立房间"></section>
-
-    <!-- 近期想法轻量抽屉（岚 / Lumi 自主闲暇思考流，与私人房间笔记严格隔离） -->
-    <section class="thoughts-drawer" id="thoughtsDrawer" hidden>
-      <div class="thoughts-head">
-        <span id="thoughtsDrawerTitle">岚近期留在脑海里的念头（不含私人房间内容）</span>
-        <div class="thoughts-head-actions">
-          <div class="thoughts-actor-tabs" id="thoughtsActorTabs" role="tablist" aria-label="切换查看谁的近期想法">
-            <button type="button" class="thought-actor-btn active" data-thought-actor="aion">岚</button>
-            <button type="button" class="thought-actor-btn" data-thought-actor="connor">Lumi</button>
-          </div>
-          <button type="button" class="note-mini-btn" id="closeThoughtsBtn">收起</button>
-        </div>
-      </div>
-      <div id="recentThoughtsList"></div>
-    </section>
 
     <!-- 房间主人来访与留言提醒 -->
     <section class="room-alerts" id="roomAlerts" hidden>
@@ -83,31 +70,49 @@
     <!-- 按月分组卡片流 -->
     <section class="notes-feed" id="notesFeed"></section>
 
-    <!-- 长期想法映射区（仅岚 / Lumi 房间展示，直连记忆卡片库，与房间原稿独立） -->
-    <section class="thought-cards-section" id="thoughtCardsSection" hidden>
-      <div class="thought-cards-head">
-        <div class="thought-cards-title-wrap">
-          <h3 class="thought-cards-title" id="thoughtCardsTitle">💡 长期想法映射区</h3>
-          <p class="thought-cards-sub">这里直接对应记忆库里的长期想法卡片，聊天按话题召回；房间日记/暗号/私人页原稿保持独立。</p>
-        </div>
-        <button type="button" class="btn-secondary thought-cards-add-btn" id="newThoughtCardBtn">+ 新增想法卡</button>
-      </div>
-      <div class="thought-cards-list" id="thoughtCardsList"></div>
-    </section>
   </main>
-  <div class="flyleaf">选一页，慢慢读。</div>
-
-<!-- 笔记详情 & 留言板弹窗 -->
-<div class="rooms-overlay" id="detailOverlay" role="region" aria-labelledby="detailTitle">
-  <div class="rooms-modal">
-    <div class="rooms-modal-head">
-      <h3 id="detailTitle">笔记详情</h3>
-      <button type="button" class="rooms-modal-close" id="closeDetailBtn" aria-label="关闭详情">×</button>
+  <div class="reading-leaf">
+    <!-- 想法在阅读区展示，目录保持不动 -->
+    <section class="thoughts-drawer" id="thoughtsDrawer" hidden>
+      <div class="thoughts-head">
+        <span id="thoughtsDrawerTitle">近期想法</span>
+        <div class="thoughts-head-actions">
+          <div class="thoughts-actor-tabs" id="thoughtsActorTabs" role="tablist" aria-label="切换想法所属居民">
+            <button type="button" class="thought-actor-btn active" data-thought-actor="aion">岚</button>
+            <button type="button" class="thought-actor-btn" data-thought-actor="connor">Lumi</button>
+          </div>
+          <button type="button" class="note-mini-btn" id="closeThoughtsBtn">收起</button>
+        </div>
+      </div>
+      <div id="recentThoughtsList"></div>
+      <!-- 长期想法按居民读取，与日记权限独立 -->
+      <section class="thought-cards-section" id="thoughtCardsSection" hidden>
+        <div class="thought-cards-head">
+          <div class="thought-cards-title-wrap">
+            <h3 class="thought-cards-title" id="thoughtCardsTitle">长期想法</h3>
+            <p class="thought-cards-sub">存入记忆库，聊天时可按话题想起。</p>
+          </div>
+          <button type="button" class="btn-secondary thought-cards-add-btn" id="newThoughtCardBtn">+ 新增想法卡</button>
+        </div>
+        <div class="thought-cards-list" id="thoughtCardsList"></div>
+      </section>
+    </section>
+    <div class="flyleaf">选一页，慢慢读。</div>
+    <!-- 手机详情与宽屏阅读共用同一份正文 -->
+    <div class="rooms-overlay" id="detailOverlay" role="region" aria-labelledby="detailTitle">
+      <div class="rooms-modal">
+        <div class="rooms-modal-head">
+          <h3 id="detailTitle">笔记详情</h3>
+          <div class="reader-shortcuts">
+            <button type="button" aria-label="长期想法" data-panel="long" data-icon="book"></button>
+            <button type="button" aria-label="近期想法" data-panel="recent" data-icon="chat"></button>
+          </div>
+          <button type="button" class="rooms-modal-close" id="closeDetailBtn" aria-label="关闭详情">×</button>
+        </div>
+        <div class="rooms-modal-body" id="detailBody"></div>
+      </div>
     </div>
-    <div class="rooms-modal-body" id="detailBody"></div>
   </div>
-</div>
-
 </div>
 <dialog id="paperDialog">
   <form method="dialog">
@@ -237,6 +242,6 @@
 <script src="/static/common.js?v=20261228-6a48c5"></script>
 <script src="/static/vendor/markdown-it-15.0.1.min.js?v=20260905-f9f377"></script>
 <script src="/static/chatroom-markdown.js?v=20261106-6f615b"></script>
-<script src="/static/rooms.js?v=20261228-080b63"></script>
+<script src="/static/rooms.js?v=20261228-f07736"></script>
 </body>
 </html>

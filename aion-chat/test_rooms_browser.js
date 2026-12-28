@@ -24,6 +24,8 @@ test('折页：只有点选可读项才记已读，折叠时保留阅读位置�
       if(p==='/api/rooms/overview')return route.fulfill({json:{rooms:[{owner_id:'aion'},{owner_id:'user'}]}});
       if(p==='/api/rooms/aion/notes')return route.fulfill({json:{items}});
       if(p==='/api/rooms/user/notes')return route.fulfill({json:{items:[]}});
+      if(p.endsWith('/thought-cards'))return route.fulfill({json:{cards:[{id:'t',content:p.includes('/connor/')?'Lumi 的想法':'岚的想法'}]}});
+      if(p.endsWith('/recent-thoughts'))return route.fulfill({json:{items:[{id:'r',status:'active',content:'窗边的想法。'.repeat(30)}]}});
       if(p.includes('/notes/')){
         opens.push([p,url.search]);
         return route.fulfill({json:{...entry,content:'窗外下雪了。\n\n'.repeat(90),can_comment:true,comments:Array.from({length:32},(_,i)=>({id:String(i),author_id:'aion',content:'雪天的留言。'.repeat(12)}))}});
@@ -34,13 +36,55 @@ test('折页：只有点选可读项才记已读，折叠时保留阅读位置�
     const rows=page.locator('.entry');
     await rows.nth(1).click();
     await page.waitForSelector('.letter');
+    assert.ok(await page.locator('.letter button').evaluate(el=>getComputedStyle(el).backgroundImage.includes('brush.webp')));
     await rows.nth(2).click();
     await page.waitForSelector('.door');
     assert.equal(await page.locator('.door').innerText().then(t=>t.includes('初雪')),false);
     assert.deepEqual(opens,[]);
     await rows.first().click();
     await page.waitForSelector('.detail-content');
+    // 内屏两栏同一条下边界，滚到最末也不能占用溪流和系统手势区。
+    const bounds=await page.evaluate(()=>{
+      const reader=document.getElementById('detailBody');
+      reader.scrollTop=reader.scrollHeight;
+      const index=document.querySelector('.rooms-page').getBoundingClientRect();
+      const bottom=reader.getBoundingClientRect().bottom;
+      const send=document.querySelector('#commentForm button').getBoundingClientRect().bottom;
+      reader.scrollTop=0;
+      return {bottom,send,indexBottom:index.bottom,height:innerHeight};
+    });
+    assert.ok(bounds.bottom<=bounds.height*0.88);
+    assert.ok(Math.abs(bounds.indexBottom-bounds.bottom)<1);
+    assert.ok(bounds.send<=bounds.bottom);
+    const more=page.locator('.note-more summary');
+    assert.equal(await page.locator('.detail-meta-bar').isVisible(),false);
+    await more.click();
+    assert.ok(await page.locator('.detail-meta-bar').isVisible());
+    await more.click();
     await page.locator('#commentInput').fill('还没写完');
+    await page.locator('#commentInput').blur();
+    for (const width of [698,343,1080]) {
+      await page.setViewportSize({width,height:760});
+      const recent=page.locator(width<650?'[data-panel="recent"]':'#recentThoughtsBtn');
+      const long=page.locator(width<650?'[data-panel="long"]':'#longThoughtsBtn');
+      await recent.click();
+      await page.waitForSelector('.thought-item');
+      if(width>=650){
+        const drawer=await page.locator('#thoughtsDrawer').boundingBox();
+        const directory=await page.locator('.rooms-page').boundingBox();
+        assert.ok(drawer.x>=directory.x+directory.width-1);
+        assert.ok((await page.locator('#detailBody').boundingBox()).y>=drawer.y+drawer.height);
+      }
+      await page.locator('#closeThoughtsBtn').click();
+      await long.click();
+      await page.waitForSelector('.thought-card-body');
+      assert.equal(await page.locator('.thought-card-body').textContent(),'岚的想法');
+      await page.locator('[data-thought-actor="connor"]').click();
+      await page.waitForFunction(()=>document.querySelector('.thought-card-body')?.textContent==='Lumi 的想法');
+      await page.locator('#closeThoughtsBtn').click();
+      assert.equal(await page.locator('#commentInput').inputValue(),'还没写完');
+      assert.equal(opens.length,1);
+    }
     await page.locator('#detailBody').evaluate(el=>el.scrollTop=350);
     for(const [width,height] of [[343,764],[698,751],[1080,1785]]){
       await page.setViewportSize({width,height});
