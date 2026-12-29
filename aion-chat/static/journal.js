@@ -8,6 +8,8 @@
   const fallback = document.getElementById('journalFallback');
   const fallbackHome = document.getElementById('journalFallbackHome');
   const directory = document.getElementById('journalDirectory');
+  const tide = directory.querySelector('.tide');
+  const pouch = directory.querySelector('.pouch');
   const dirList = document.getElementById('journalDirectoryList');
   const dirClose = document.getElementById('journalDirectoryClose');
   const oldHome = document.getElementById('journalOldHome');
@@ -66,22 +68,28 @@
   let planSpace = [852, 1846];
 
   /* ── 热区 ── */
+  function hotspot(name, [l, top, r, bottom], w, h) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.baseLabel = name;
+    b.setAttribute('aria-label', name);
+    b.style.left = ((r + l) / 2 / w * 100) + '%';
+    b.style.top = ((bottom + top) / 2 / h * 100) + '%';
+    b.style.width = ((r - l) / w * 100) + '%';
+    b.style.height = ((bottom - top) / h * 100) + '%';
+    return b;
+  }
+
+  const onPage = new Set();
   function buildHotspots(plan) {
     const [w, h] = plan.space;
     for (const t of plan.targets) {
-      const [l, top, r, bottom] = t.rect;
-      const b = document.createElement('button');
-      b.type = 'button';
+      const b = hotspot(t.name, t.rect, w, h);
       b.className = 'hot';
       b.id = 'go-' + t.id;
       b.dataset.targetId = t.id;
-      b.dataset.baseLabel = t.name;
-      b.setAttribute('aria-label', t.name);
-      b.style.left = ((r + l) / 2 / w * 100) + '%';
-      b.style.top = ((bottom + top) / 2 / h * 100) + '%';
-      b.style.width = ((r - l) / w * 100) + '%';
-      b.style.height = ((bottom - top) / h * 100) + '%';
       b.addEventListener('click', () => openRoute(t.route));
+      onPage.add(t.route);
       zones.append(b);
     }
   }
@@ -128,7 +136,7 @@
       const key = HOTSPOT_UNREAD[b.dataset.targetId];
       b.setAttribute('aria-label', b.dataset.baseLabel + (key && unread[key] ? '，有未读消息' : ''));
     }
-    for (const b of dirList.querySelectorAll('.dir-item')) {
+    for (const b of directory.querySelectorAll('[data-app-id]')) {
       const key = APP_UNREAD[b.dataset.appId];
       b.setAttribute('aria-label', b.dataset.baseLabel + (key && unread[key] ? '，有未读消息' : ''));
     }
@@ -175,32 +183,54 @@
     return b;
   }
 
+  // 潮入剧场：原稿像素。相邻热区沿纸边、信角和刺绣轮廓裁切。
+  const tideRects = {
+    memory: [0, 104, 110, 490],
+    worldbook: [110, 188, 302, 490],
+    'music-box': [0, 490, 228, 600],
+    'music-station': [0, 600, 228, 711],
+    'song-library': [228, 546, 426, 674],
+    theater: [46, 711, 370, 890],
+    playground: [72, 890, 355, 1020],
+    wishes: [0, 814, 123, 1090],
+    alarm: [673, 893, 863, 1066],
+    'memory-mailbox': [0, 1094, 193, 1359],
+    'future-letters': [90, 1070, 645, 1500],
+    gift: [0, 1500, 285, 1823],
+    'app-storage': [285, 1272, 863, 1783],
+  };
+
   function buildDirectory() {
     const apps = Array.isArray(window.AION_HOME_APPS) ? window.AION_HOME_APPS : [];
-    dirList.textContent = '';
     for (const app of apps) {
-      if (app.url) {
-        dirList.append(dirItem(app, app.url, ''));
-        if (app.board && app.board.url) {
-          dirList.append(dirItem({ id: app.board.url === '/lounge-board' ? 'lounge-board' : app.id + '-board', name: app.board.name, icon: app.board.icon }, app.board.url, ''));
-        }
-      } else {
-        // 没有独立页面的条目（例如小荷包）仍在原来的主页里打开。
-        dirList.append(dirItem(app, OLD_HOME, '（在原来的主页打开）'));
+      if (tideRects[app.id]) {
+        const button = hotspot(app.name, tideRects[app.id], 863, 1823);
+        button.dataset.appId = app.id;
+        button.title = app.name;
+        button.addEventListener('click', () => app.storage ? pouch.showModal() : openRoute(app.url));
+        tide.append(button);
+        if (app.url) onPage.add(app.url);
       }
     }
-    // 临时验收入口（动效第一轮）：验收完删掉这一段与上面的 TEMP_ENTRIES。
+    for (const app of apps) {
+      if (app.url && !onPage.has(app.url)) dirList.append(dirItem(app, app.url, ''));
+      if (app.board?.url && !onPage.has(app.board.url)) {
+        dirList.append(dirItem({ ...app.board, id: app.board.url.slice(1) }, app.board.url, ''));
+      }
+    }
     for (const entry of TEMP_ENTRIES) dirList.append(dirItem(entry, entry.url, '（临时验收）'));
-    applyUnread();
   }
 
   function openDirectory() {
     directory.hidden = false;
+    viewport.inert = true;
+    directory.scrollTop = 0;
     dirClose.focus({ preventScroll: true });
     refreshUnread();
   }
 
   function closeDirectory() {
+    viewport.inert = false;
     directory.hidden = true;
     const back = document.getElementById('go-contents');
     if (back) back.focus({ preventScroll: true });
@@ -320,15 +350,15 @@
     });
   }
 
+  document.getElementById('pouchClose').addEventListener('click', () => pouch.close());
   dirClose.addEventListener('click', closeDirectory);
   oldHome.addEventListener('click', () => openRoute(OLD_HOME));
   if (fallbackHome) fallbackHome.addEventListener('click', () => openRoute(OLD_HOME));
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !directory.hidden) closeDirectory();
+    if (event.key === 'Escape' && !directory.hidden && !pouch.open) closeDirectory();
   });
 
   /* ── 启动 ── */
-  buildDirectory();
   if (window.AionMessageNotifications && typeof window.AionMessageNotifications.watchHome === 'function') {
     window.AionMessageNotifications.watchHome(badges => {
       for (const kind of ['chat', 'chatroom', 'lumi']) {
@@ -356,6 +386,7 @@
     buildHotspots(plan);
     if (window.JournalInkMark) window.JournalInkMark.mount(paper, plan);
     mountArtwork(plan);
+    buildDirectory();
     if (params.get('proof') === '1') paper.classList.add('proof');
     fit();
     new ResizeObserver(fit).observe(viewport);

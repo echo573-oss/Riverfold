@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>书页之间 · 主页</title>
-<link rel="stylesheet" href="/static/journal.css?v=20261205-73b00f">
+<link rel="stylesheet" href="/static/journal.css?v=20261229-fc07c2">
 <link rel="stylesheet" href="/static/journal-envelope.css?v=20261205-db390b">
 <link rel="stylesheet" href="/static/journal-pen.css?v=20261205-393489">
 <link rel="stylesheet" href="/static/journal-ink-mark.css?v=20261205-b21fa0">
@@ -27,27 +27,35 @@
 </div>
 
 <section class="directory" id="journalDirectory" aria-labelledby="journalDirectoryTitle" hidden>
-  <header class="directory-head">
-    <h2 id="journalDirectoryTitle">目录</h2>
-    <button type="button" id="journalDirectoryClose">返回书页</button>
-  </header>
-  <div class="dir-tools">
-    <button type="button" id="journalSearchToggle">搜索聊天记录</button>
-    <button type="button" id="journalOldHome">回到原来的主页</button>
+  <div class="tide">
+    <img src="journal-assets/tide.png" width="863" height="1823" alt="" draggable="false" loading="lazy">
+    <button id="journalDirectoryClose" type="button" aria-label="返回书页" title="返回书页">
+      <span id="journalDirectoryTitle" class="visually-hidden">目录</span>‹
+    </button>
   </div>
-  <form class="dir-search" id="journalSearchForm" hidden>
-    <label class="visually-hidden" for="journalSearchInput">搜索聊天记录</label>
-    <input id="journalSearchInput" type="search" placeholder="会搜索群聊和两边私聊" autocomplete="off">
-    <div class="dir-search-filters" id="journalSearchFilters" role="group" aria-label="按对话范围筛选">
-      <button type="button" class="dir-search-filter active" data-search-source="all" aria-pressed="true">全部</button>
-      <button type="button" class="dir-search-filter" data-search-source="aion_private" aria-pressed="false">岚</button>
-      <button type="button" class="dir-search-filter" data-search-source="connor_private" aria-pressed="false">Lumi</button>
-      <button type="button" class="dir-search-filter" data-search-source="group" aria-pressed="false">群聊</button>
+  <dialog class="pouch" aria-labelledby="pouchTitle">
+    <header class="directory-head">
+      <h2 id="pouchTitle">小荷包</h2>
+      <button type="button" id="pouchClose" aria-label="收起小荷包">×</button>
+    </header>
+    <div class="dir-tools">
+      <button type="button" id="journalSearchToggle">搜索聊天记录</button>
+      <button type="button" id="journalOldHome">回到原来的主页</button>
     </div>
-    <p class="dir-meta" id="journalSearchMeta" role="status"></p>
-    <div class="dir-results" id="journalSearchResults"></div>
-  </form>
-  <div class="dir-list" id="journalDirectoryList"></div>
+    <form class="dir-search" id="journalSearchForm" hidden>
+      <label class="visually-hidden" for="journalSearchInput">搜索聊天记录</label>
+      <input id="journalSearchInput" type="search" placeholder="会搜索群聊和两边私聊" autocomplete="off">
+      <div class="dir-search-filters" id="journalSearchFilters" role="group" aria-label="按对话范围筛选">
+        <button type="button" class="dir-search-filter active" data-search-source="all" aria-pressed="true">全部</button>
+        <button type="button" class="dir-search-filter" data-search-source="aion_private" aria-pressed="false">岚</button>
+        <button type="button" class="dir-search-filter" data-search-source="connor_private" aria-pressed="false">Lumi</button>
+        <button type="button" class="dir-search-filter" data-search-source="group" aria-pressed="false">群聊</button>
+      </div>
+      <p class="dir-meta" id="journalSearchMeta" role="status"></p>
+      <div class="dir-results" id="journalSearchResults"></div>
+    </form>
+    <div class="dir-list" id="journalDirectoryList"></div>
+  </dialog>
 </section>
 
 <script src="/static/home-apps.js?v=20261215-56f3d5"></script>
@@ -55,7 +63,7 @@
 <script src="/static/message-notifications.js?v=20261225-0ca115"></script>
 <script src="journal-creative/active.js?v=20261209-1d0fbf"></script>
 <script src="/static/journal-ink-mark.js?v=20261205-349f28"></script>
-<script src="/static/journal.js?v=20261212-5385fb"></script>
+<script src="/static/journal.js?v=20261229-ec02aa"></script>
 <script src="/static/journal-motion.js?v=20261212-fc9411"></script>
 <script src="/static/home-popups.js?v=20261126-21acbc"></script>
 </body>

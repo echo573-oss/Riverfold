@@ -8,7 +8,7 @@ const { chromium } = require('playwright');
 const STATIC = path.join(__dirname, 'static');
 const read = name => fs.readFileSync(path.join(STATIC, name), 'utf8');
 const TABS = ['lan', 'lumi', 'us', 'circulate', 'contents'];
-const OTHERS = ['letter', 'pen', 'washi', 'river', 'ink', 'key'];
+const OTHERS = ['paper-flight-study', 'letter', 'pen', 'washi', 'river', 'ink', 'key'];
 
 test('正式页接入书签按压：只引动效层，不带开发版开关与试样', () => {
   const html = read('journal.html');

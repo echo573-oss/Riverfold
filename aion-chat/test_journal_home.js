@@ -339,9 +339,41 @@ test('书页在父壳里按稳定 ID 走真实导航，目录覆盖完整清单�
 
     await frame.locator('#go-contents').click();
     await frame.locator('#journalDirectory').waitFor({ state: 'visible' });
-    const dirCount = await frame.locator('.dir-item').count();
-    const appCount = read('home-apps.js').split('\n').filter(line => line.includes('{ id:')).length;
-    assert.ok(dirCount >= appCount, `目录条目 ${dirCount} 少于应用清单 ${appCount}`);
+    const plan = JSON.parse(read('journal-plan.json'));
+    const apps = await frame.locator('body').evaluate(() => window.AION_HOME_APPS);
+    const artwork = frame.locator('.tide');
+    await artwork.locator('img').evaluate(img => img.decode());
+    const tap = async (id, x, y) => {
+      await artwork.locator('[data-app-id="' + id + '"]').scrollIntoViewIfNeeded();
+      const rect = await artwork.boundingBox();
+      await page.touchscreen.tap(rect.x + x * rect.width / 863, rect.y + y * rect.height / 1823);
+    };
+    const points = {
+      memory: [43, 306], worldbook: [195, 278], 'music-box': [113, 554],
+      'music-station': [92, 665], 'song-library': [332, 629], theater: [192, 742],
+      playground: [211, 981], wishes: [28, 964],
+      alarm: [748, 988], 'memory-mailbox': [86, 1270], 'future-letters': [350, 1206],
+      gift: [128, 1696], 'app-storage': [736, 1729],
+    };
+    for (const [id, point] of Object.entries(points)) {
+      await tap(id, ...point);
+      if (id !== 'app-storage') {
+        assert.deepEqual((await calls()).at(-1), ['from', '/static/journal.html', apps.find(a => a.id === id).url], id);
+      }
+    }
+    assert.ok(await frame.locator('.pouch').isVisible());
+    const ids = await frame.locator('.dir-item').evaluateAll(items => items.map(b => b.dataset.appId));
+    for (const app of apps) {
+      const visible = app.url !== '/study' && !(app.id in points) && !plan.targets.some(t => t.route === app.url);
+      assert.equal(ids.includes(app.id), visible, app.id);
+      if (app.board) assert.ok(ids.includes(app.board.url.slice(1)));
+    }
+    assert.equal(new Set(ids).size, ids.length);
+    assert.ok(await frame.locator('.dir-item').evaluateAll(items => items.every(item =>
+      item.lastElementChild.getBoundingClientRect().bottom <= item.getBoundingClientRect().bottom
+    )), '荷包图标不得盖住上一行文字');
+    await frame.locator('[data-app-id="location"]').click();
+    assert.deepEqual((await calls()).at(-1), ['from', '/static/journal.html', '/location']);
     await frame.locator('.dir-item', { hasText: '相册' }).click();
     assert.deepEqual((await calls()).at(-1), ['from', '/static/journal.html', '/album']);
 
@@ -374,6 +406,8 @@ test('书页在父壳里按稳定 ID 走真实导航，目录覆盖完整清单�
     await frame.locator('#journalOldHome').click();
     assert.deepEqual((await calls()).at(-1), ['from', '/static/journal.html', '/?classic=1'], '回原来的主页要绕开主页样式开关');
 
+    await page.keyboard.press('Escape');
+    await frame.locator('.pouch').waitFor({ state: 'hidden' });
     await frame.locator('#journalDirectoryClose').click();
     assert.equal(await frame.locator('#journalDirectory').isVisible(), false);
 
