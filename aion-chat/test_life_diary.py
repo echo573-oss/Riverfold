@@ -429,6 +429,8 @@ class LifeDiaryTests(unittest.IsolatedAsyncioTestCase):
         path.parent.mkdir(parents=True)
         path.write_text('---\ndate: 2024-02-29\nmood: 5\nperiod_phase: 经期\nexercise_type: [网球, 瑜伽]\n'
                         'eat_out_note: [汤面]\n---\n\n> [!info] 🍽 外出就餐\n>\n> 汤面\n\n![[留存.png]]\n','utf8')
+        path.write_bytes(b'\xef\xbb\xbf' + path.read_text('utf8').replace('mood: 5',
+                         'mood: 5\nweight: 58\nsleep_start: 22:00\nunknown: 保留').replace('\n', '\r\n').encode())
         other = self.root.with_name(self.root.name+'-事务')
         other.mkdir()
         (other/'保留.md').write_text('原文','utf8')
@@ -436,14 +438,23 @@ class LifeDiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stage(self.root, out), 1)
         copy = (out/'candidate'/path.relative_to(self.root.parent)).read_text('utf8')
         self.assertIn('![[留存.png]]', copy)
-        self.assertNotIn('mood:', copy)
+        self.assertIn('mood: 5', copy)
+        for src in (self.root, other):
+            self.assertEqual(inventory(src), inventory(out/'candidate'/src.name))
         record = daybook.parse(copy, path.stem)
         self.assertEqual(record['period'], 'legacy')
+        self.assertTrue({'mood','weight','sleep_start','unknown'}.isdisjoint(record['fields']))
+        edited = daybook.update(copy, path.stem, {'小开心':['花开了']})
+        for line in ['mood: 5','weight: 58','sleep_start: 22:00','unknown: 保留']:
+            self.assertIn(line, edited)
         self.assertEqual(record['fields']['外出就餐'], ['汤面'])
         restored = self.root.parent/'restored'
         shutil.copytree(out/'original', restored)
         for src in (self.root, other):
             self.assertEqual(inventory(src), inventory(restored/src.name))
+        path.write_text('---\nmood: 5\n---\n', 'utf8')
+        with self.assertRaisesRegex(ValueError, '缺少日期'):
+            stage(self.root, self.root.parent/'missing')
         path.write_text('---\n损坏', 'utf8')
         with self.assertRaises(ValueError):
             stage(self.root, self.root.parent/'broken')
