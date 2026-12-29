@@ -10,6 +10,7 @@ from vertex_route import VERTEX_CREDENTIALS_PATH, VERTEX_MODELS, VERTEX_US_ADC_P
 BASE_DIR = Path(__file__).parent
 PUBLIC_DIR = BASE_DIR.parent / "public"
 LIVE_DATA_DIR = BASE_DIR / "data"
+RESTORE_PENDING_DIR = ".restore-pending"
 _env_data_dir = os.environ.get("AIONSHOME_DATA_DIR", "").strip()
 
 

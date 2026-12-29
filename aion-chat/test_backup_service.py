@@ -569,6 +569,92 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(len(pre), 1, "恢复前应留一份当前状态")
         self.assertTrue((pre[0] / "chat.db").exists())
 
+    def test_failed_install_restores_old_database_registry_and_newly_created_files(self):
+        import residents
+
+        actor = "814ada32-2e3a-4bc2-9f13-bd9ea88d791e"
+        def registry(name):
+            return json.dumps({"residents": [{"id": actor, "name": name}]})
+
+        (self.root / "residents.json").write_text(registry("新名"), encoding="utf-8")
+        (self.root / "digest_anchor.json").write_text('{"last_digest_ts": 12}', encoding="utf-8")
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        for preserve in (True, False):
+            target = self.root / str(preserve)
+            target.mkdir()
+            _make_db(target / "chat.db", rows=2)
+            roster = target / "residents.json"
+            roster.write_text(registry("原名"), encoding="utf-8")
+            old = (target / "chat.db").read_bytes()
+            replace = os.replace
+            def fail(src, dst):
+                if Path(dst) == roster and str(src).endswith(".restore-tmp"):
+                    self.assertNotEqual((target / "chat.db").read_bytes(), old)
+                    raise PermissionError("名册被占用")
+                return replace(src, dst)
+
+            with patch.object(os, "replace", fail):
+                self.assertEqual(restore_backup.restore(bundle, target, preserve), 1)
+            self.assertEqual((target / "chat.db").read_bytes(), old)
+            self.assertEqual(residents.load_directory(roster).require(actor), actor)
+            self.assertEqual(residents.load_directory(roster).history(actor).name, "原名")
+            self.assertFalse((target / "digest_anchor.json").exists())
+            self.assertFalse(list(target.rglob("*.restore-tmp")))
+            self.assertEqual(len(list(target.glob("pre-restore-*/chat.db"))), int(preserve))
+            self.assertEqual(restore_backup.restore(bundle, target, preserve), 0)
+            self.assertEqual(residents.load_directory(roster).history(actor).name, "新名")
+            with contextlib.closing(sqlite3.connect(target / "chat.db")) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 6)
+
+    def test_restore_rolls_back_database_sidecars_and_preserves_failed_rollback(self):
+        (self.root / "worldbook.json").write_text("{}", encoding="utf-8")
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        replace = os.replace
+        for fail_undo in (False, True):
+            target = self.root / f"sidecars-{fail_undo}"
+            target.mkdir()
+            (target / "chat.db").write_bytes(b"old")
+            (target / "chat.db-journal").write_bytes(b"old-journal")
+            def fail(src, dst):
+                if Path(dst).name == "worldbook.json" or (fail_undo and Path(src) == holding / "chat.db"):
+                    raise PermissionError("故障注入")
+                return replace(src, dst)
+
+            holding = target / restore_backup.RESTORE_PENDING_DIR
+            with patch.object(os, "replace", fail):
+                self.assertEqual(restore_backup.restore(bundle, target, do_backup_current=False), 1)
+            self.assertEqual(holding.exists(), fail_undo)
+            previous = holding if fail_undo else target
+            self.assertEqual((previous / "chat.db").read_bytes(), b"old")
+            self.assertEqual((previous / "chat.db-journal").read_bytes(), b"old-journal")
+
+    def test_interrupted_install_blocks_startup_before_opening_a_mixed_database(self):
+        import config
+        import database
+
+        target = self.root / "interrupted"
+        (self.root / "residents.json").write_text('{"residents":[]}', encoding="utf-8")
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        replace = os.replace
+        def interrupt(src, dst):
+            if Path(dst) == target / "residents.json":
+                raise KeyboardInterrupt
+            return replace(src, dst)
+
+        with patch.object(os, "replace", interrupt), self.assertRaises(KeyboardInterrupt):
+            restore_backup.restore(bundle, target)
+        db_path = target / "chat.db"
+        before = db_path.read_bytes()
+        with patch.multiple(config, DATA_DIR=target, DB_PATH=db_path), patch.object(database, "DB_PATH", db_path):
+            with self.assertRaisesRegex(RuntimeError, "恢复未完成"):
+                asyncio.run(database.init_db())
+            self.assertFalse(backup_service.create_snapshot(source_db=db_path, backup_dir=target / "backups").ok)
+        self.assertEqual(restore_backup.restore(bundle, target), 1)
+        self.assertEqual(db_path.read_bytes(), before)
+
     def test_restore_refuses_nonempty_target_without_force(self):
         bundle = self._make_bundle()
         target = self.root / "live"

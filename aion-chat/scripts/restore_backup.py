@@ -15,7 +15,7 @@
 --------
 * 恢复前**必定**把当前的 chat.db 与状态文件另存一份（``--no-backup-current`` 可关闭，
   但强烈不建议）。
-* 目标目录已存在时默认拒绝，避免覆盖；``--force`` 可覆盖。
+* 核心文件替换失败自动回退；异常中断留下恢复目录时，禁止带着混合状态启动。
 * 解包时校验每个成员的路径，禁止 ``../`` 越界写入。
 """
 
@@ -38,7 +38,7 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
-from config import DATA_DIR, DB_PATH, DIGEST_ANCHOR_PATH, LIVE_DATA_DIR  # noqa: E402
+from config import DATA_DIR, LIVE_DATA_DIR, RESTORE_PENDING_DIR  # noqa: E402
 from backup_attachments import (  # noqa: E402
     CONNOR_DIR,
     VISITOR_LOUNGE_DB,
@@ -47,7 +47,7 @@ from backup_attachments import (  # noqa: E402
     coverage_totals,
     visitor_lounge_db_path,
 )
-from backup_service import EXTRA_DBS, EXTRA_FILES, _snapshot_database  # noqa: E402
+from backup_service import EXTRA_DBS, EXTRA_FILES, _managed_db_arcnames, _snapshot_database  # noqa: E402
 
 BACKUP_DIR = DATA_DIR / "backups"
 # 单一来源：与 backup_service.EXTRA_FILES / EXTRA_DBS 保持一致，避免备份与恢复清单漂移。
@@ -142,7 +142,7 @@ def backup_current(target_data_dir: Path, stamp: str) -> Path | None:
     """把当前状态另存一份，恢复出错也能退回去。"""
     target_data_dir.mkdir(parents=True, exist_ok=True)
     out = target_data_dir / f"pre-restore-{stamp}"
-    out.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True)
     copied = False
     for db_name in _DB_FILENAMES:
         db = _db_target_path(target_data_dir, db_name)
@@ -222,13 +222,14 @@ _DB_FILENAMES = (
     "system_logs_archive.db",
     *EXTRA_DBS,
 )
+_MANAGED = _managed_db_arcnames().union(STATE_FILES)
 _DEFAULT_SERVER_PORT = 8080
 # 会客室是独立进程（访客口 + 管理口），不随一键关闭停止；端口以其 config/visitor-lounge.toml 为准。
 _DEFAULT_VISITOR_LOUNGE_PORTS = (8001, 8002)
 
 
 class RestoreAborted(Exception):
-    """在改动目标目录之前拦截的恢复失败（目标保持原样）。"""
+    """恢复失败，附带目标状态及处理提示。"""
 
 
 def _visitor_lounge_ports(lounge_db: Path) -> tuple[int, ...]:
@@ -337,6 +338,49 @@ def _find_locked_db_files(target_data_dir: Path, db_names: tuple[str, ...] = _DB
     return locked
 
 
+def _install_files(target: Path, pending: list[tuple[Path, Path, str]], staged_rels: set[str]) -> None:
+    """短暂保留被替换的原件；即使关闭长期留档，也能回退核心库、日志副文件与配置。"""
+    holding = target / RESTORE_PENDING_DIR
+    holding.mkdir()  # 独占；进程异常退出时保留原件，并阻止主库启动。
+    undo: list[tuple[Path, Path | None]] = []
+
+    def keep(dst: Path, rel: str) -> None:
+        old = None
+        if dst.exists():
+            if not dst.is_file():
+                raise OSError(f"恢复目标不是文件：{rel}")
+            old = holding / rel
+            old.parent.mkdir(parents=True, exist_ok=True)
+            dst.rename(old)
+        undo.append((dst, old))
+
+    try:
+        for tmp, dst, rel in pending:
+            if rel in _DB_FILENAMES:
+                for suffix in _SQLITE_SIDECAR_SUFFIXES:
+                    if rel + suffix not in staged_rels:
+                        keep(Path(f"{dst}{suffix}"), rel + suffix)
+            if rel in _MANAGED:
+                keep(dst, rel)
+            os.replace(tmp, dst)
+    except OSError as exc:
+        try:
+            for dst, old in reversed(undo):
+                if old is None:
+                    dst.unlink(missing_ok=True)
+                elif not dst.exists():
+                    old.rename(dst)
+                else:
+                    old.replace(dst)
+        except OSError as rollback_error:
+            raise RestoreAborted(
+                f"替换失败（{exc}），回退也失败（{rollback_error}）。已阻止启动，保留原件：{holding}"
+            ) from rollback_error
+        shutil.rmtree(holding)
+        raise RestoreAborted(f"替换失败（{exc}），核心数据库与配置已回退；已替换的媒体可能保留") from exc
+    shutil.rmtree(holding)
+
+
 def extract_bundle(bundle: Path, target: Path, preserve_dir: Path | None = None) -> dict:
     """解包到目标目录，返回 manifest。
 
@@ -359,6 +403,8 @@ def extract_bundle(bundle: Path, target: Path, preserve_dir: Path | None = None)
 
         # 先检查所有目的地，再覆盖目标文件。
         copies = []
+        destinations = set()
+        managed_names = {Path(name): name for name in _MANAGED}
         for info in safe:
             member = info.filename.replace("\\", "/")
             if member == "manifest.json":
@@ -371,6 +417,10 @@ def extract_bundle(bundle: Path, target: Path, preserve_dir: Path | None = None)
                 dst = _restored_path(target, rel)
             except ValueError as exc:
                 raise RestoreAborted(f"{exc}（{rel}），目标目录未改动") from exc
+            if (dst in destinations or Path(rel).parts[0].lower().startswith((".restore-", "pre-restore-"))
+                    or managed_names.get(Path(rel), rel) != rel):
+                raise RestoreAborted(f"重复或保留的恢复路径：{rel}，目标目录未改动")
+            destinations.add(dst)
             copies.append((src, dst, rel))
         staged_rels = {rel for _, _, rel in copies}
         manifest["_restored_rels"] = sorted(staged_rels)
@@ -378,6 +428,10 @@ def extract_bundle(bundle: Path, target: Path, preserve_dir: Path | None = None)
         # 覆盖前先校验包内数据库：manifest 登记的在线快照坏了就整体拒绝；
         # 旧版包里随目录裸拷、未登记的库只提示，不阻断主库恢复。
         listed = {item.get("name") for item in manifest.get("files", []) if isinstance(item, dict)}
+        if "chat.db" not in staged_rels or "chat.db" not in listed:
+            raise RestoreAborted("备份缺少已校验的主库，目标目录未改动")
+        if any("chat.db" + suffix in staged_rels for suffix in _SQLITE_SIDECAR_SUFFIXES):
+            raise RestoreAborted("主库快照不应带独立日志副文件，目标目录未改动")
         restore_warnings: list[str] = []
         for db_name in _DB_FILENAMES:
             if db_name not in staged_rels:
@@ -389,6 +443,14 @@ def extract_bundle(bundle: Path, target: Path, preserve_dir: Path | None = None)
                 raise RestoreAborted(f"备份包内的 {db_name} 完整性校验失败（{err}），目标目录未改动")
             restore_warnings.append(f"{db_name}（旧版备份按目录原样打包）完整性校验未通过：{err}")
         manifest["_restore_warnings"] = restore_warnings
+        try:
+            con = sqlite3.connect((staging_dir / "chat.db").as_uri() + "?mode=ro&immutable=1", uri=True)
+            try:
+                con.execute("SELECT 1 FROM messages LIMIT 1")
+            finally:
+                con.close()
+        except sqlite3.Error as exc:
+            raise RestoreAborted(f"主库消息表无法读取，目标目录未改动：{exc}") from exc
 
         for src, dst, rel in copies:
             if preserve_dir is not None and rel.startswith(CONNOR_DIR + "/") and dst.is_file():
@@ -403,7 +465,9 @@ def extract_bundle(bundle: Path, target: Path, preserve_dir: Path | None = None)
         try:
             for src, dst, rel in copies:
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                current = dst.with_name(f".{dst.name}.restore-tmp")
+                fd, name = tempfile.mkstemp(dir=dst.parent, suffix=".restore-tmp")
+                current = Path(name)
+                os.close(fd)
                 shutil.copy2(src, current)
                 pending.append((current, dst, rel))
                 current = None
@@ -415,15 +479,7 @@ def extract_bundle(bundle: Path, target: Path, preserve_dir: Path | None = None)
             raise RestoreAborted(f"复制恢复文件失败（{type(exc).__name__}），目标目录未改动") from exc
 
         try:
-            while pending:
-                tmp, dst, rel = pending[0]
-                if rel in _DB_FILENAMES:
-                    # 替换主/辅助库前清掉包内未附带的旧 -wal/-shm/-journal，避免旧日志重放到新库
-                    for suffix in _SQLITE_SIDECAR_SUFFIXES:
-                        if f"{rel}{suffix}" not in staged_rels:
-                            Path(f"{dst}{suffix}").unlink(missing_ok=True)
-                os.replace(tmp, dst)
-                pending.pop(0)
+            _install_files(target, pending, staged_rels)
         finally:
             for tmp, _, _ in pending:
                 tmp.unlink(missing_ok=True)
@@ -465,6 +521,9 @@ def restore(
         return 1
 
     target_data_dir = Path(target_data_dir)
+    if (target_data_dir / RESTORE_PENDING_DIR).exists():
+        print("上次恢复未完成，请保留现场，先恢复到新的空目录核对；不要直接删除恢复标记。")
+        return 1
     # 目标目录非空是常态 —— 恢复到线上数据目录时本来就有一堆数据。
     # 这里不拦，靠"恢复前先把当前状态另存一份"来兜底。
     if force:
@@ -496,10 +555,14 @@ def restore(
         print(f"目标数据库正在被占用或锁定（{', '.join(locked_files)}），请先关闭运行中的服务后再恢复")
         return 1
 
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     saved = None
     if do_backup_current:
-        saved = backup_current(target_data_dir, stamp)
+        try:
+            saved = backup_current(target_data_dir, stamp)
+        except (OSError, sqlite3.Error) as exc:
+            print(f"恢复前备份失败，未开始替换：{exc}")
+            return 1
         if saved:
             print(f"已备份当前状态到：{saved}")
 

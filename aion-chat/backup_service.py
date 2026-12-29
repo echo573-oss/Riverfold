@@ -36,7 +36,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from config import DATA_DIR, DB_PATH, DIGEST_ANCHOR_PATH, LIVE_DATA_DIR
+from config import DATA_DIR, DB_PATH, DIGEST_ANCHOR_PATH, LIVE_DATA_DIR, RESTORE_PENDING_DIR
 from backup_attachments import (
     CONNOR_DIR,
     VISITOR_LOUNGE_DB,
@@ -434,6 +434,8 @@ def create_snapshot(
     bundle = out_dir / f"aionshome-backup-{stamp}.zip"
     tmp_bundle = out_dir / f".tmp-{bundle.name}"
 
+    if db_path.with_name(RESTORE_PENDING_DIR).exists():
+        return SnapshotResult(ok=False, error="数据恢复未完成，不能把中间状态备份为新快照")
     if not db_path.exists():
         return SnapshotResult(ok=False, error=f"数据库不存在：{db_path}")
 
