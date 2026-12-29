@@ -2,10 +2,12 @@ package com.aion.chat;
 
 import org.junit.Test;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -30,20 +32,40 @@ public class HomecomingLauncherContractTest {
     }
 
     @Test
-    public void normalThreeButtonsKeepExistingLaunchWebViewPath() throws Exception {
+    public void normalThreeButtonsSaveTheirAddressAndLaunchThroughNotificationFallback() throws Exception {
         String source = read("src/main/java/com/aion/chat/LauncherActivity.java");
         String home = listenerBlock(source, "btnHome");
         assertTrue(home.contains("homeAddress(prefs)"));
-        assertTrue(home.contains("launchWebView(url)"));
+        assertNormalLaunch(home, "url");
         assertTrue(source.contains("return saved != null ? saved : URL_HOME"));
         String cloudflare = listenerBlock(source, "btnCloudflare");
         assertTrue(cloudflare.contains("cloudflareAddress(prefs)"));
         assertTrue(cloudflare.contains("showCloudflareAddressEditor(prefs, tvCloudflare)"));
         assertTrue(cloudflare.indexOf("return;") > cloudflare.indexOf("showCloudflareAddressEditor("));
         assertTrue(cloudflare.contains("putString(ConnectionEndpoint.PREF_CLOUDFLARE_URL, url)"));
-        assertTrue(cloudflare.contains("launchWebView(url)"));
-        assertTrue(listenerBlock(source, "btnOutdoor")
-                .contains("launchWebView(URL_OUTDOOR)"));
+        assertNormalLaunch(cloudflare, "url");
+        assertNormalLaunch(listenerBlock(source, "btnOutdoor"), "URL_OUTDOOR");
+    }
+
+    @Test
+    public void normalEntryOpensNotificationTargetOnItsOwnHostOrFallsBackToItsAddress() {
+        String home = LauncherActivity.URL_HOME;
+        String outdoor = LauncherActivity.URL_OUTDOOR;
+        String cloudflare = "https://chat.example.com/chat";
+        String room = "/chatroom?room=room_g1&msg=cm_8";
+        for (String entry : new String[]{home, cloudflare, outdoor}) {
+            URI base = URI.create(entry);
+            URI target = URI.create(NotificationRoutePolicy.launchUrl(entry, room));
+            assertEquals(base.getScheme(), target.getScheme());
+            assertEquals(base.getAuthority(), target.getAuthority());
+            assertTrue(target.toString(), target.toString().contains("room_g1"));
+            // 没有通知目标或目标不合法时，保持入口原地址。
+            assertEquals(entry, NotificationRoutePolicy.launchUrl(entry, ""));
+            assertEquals(entry, NotificationRoutePolicy.launchUrl(entry, null));
+            assertEquals(entry, NotificationRoutePolicy.launchUrl(entry, "//evil.example/chat"));
+            assertEquals(entry, NotificationRoutePolicy.launchUrl(entry, "/chat?conv=../etc/passwd"));
+        }
+        assertFalse(NotificationRoutePolicy.launchUrl(home, "/chat?conv=conv_1").equals(home));
     }
 
     @Test
@@ -63,6 +85,17 @@ public class HomecomingLauncherContractTest {
         assertFalse(listenerBlock(source, "btnHome").contains("pendingInSequence"));
         assertFalse(listenerBlock(source, "btnCloudflare").contains("pendingInSequence"));
         assertFalse(listenerBlock(source, "btnOutdoor").contains("pendingInSequence"));
+    }
+
+    /** 普通入口：保存所选地址、刷新归巢备份，再经通知回落规则打开该地址。 */
+    private static void assertNormalLaunch(String block, String address) {
+        String compact = block.replaceAll("\\s+", "");
+        int save = compact.indexOf("saveIfNeeded(prefs,cbRemember.isChecked()," + address + ")");
+        int backup = compact.indexOf("refreshHomecomingBackup(" + address + ",true)");
+        int launch = compact.indexOf("launchWebView(NotificationRoutePolicy.launchUrl(" + address + ",notifPath))");
+        assertTrue(block, save >= 0);
+        assertTrue(block, backup > save);
+        assertTrue(block, launch > backup);
     }
 
     private static String listenerBlock(String source, String variable) {

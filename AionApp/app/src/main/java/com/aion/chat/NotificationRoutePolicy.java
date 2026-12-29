@@ -49,6 +49,11 @@ final class NotificationRoutePolicy {
         }
     }
 
+    /** 启动页入口：通知目标合法时直达该会话，否则回落到所选入口的正常地址。 */
+    static String launchUrl(String entryUrl, String path) {
+        String target = destination(entryUrl, path);
+        return target != null ? target : entryUrl;
+    }
     /** 页面已加载时优先在前端热切换，避免整页 loadUrl 重载丢状态；不可用时返回 "fallback"。 */
     static String inPageNavigationScript(String path) {
         if (!isAllowedPath(path)) return null;
