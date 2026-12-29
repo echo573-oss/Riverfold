@@ -104,15 +104,20 @@
       days[key].facts.forEach(item=>node(box,'p',item));
     }
     const tools=node(article,'div',null,'status');
-    button(tools,Object.values(fields).some(v=>v.length)?'编辑日记':(key===iso(new Date())?'写下今天':'写下这一天'),()=>editor(key));
+    const actions=node(tools,'div',null,'day-actions');
+    button(actions,Object.values(fields).some(v=>v.length)?'编辑日记':(key===iso(new Date())?'写下今天':'写下这一天'),()=>editor(key));
+    const label=node(actions,'label','自动整理');
+    const control=node(label,'span',null,'toggle-switch');
     const status=node(tools,'div');
     async function refresh() {
       try {
         const info=await api('GET',base+'?date='+key);
         status.replaceChildren();
-        const label=node(status,'label','自动整理　');
-        const toggle=node(label,'input');
+        control.replaceChildren();
+        const toggle=node(control,'input');
+        node(control,'span',null,'toggle-slider');
         toggle.type='checkbox';
+        toggle.setAttribute('role','switch');
         toggle.checked=info.enabled;
         toggle.onchange=async()=>{
           toggle.disabled=true;
@@ -133,7 +138,7 @@
           });
         }
         if (info.failed || info.last_error) node(status,'p',info.last_error||'有消息未能整理，请查看任务记录');
-      } catch(err) { status.textContent=err.message; }
+      } catch(err) { label.hidden=true;status.textContent=err.message; }
     }
     refresh();
   }

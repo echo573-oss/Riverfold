@@ -17,7 +17,7 @@ const url='http://127.0.0.1:18746';
         await page.addInitScript(t=>{if (window===top) localStorage.setItem('aion_chat_theme',t);},theme);
         await page.goto(url+'/static/journal.html');
         await page.click('#go-daybook');
-        await page.waitForSelector('.status input');
+        await page.waitForSelector('.status .toggle-slider');
         const shot=async label=>{
           await page.evaluate(()=>document.fonts.ready);
           assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
@@ -37,11 +37,29 @@ const url='http://127.0.0.1:18746';
         await shot('day');
         if (name==='phone' && theme==='light') await page.screenshot({path:path.join(out,'print.png')});
         const click=text=>page.getByText(text,{exact:true}).first().click();
+        const control=page.getByRole('switch',{name:'自动整理'});
+        const slider=page.locator('.day-actions .toggle-slider');
+        assert.equal((await slider.boundingBox()).height,26);
+        assert.ok((await page.locator('.day-actions label').boundingBox()).height>=44);
+        assert.equal(await control.evaluate(e=>getComputedStyle(e).opacity),'0');
+        await page.evaluate(()=>window.scrollTo(0,document.body.scrollHeight));
+        await shot('controls');
+        if (name==='phone' && theme==='light') {
+          const initial=await control.isChecked();
+          for (const enabled of [!initial,initial]) {
+            await slider.click();
+            await page.waitForFunction(v=>{
+              const el=document.querySelector('.day-actions input');
+              return el && !el.disabled && el.checked===v;
+            },enabled);
+            assert.equal(await page.getByText('立即整理',{exact:true}).isVisible(),enabled);
+          }
+        }
         await click('编辑日记');
         await shot('edit');
         await page.fill('#field-lesson','记得给花浇水。');
         await click('保存');
-        await page.waitForSelector('.status input');
+        await page.waitForSelector('.status .toggle-slider');
         assert.ok((await page.locator('article').innerText()).includes('记得给花浇水。'));
         await click('周');
         await page.waitForSelector('.week');
@@ -101,10 +119,10 @@ const url='http://127.0.0.1:18746';
         await click('往前五年');
         await page.waitForSelector('section');
         await click('日');
-        await page.waitForSelector('.status input');
+        await page.waitForSelector('.status .toggle-slider');
         await page.click('#date');
         await click('今天');
-        await page.waitForSelector('.status input');
+        await page.waitForSelector('.status .toggle-slider');
         assert.deepEqual(errors,[]);
         await page.close();
         console.log(name,theme,'OK');

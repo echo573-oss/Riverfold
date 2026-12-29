@@ -11,7 +11,7 @@ html body[data-theme]::before{content:"";position:fixed;inset:0;pointer-events:n
 main{position:relative;width:min(86%,31rem);margin:auto;padding:calc(env(safe-area-inset-top) + clamp(4px,1vh,14px)) 0 calc(3rem + env(safe-area-inset-bottom))}
 html.aion-app:not(.aion-iframe) main{padding-top:calc(max(39px,env(safe-area-inset-top)) + 2px)}
 main[data-mode="week"],main[data-mode="year"],main[data-mode="month"]{width:min(91%,42rem)}
-button,input,textarea,select{color:inherit;font:inherit;border:0;background:none;min-height:44px;min-width:44px}
+button,input:not([type="checkbox"]),textarea,select{color:inherit;font:inherit;border:0;background:none;min-height:44px;min-width:44px}
 button,summary{cursor:pointer;touch-action:manipulation}
 button:hover,button:active,button[aria-pressed="true"]{color:var(--rubric)}
 button:disabled{opacity:.5;cursor:default}
@@ -36,6 +36,12 @@ p,textarea,.entry{letter-spacing:.023em;white-space:pre-wrap;overflow-wrap:anywh
 p+p{margin-top:.55rem}
 footer,.tools,.status,.empty,.more{color:var(--rubric)}
 footer{margin-top:2rem;font-size:.88rem}
+[data-mode="day"] footer{margin-top:.35rem}
+.day-actions,.day-actions label{display:flex;align-items:center;justify-content:center}
+.day-actions{gap:1.7rem}
+.day-actions label{gap:.55rem;min-height:44px;cursor:pointer}
+.day-actions input:focus-visible+.toggle-slider{outline:1px solid var(--rubric);outline-offset:3px}
+.day-actions .toggle-switch{--accent-solid:var(--rubric)}
 .status{font-size:.88rem;text-align:center}
 textarea{display:block;width:100%;resize:vertical;field-sizing:content;min-height:3.6em}
 form label{display:block;margin:1.3rem 0 .35rem;color:var(--rubric)}
