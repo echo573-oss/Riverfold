@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>一日一页 · 活版校样</title>
+<link rel="stylesheet" href="proof.css?v=20261229-1c78b4">
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+  <defs>
+    <!-- 左上方来光：墨槽上壁暗，下沿纸纤维受光。仅计算笔画轮廓。 -->
+    <filter id="press" color-interpolation-filters="sRGB" x="-5%" y="-5%" width="110%" height="110%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation=".25" result="soft"/>
+      <feOffset in="soft" dx=".18" dy=".42" result="shift"/>
+      <feComposite in="SourceAlpha" in2="shift" operator="out" result="wall"/>
+      <feFlood flood-color="#1e1009" flood-opacity=".55"/>
+      <feComposite in2="wall" operator="in" result="depth"/>
+      <feComposite in="shift" in2="SourceAlpha" operator="out" result="lip"/>
+      <feFlood flood-color="#fffef6" flood-opacity=".95"/>
+      <feComposite in2="lip" operator="in" result="light"/>
+      <feMerge><feMergeNode in="light"/><feMergeNode in="SourceGraphic"/><feMergeNode in="depth"/></feMerge>
+    </filter>
+  </defs>
+</svg>
+<main>
+  <nav aria-label="视图">
+    <button aria-current="page">日</button><button>月</button><button>年</button><button>5年</button>
+  </nav>
+  <header>
+    <button id="prev" aria-label="上一页">‹</button>
+    <time></time>
+    <button id="next" aria-label="下一页">›</button>
+    <img src="sprig.svg" alt="">
+  </header>
+  <article></article>
+</main>
+<script src="proof.js?v=20261229-8ab3fd"></script>
+</html>
