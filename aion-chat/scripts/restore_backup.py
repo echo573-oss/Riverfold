@@ -50,7 +50,7 @@ from backup_attachments import (  # noqa: E402
     coverage_totals,
     visitor_lounge_db_path,
 )
-from backup_service import EXTRA_DBS, EXTRA_FILES, _managed_db_arcnames, _snapshot_database  # noqa: E402
+from backup_service import EXTRA_DBS, EXTRA_FILES, IDENTITY_FILES, _managed_db_arcnames, _snapshot_database  # noqa: E402
 
 BACKUP_DIR = DATA_DIR / "backups"
 # 单一来源：与 backup_service.EXTRA_FILES / EXTRA_DBS 保持一致，避免备份与恢复清单漂移。
@@ -445,10 +445,13 @@ def extract_bundle(bundle: Path, target: Path, preserve_dir: Path | None = None)
         listed = {item.get("name") for item in manifest.get("files", []) if isinstance(item, dict)}
         restore_warnings: list[str] = []
         for src, _, rel in copies:
-            if rel in _ANCHORS and src.relative_to(staging_dir).as_posix() not in listed:
-                raise RestoreAborted(f"整理锚点未登记在备份清单：{rel}，目标目录未改动")
+            if (rel in _ANCHORS or rel in IDENTITY_FILES) and src.relative_to(staging_dir).as_posix() not in listed:
+                raise RestoreAborted(f"关键状态未登记在备份清单：{rel}，目标目录未改动")
         _pair_digest_anchors(target, copies, restore_warnings)
         staged_rels = {rel for _, _, rel in copies}
+        for name, label in IDENTITY_FILES.items():
+            if name not in staged_rels and (target / name).exists():
+                raise RestoreAborted(f"包内缺少{label}，不能混用目标旧配置。请先恢复到空目录核对，目标目录未改动")
         manifest["_restored_rels"] = sorted(staged_rels)
 
         # 覆盖前先校验包内数据库：manifest 登记的在线快照坏了就整体拒绝；

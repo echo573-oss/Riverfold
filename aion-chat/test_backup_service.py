@@ -546,6 +546,76 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(restore_backup.restore(bundle, target, do_backup_current=False), 0)
         self.assertEqual(json.loads((target / "residents.json").read_text("utf-8")), data)
 
+    def test_anonymous_cut_rejects_start_and_reveal_then_roundtrips_visible_identity(self):
+        import config
+        import group_anonymous as anonymous
+        import group_room_options as options
+
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            db.execute("ALTER TABLE chatroom_messages ADD COLUMN sender TEXT")
+            db.execute("ALTER TABLE chatroom_messages ADD COLUMN seq INTEGER")
+            db.execute("INSERT INTO chatroom_messages VALUES ('before', 'g', 'old', 'connor', 1)")
+            db.commit()
+
+        snapshot = backup_service._snapshot_database
+        def racing_snapshot(src, dst):
+            if src == self.db:
+                if reveal:
+                    anonymous.reveal_anonymous("g", 2)
+                else:
+                    anonymous.start_anonymous("g", ("aion", "connor"), 1)
+                    with contextlib.closing(sqlite3.connect(src)) as db:
+                        db.execute("INSERT INTO chatroom_messages VALUES ('during', 'g', 'sample', 'connor', 2)")
+                        db.commit()
+            snapshot(src, dst)
+
+        with patch.object(config, "DATA_DIR", self.root), patch.object(backup_service, "DATA_DIR", self.root):
+            for reveal in (False, True):
+                out = self.backup_dir / str(reveal)
+                with patch.object(backup_service, "_snapshot_database", racing_snapshot):
+                    result = backup_service.create_snapshot(source_db=self.db, backup_dir=out)
+                self.assertFalse(result.ok)
+                self.assertIn("匿名", result.error)
+                self.assertEqual(list(out.iterdir()), [])
+                if not reveal:
+                    alias = anonymous.get_active_session("g")["aliases"]["connor"]
+                target = self.root / f"restored-{reveal}"
+                self.assertEqual(restore_backup.restore(self._make_bundle(), target), 0)
+                with patch.object(config, "DATA_DIR", target), contextlib.closing(sqlite3.connect(target / "chat.db")) as db:
+                    db.row_factory = sqlite3.Row
+                    opt = options.get_room_options("g")
+                    before, during = [anonymous.mask_message_for_client(dict(row), opt)
+                                      for row in db.execute("SELECT * FROM chatroom_messages ORDER BY seq")]
+                    self.assertEqual(before["sender"], "connor")
+                    if reveal:
+                        self.assertEqual(during["sender"], "connor")
+                        self.assertEqual(during["revealed_anonymous_alias"], alias)
+                    else:
+                        self.assertEqual(during["sender"], f"anon:{alias}")
+
+    def test_legacy_backup_cannot_mix_in_unrelated_target_identities(self):
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        for name in ("residents.json", "group_room_options.json"):
+            target = self.root / name.replace(".", "-")
+            target.mkdir()
+            (target / name).write_text("{}", encoding="utf-8")
+            _make_db(target / "chat.db", rows=2)
+            before = (target / "chat.db").read_bytes()
+            self.assertEqual(restore_backup.restore(bundle, target), 1)
+            self.assertEqual((target / "chat.db").read_bytes(), before)
+            self.assertEqual((target / name).read_text(encoding="utf-8"), "{}")
+
+    def test_unlisted_identity_or_anchor_cannot_supplement_a_verified_bundle(self):
+        for name in ("group_room_options.json", "residents.json", "digest_anchor.json.bak"):
+            with patch.object(backup_service, "DATA_DIR", self.root):
+                bundle = self._make_bundle()
+            with zipfile.ZipFile(bundle, "a") as archive:
+                archive.writestr("files/" + name, "{}")
+            target = self.root / "target"
+            self.assertEqual(restore_backup.restore(bundle, target, do_backup_current=False), 1)
+            self.assertFalse((target / "chat.db").exists())
+
     def test_restore_roundtrip_preserves_messages(self):
         bundle = self._make_bundle()
         target = self.root / "restored"
