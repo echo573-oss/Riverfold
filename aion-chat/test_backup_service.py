@@ -655,6 +655,51 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(restore_backup.restore(bundle, target), 1)
         self.assertEqual(db_path.read_bytes(), before)
 
+    def test_missing_pair_cannot_inherit_either_target_anchor_even_with_force(self):
+        import config
+
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        for suffix in ("", ".bak"):
+            target = self.root / ("older" + suffix)
+            target.mkdir()
+            _make_db(target / "chat.db", rows=2)
+            before = (target / "chat.db").read_bytes()
+            primary = target / "digest_anchor.json"
+            backup = target / "digest_anchor.json.bak"
+            (backup if suffix else primary).write_text('{"last_digest_ts":9999999999}', encoding="utf-8")
+            with patch.multiple(config, DIGEST_ANCHOR_PATH=primary, DIGEST_ANCHOR_BACKUP_PATH=backup):
+                self.assertEqual(restore_backup.restore(bundle, target, do_backup_current=False, force=True), 1)
+                self.assertEqual(config.load_digest_anchor(), 9999999999)
+            self.assertEqual((target / "chat.db").read_bytes(), before)
+
+    def test_restore_anchor_pair_never_falls_back_to_target_progress(self):
+        import config
+
+        for index, (main, previous, expected, fallback) in enumerate((
+            (20, 10, 20, 10), (20, None, 20, 20), (None, 10, 10, 10), ("broken", 10, 10, 10),
+        )):
+            target = self.root / f"pair-{index}"
+            target.mkdir()
+            for name, value in (("digest_anchor.json", main), ("digest_anchor.json.bak", previous)):
+                (target / name).write_text('{"last_digest_ts":9999999999}', encoding="utf-8")
+                path = self.root / name
+                if value is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_text(json.dumps({"last_digest_ts": value}), encoding="utf-8")
+            with patch.object(backup_service, "DATA_DIR", self.root):
+                bundle = self._make_bundle()
+            self.assertEqual(restore_backup.restore(bundle, target), 0)
+            primary = target / "digest_anchor.json"
+            with patch.multiple(config, DIGEST_ANCHOR_PATH=primary,
+                                DIGEST_ANCHOR_BACKUP_PATH=target / "digest_anchor.json.bak"):
+                self.assertEqual(config.load_digest_anchor(), expected)
+                primary.write_text("{", encoding="utf-8")
+                self.assertEqual(config.load_digest_anchor(), fallback)
+                config.save_digest_anchor(30)
+                self.assertEqual(config.load_digest_anchor(), 30)
+
     def test_restore_refuses_nonempty_target_without_force(self):
         bundle = self._make_bundle()
         target = self.root / "live"

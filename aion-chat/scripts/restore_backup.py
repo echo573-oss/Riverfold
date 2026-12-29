@@ -38,7 +38,10 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
-from config import DATA_DIR, LIVE_DATA_DIR, RESTORE_PENDING_DIR  # noqa: E402
+from config import (  # noqa: E402
+    DATA_DIR, LIVE_DATA_DIR, RESTORE_PENDING_DIR,
+    DIGEST_ANCHOR_PATH, DIGEST_ANCHOR_BACKUP_PATH, _read_anchor_value,
+)
 from backup_attachments import (  # noqa: E402
     CONNOR_DIR,
     VISITOR_LOUNGE_DB,
@@ -223,6 +226,7 @@ _DB_FILENAMES = (
     *EXTRA_DBS,
 )
 _MANAGED = _managed_db_arcnames().union(STATE_FILES)
+_ANCHORS = (DIGEST_ANCHOR_PATH.name, DIGEST_ANCHOR_BACKUP_PATH.name)
 _DEFAULT_SERVER_PORT = 8080
 # 会客室是独立进程（访客口 + 管理口），不随一键关闭停止；端口以其 config/visitor-lounge.toml 为准。
 _DEFAULT_VISITOR_LOUNGE_PORTS = (8001, 8002)
@@ -338,6 +342,22 @@ def _find_locked_db_files(target_data_dir: Path, db_names: tuple[str, ...] = _DB
     return locked
 
 
+def _pair_digest_anchors(target: Path, copies: list[tuple[Path, Path, str]], warnings: list[str]) -> None:
+    """只从本包取进度；单份好值同时作为主值与回退值，不能捡到目标库的另一份。"""
+    anchors = {rel: src for src, _, rel in copies if rel in _ANCHORS}
+    good = {rel: src for rel, src in anchors.items() if _read_anchor_value(src) is not None}
+    if not good:
+        if any((target / name).exists() for name in _ANCHORS):
+            raise RestoreAborted("包内缺少可用的整理锚点，不能沿用目标进度。请先恢复到空目录核对，目标目录未改动")
+        warnings.append("包内没有可用的整理锚点；将按库内来源覆盖登记去重。若旧库缺少登记，整理前请核对历史进度。")
+    elif len(good) == 1:
+        name, src = next(iter(good.items()))
+        other = next(rel for rel in _ANCHORS if rel != name)
+        copies[:] = [item for item in copies if item[2] != other]
+        copies.append((src, _restored_path(target, other), other))
+        warnings.append(f"使用包内 {name} 同步恢复整理锚点及其备用值")
+
+
 def _install_files(target: Path, pending: list[tuple[Path, Path, str]], staged_rels: set[str]) -> None:
     """短暂保留被替换的原件；即使关闭长期留档，也能回退核心库、日志副文件与配置。"""
     holding = target / RESTORE_PENDING_DIR
@@ -422,17 +442,21 @@ def extract_bundle(bundle: Path, target: Path, preserve_dir: Path | None = None)
                 raise RestoreAborted(f"重复或保留的恢复路径：{rel}，目标目录未改动")
             destinations.add(dst)
             copies.append((src, dst, rel))
+        listed = {item.get("name") for item in manifest.get("files", []) if isinstance(item, dict)}
+        restore_warnings: list[str] = []
+        for src, _, rel in copies:
+            if rel in _ANCHORS and src.relative_to(staging_dir).as_posix() not in listed:
+                raise RestoreAborted(f"整理锚点未登记在备份清单：{rel}，目标目录未改动")
+        _pair_digest_anchors(target, copies, restore_warnings)
         staged_rels = {rel for _, _, rel in copies}
         manifest["_restored_rels"] = sorted(staged_rels)
 
         # 覆盖前先校验包内数据库：manifest 登记的在线快照坏了就整体拒绝；
         # 旧版包里随目录裸拷、未登记的库只提示，不阻断主库恢复。
-        listed = {item.get("name") for item in manifest.get("files", []) if isinstance(item, dict)}
         if "chat.db" not in staged_rels or "chat.db" not in listed:
             raise RestoreAborted("备份缺少已校验的主库，目标目录未改动")
         if any("chat.db" + suffix in staged_rels for suffix in _SQLITE_SIDECAR_SUFFIXES):
             raise RestoreAborted("主库快照不应带独立日志副文件，目标目录未改动")
-        restore_warnings: list[str] = []
         for db_name in _DB_FILENAMES:
             if db_name not in staged_rels:
                 continue

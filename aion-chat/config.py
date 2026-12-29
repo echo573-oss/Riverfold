@@ -2,7 +2,7 @@
 全局配置：路径、常量、settings / worldbook / chat_status 读写
 """
 
-import atexit, json, os, re, shutil, sys, tempfile, threading, time
+import atexit, json, math, os, re, shutil, sys, tempfile, threading, time
 from pathlib import Path
 from vertex_route import VERTEX_CREDENTIALS_PATH, VERTEX_MODELS, VERTEX_US_ADC_PATH, vertex_us_project
 
@@ -441,8 +441,12 @@ def _read_anchor_value(path) -> float | None:
     """读取锚点文件；文件缺失或内容损坏时返回 None（由调用方决定怎么兜底）。"""
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
-        return float(data.get("last_digest_ts", 0.0))
-    except (OSError, ValueError, TypeError, AttributeError):
+        value = data["last_digest_ts"]
+        if isinstance(value, bool):
+            return None
+        ts = float(value)
+        return ts if math.isfinite(ts) else None
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
         return None
 
 
