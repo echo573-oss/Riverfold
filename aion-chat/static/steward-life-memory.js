@@ -5,6 +5,7 @@
   const dialog = el('card');
   const date = seconds => new Date(seconds * 1000).toLocaleDateString('zh-CN');
   const meta = card => [card.category, date(card.source_end_ts), card.valid ? '' : '已失效'].filter(Boolean).join(' · ');
+  const scenariosLabel = card => (card.category === '事务记录' ? '检索词' : '适用场景');
   let page = 1, category = '', pageCount = 1;
   let listTicket = 0, detailTicket = 0, searchTimer, selected = null, busy = false;
 
@@ -92,7 +93,7 @@
       el('detailTitle').textContent = item.title;
       el('cardMeta').textContent = meta(item);
       el('cardText').textContent = item.content;
-      el('cardScenarios').textContent = item.scenarios ? '适用场景：' + item.scenarios : '';
+      el('cardScenarios').textContent = item.scenarios ? scenariosLabel(item) + '：' + item.scenarios : '';
       el('sourcesBox').open = false;
       el('sources').innerHTML = sources.map(source =>
         '<div class="quote"><div class="quote-head"><time>' +
@@ -151,6 +152,7 @@
     if (!selected) return;
     el('editTitle').value = selected.title;
     el('editText').value = selected.content;
+    el('editScenariosLabel').textContent = scenariosLabel(selected);
     el('editScenarios').value = selected.scenarios;
     setEditing(true);
     el('editTitle').focus();
@@ -169,7 +171,7 @@
   el('removeCard').onclick = async () => {
     const card = selected;
     if (!card || busy) return;
-    const confirmed = await aionConfirm('只删除这张生活记忆卡，聊天原文和事务记录会保留。',
+    const confirmed = await aionConfirm('只删除这张生活记忆卡，聊天原文、事务日记和提醒会保留。',
       { title: '删除生活记忆', confirmText: '删除', danger: true });
     if (confirmed && selected === card && dialog.open) await mutate('DELETE');
   };

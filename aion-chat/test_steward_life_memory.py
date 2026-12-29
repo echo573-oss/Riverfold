@@ -343,3 +343,164 @@ class StewardLifeMemoryTests(_DirectCase):
             )
         self.assertEqual(written, [])
         normal_embedding.assert_not_awaited()
+
+    async def test_fact_record_category_recall_prompt_and_diary_coexistence(self):
+        note = "今天把厨房净水器滤芯换了，型号 RO-400，花了 320 元，明天提醒我登记保修。"
+        await self.send(self.man, note, record_only=True)
+        fact_card = {
+            "title": "更换厨房净水器滤芯",
+            "category": "事务记录",
+            "content": "2026-12-20 更换厨房净水器滤芯，型号 RO-400，花费 320 元。",
+            "scenarios": "净水器、滤芯、RO-400、换芯记录",
+            "sources": [0],
+        }
+        with patch.object(resident_memory, "get_embedding", AsyncMock(return_value=[1.0, 0.0])):
+            model = await self.extract([dict(fact_card)])
+        prompt_sent = model.call_args.args[0]
+        self.assertIn("事务记录", prompt_sent)
+        self.assertIn("不强求提炼经验", prompt_sent)
+        self.assertIn("尚未执行的计划", prompt_sent)
+
+        listed = await library.list_cards(self.man, category="事务记录")
+        self.assertIn("事务记录", listed["categories"])
+        self.assertEqual(listed["total"], 1)
+        self.assertEqual(listed["items"][0]["category"], "事务记录")
+        self.assertEqual((await library.list_cards(self.man, q="RO-400"))["total"], 1)
+
+        with patch.object(chatroom, "get_embedding", AsyncMock(return_value=[1.0, 0.0])):
+            found = await life.recall(MAN, self.man, "净水器滤芯什么时候换的")
+            self.assertEqual(len(found), 1)
+            self.assertEqual(found[0]["category"], "事务记录")
+            self.assertEqual(found[0]["title"], "更换厨房净水器滤芯")
+            history, _ = await chatroom.scene_group_context(
+                MAN, self.man, 30, scene=scenes.DIRECT, participants=(MAN,),
+                query_text="上次换净水器滤芯花了多少钱？", steward_turn=True,
+            )
+        injected = [m["content"] for m in history if "_steward_life_card" in m]
+        self.assertEqual(len(injected), 1)
+        self.assertIn("[管家生活记忆 · 事务记录 · 记录于 ", injected[0])
+        self.assertIn("已发生的历史事务记录", injected[0])
+        self.assertIn("勿与未执行计划混淆", injected[0])
+
+        # 原有事务日记与提醒链路不受影响，仍独立写入 -事务 目录。
+        diary_model = AsyncMock(return_value={"items": [{
+            "i": 0, "fact": "今天把厨房净水器滤芯换了，型号 RO-400，花了 320 元",
+            "action": "add", "task": "登记保修", "at": "", "target": "",
+        }]})
+        with patch.object(life_diary, "_call_model", diary_model):
+            await steward.daily()
+        diary_files = list((self.tmp_root / "diary-事务" / MAN).rglob("*.md"))
+        self.assertEqual(len(diary_files), 1)
+        self.assertIn("厨房净水器滤芯", diary_files[0].read_text(encoding="utf-8"))
+
+    async def test_dedupe_in_batch_and_cross_batch_with_existing_context(self):
+        # 1) 同批内：正文仅标点差异时合并来源；同来源同标题不重复拆分；同来源不同事项保留两张。
+        batch = [
+            {"message_id": "m0", "source_ts": 100.0, "content": "第一条"},
+            {"message_id": "m1", "source_ts": 200.0, "content": "第二条"},
+        ]
+        parsed = life._parse_cards({"cards": [
+            {
+                "title": "更换滤芯",
+                "category": "事务记录",
+                "content": "2026-12-20 更换厨房净水器滤芯，花费320元。",
+                "scenarios": "净水器、滤芯",
+                "sources": [0],
+            },
+            {
+                "title": "更换滤芯",
+                "category": "事务记录",
+                "content": "2026-12-20 更换厨房净水器滤芯，花费 320 元",
+                "scenarios": "换芯",
+                "sources": [1],
+            },
+            {
+                "title": "冬游保暖",
+                "category": "事务记录",
+                "content": "2026-12-20 在动物园冻僵了手。",
+                "scenarios": "动物园",
+                "sources": [0],
+            },
+            {
+                "title": "冬游保暖",
+                "category": "生活经验",
+                "content": "2026-12-20 冬天在动物园冻僵了手，以后寒冷天气长时间户外要带保暖手套。",
+                "scenarios": "冬季户外、保暖",
+                "sources": [0],
+            },
+            {
+                "title": "安静房间偏好",
+                "category": "个人偏好",
+                "content": "住酒店偏好安静远离电梯的房间。",
+                "scenarios": "订酒店、住宿",
+                "sources": [0],
+            },
+        ]}, batch)
+        self.assertEqual(len(parsed), 3)
+        by_title = {item["title"]: item for item in parsed}
+        self.assertEqual([s["message_id"] for s in by_title["更换滤芯"]["sources"]], ["m0", "m1"])
+        self.assertEqual(by_title["冬游保暖"]["category"], "生活经验")
+        self.assertEqual(by_title["安静房间偏好"]["category"], "个人偏好")
+
+        # 2) 跨批防重：下一批提示词携带本房有效卡（不含别房或已失效卡），且落库时跳过重复正文。
+        room2 = (await self.open_dm(MAN))["id"]
+        await self.send(self.man, "今天换了厨房净水器滤芯，型号 RO-400，花了 320 元。", record_only=True)
+        await self.send(self.man, "今天买了一把折叠伞，准备退掉。", record_only=True)
+        await self.send(room2, "在二号窗口交了物业费 1800 元。", record_only=True)
+        first_card = {
+            "title": "更换厨房净水器滤芯",
+            "category": "事务记录",
+            "content": "2026-12-20 更换厨房净水器滤芯，型号 RO-400，花费 320 元。",
+            "scenarios": "净水器、滤芯",
+            "sources": [0],
+        }
+        cold_card = {
+            "title": "购买折叠伞",
+            "category": "事务记录",
+            "content": "2026-12-20 购买折叠伞一把。",
+            "scenarios": "折叠伞",
+            "sources": [1],
+        }
+        room2_card = {
+            "title": "缴纳物业费",
+            "category": "事务记录",
+            "content": "2026-12-20 在二号窗口缴纳物业费 1800 元。",
+            "scenarios": "物业费",
+            "sources": [0],
+        }
+        with patch.object(resident_memory, "get_embedding", AsyncMock(return_value=[1.0, 0.0])):
+            await self.extract([dict(first_card), dict(cold_card)])
+            await self.extract([dict(room2_card)])
+        # 删除第二条原消息使其关联卡失效，确认已失效卡不会作为防重参考送入下一批。
+        second_msg_id = (await self.messages(self.man))[1][0]
+        await rooms.delete_message(second_msg_id)
+
+        await self.send(self.man, "昨天换完净水器滤芯后水味淡多了；另外今天交了水费 120 元。", record_only=True)
+        dup_and_new = [
+            {
+                "title": "重复滤芯记录",
+                "category": "事务记录",
+                "content": "2026-12-20 更换厨房净水器滤芯，型号RO-400，花费320元",
+                "scenarios": "净水器",
+                "sources": [0],
+            },
+            {
+                "title": "缴纳水费",
+                "category": "事务记录",
+                "content": "2026-12-21 缴纳水费 120 元。",
+                "scenarios": "水费、缴费",
+                "sources": [0],
+            },
+        ]
+        with patch.object(resident_memory, "get_embedding", AsyncMock(return_value=[1.0, 0.0])):
+            model2 = await self.extract(dup_and_new)
+        prompt2 = model2.call_args.args[0]
+        self.assertIn("已有记忆卡（仅防重参考，不是来源）", prompt2)
+        self.assertIn("更换厨房净水器滤芯", prompt2)
+        self.assertNotIn("购买折叠伞", prompt2)
+        self.assertNotIn("二号窗口缴纳物业费", prompt2)
+
+        active_items = [item for item in await self.get_items() if item["valid"]]
+        self.assertEqual([item["title"] for item in active_items], ["缴纳水费", "更换厨房净水器滤芯"])
+        # 重复卡被跳过后，该批任务仍标记为 done，不反复重跑。
+        (await self.extract([])).assert_not_awaited()

@@ -2151,10 +2151,15 @@ async def scene_group_context(
             life_cards = []
         for card in life_cards:
             date = time.strftime("%Y-%m-%d", time.localtime(card["source_end_ts"]))
-            block = context_message(
-                CTX_MEMORY, f"[管家生活记忆 · {date}]\n{card['content']}\n"
-                "仅在确实适用时参考；条件不明则给条件性建议，不把历史体验当作当前事实。",
-            )
+            category = str(card.get("category") or "").strip()
+            if category == "事务记录":
+                header = f"[管家生活记忆 · 事务记录 · 记录于 {date}]"
+                note = ("以上为已发生的历史事务记录，回查时可直接据此回答（正文写明发生日期时以正文为准）；"
+                        "如涉及后续变更或当前状态，以更新记录为准，勿与未执行计划混淆。")
+            else:
+                header = f"[管家生活记忆 · {category} · {date}]" if category else f"[管家生活记忆 · {date}]"
+                note = "仅在确实适用时参考；条件不明则给条件性建议，不把历史体验当作当前事实。"
+            block = context_message(CTX_MEMORY, f"{header}\n{card['content']}\n{note}")
             if len(block["content"]) > chars_left:
                 continue
             chars_left -= len(block["content"])

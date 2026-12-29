@@ -21,7 +21,7 @@
       <section class="column" aria-label="生活记忆列表">
         <div class="controls">
           <div class="searchrow">
-            <label class="search"><input id="search" type="search" maxlength="200" aria-label="搜索生活记忆" placeholder="搜标题、正文或适用场景"></label>
+            <label class="search"><input id="search" type="search" maxlength="200" aria-label="搜索生活记忆" placeholder="搜标题、正文或检索词"></label>
             <select class="filterbtn" id="order" aria-label="时间排序">
               <option value="newest">最近发生</option>
               <option value="oldest">最早发生</option>
@@ -56,7 +56,7 @@
       <form id="editForm" hidden>
         <label class="field">标题<input id="editTitle" required maxlength="80"></label>
         <label class="field">正文<textarea id="editText" required maxlength="1200"></textarea></label>
-        <label class="field">适用场景<input id="editScenarios" maxlength="300"></label>
+        <label class="field"><span id="editScenariosLabel">适用场景</span><input id="editScenarios" maxlength="300"></label>
       </form>
       <p id="cardError" class="dialog-error" role="status"></p>
     </div>
@@ -68,6 +68,6 @@
   </dialog>
   <script src="/static/common.js?v=20261228-6a48c5"></script>
   <script src="/static/aion-dialog.js?v=20261203-ce9f07"></script>
-  <script src="/static/steward-life-memory.js?v=20261227-723128"></script>
+  <script src="/static/steward-life-memory.js?v=20261229-8ddfa9"></script>
 </body>
 </html>
