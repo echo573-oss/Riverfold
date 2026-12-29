@@ -70,3 +70,11 @@ node scripts/device-visual/page-shot.js --html aion-chat/static/steward-life-mem
 - **JS 动态加载的资源不会绕过 APK 缓存**：只有页面 HTML 里写死的 `/static/` 引用改走 `/vstatic/`；页面脚本运行时再请求的 `/static/*.js`、`/static/*.html` 等仍可能被换成手机上的现役版本。所以真机对照只适合验证样式（CSS 来自 `<link>`），改动 JS 时以浏览器对照为准。
 - 内外屏判断按 `device_state` 是否为 `CLOSED` 与 SurfaceFlinger 的 HWC 编号，已在 OPPO Find N3 上验证；其他折叠屏需复核。
 - 不覆盖真实流式生成、语音播放与系统键盘以外的输入法联动；需要时请在真实环境手动走查。
+
+### 一日一页 · 隔离验收
+
+在仓库根目录用虚拟环境 Python 启动 `scripts/device-visual/daybook-fixture.py`，另一终端执行 `node scripts/device-visual/daybook-shot.js <库外截图目录>`（需 Edge 和 Playwright）。验收包按上文连接端口 18746、路径 `/static/journal.html`，点最大的一只鸟。服务只挂合成库、日记与能力接口和页面静态资源，不启动定时任务或模型。结束时关闭测试实例、解除该端口的 USB 转发。
+
+- 2026-12-29，浏览器 343×764、698×751、1280×664 各两种主题，六组通过。核查入口、日页保存、周封面和翻周、横竖格线、月概览展开收起、年历首项底色与双计数、经期边框、五年窗口及日期下方间距。截图使用合成内容，不入库。
+- Android 验收包外屏和展开内屏走真实聊天外壳。外屏键盘弹出时可编辑及保存；状态栏安全区 39 CSS px，浅色顶栏与纸面主色 #F6F4EF，深色 #1A1816。内屏核对两行四列，移除重复周区间后复验外屏和浏览器内屏尺寸。日、月、年、五年外屏日期底边到首行中心约 28.66 CSS px。
+- 合成闰年迁移：366 篇生活、53 份事务，14 天历史经期标记，419 份原文件回滚逐字节核对通过。恢复配对要求见[备份与回退](../../docs/release-and-rollback.md)。未迁移真实数据。

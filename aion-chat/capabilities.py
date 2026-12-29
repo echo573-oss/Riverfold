@@ -88,7 +88,7 @@ CAPABILITY_DEFS: list[CapabilityDef] = [
         "life_diary", "生活日记", "life",
         "从聊天里捕捉本人随口提到的生活片段，按事情发生的那一天写进日记本文件。关闭后停止收集与写入，已写入的日记文件不受影响。",
         default_enabled=False,
-        runtime_note="日记写在本机 Obsidian 日记库（DiaryInbox）里，编辑仍回 Obsidian 做。",
+        runtime_note="在「一日一页」里查看和编辑生活日记。",
     ),
     CapabilityDef(
         "expressive_voice", "主动语音", "media",

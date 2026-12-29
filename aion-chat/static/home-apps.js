@@ -8,6 +8,7 @@ window.AION_HOME_APPS = [
   { id: 'moments',  name: '朋友圈',   icon: '/public/home-icons-v4/moments.svg', url: '/moments' },
   { id: 'memory-mailbox', name: '记忆信箱', icon: '/public/home-icons-v4/memory-mailbox.svg', url: '/memory-mailbox' },
   { id: 'future-letters', name: '寄往以后', icon: '/public/home-icons-v4/memory-mailbox.svg', url: '/future-letters' },
+  { id: 'daybook', name: '一日一页', icon: '/public/funIcon_0006_日记本.png?v=20261112-handdrawn', url: '/static/daybook.html' },
   { id: 'diary',    name: '私人空间', icon: '/public/funIcon_0006_日记本.png?v=20261112-handdrawn', url: '/rooms', dock: true },
   { id: 'music-box', name: '小音乐盒', icon: '/public/home-icons-v4/music-box.svg', url: '/music-box' },
   { id: 'song-library', name: '拾音集', icon: '/public/home-icons-v4/song-library.svg', url: '/song-library' },

@@ -523,6 +523,29 @@ class RestoreTests(unittest.TestCase):
         self.assertTrue(result.ok, result.error)
         return result.path
 
+    def test_daybook_progress_and_setting_roundtrip(self):
+        settings = {"ai_prompt_capabilities": {"life_diary": True}}
+        (self.root / "settings.json").write_text(json.dumps(settings), "utf8")
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            db.executescript("""
+                CREATE TABLE life_diary_jobs(source_id TEXT, model_output TEXT);
+                INSERT INTO life_diary_jobs VALUES ('private:demo', 'pending-plan');
+                CREATE TABLE life_diary_fragments(source_ids TEXT);
+                INSERT INTO life_diary_fragments VALUES ('private:demo');
+                CREATE TABLE life_diary_state(key TEXT, value TEXT);
+                INSERT INTO life_diary_state VALUES ('last_daily_run', '2024-02-29');
+            """)
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        target = self.root / "restored"
+        self.assertEqual(restore_backup.restore(bundle, target, do_backup_current=False), 0)
+        self.assertEqual(json.loads((target / "settings.json").read_text("utf8")), settings)
+        with contextlib.closing(sqlite3.connect(target / "chat.db")) as db:
+            self.assertEqual(db.execute("SELECT j.model_output, s.value FROM life_diary_jobs j "
+                                        "JOIN life_diary_fragments f ON f.source_ids=j.source_id "
+                                        "JOIN life_diary_state s ON s.key='last_daily_run'").fetchone(),
+                             ("pending-plan", "2024-02-29"))
+
     def test_resident_registry_must_match_database_cut(self):
         registry = self.root / "residents.json"
         snapshot = backup_service._snapshot_database

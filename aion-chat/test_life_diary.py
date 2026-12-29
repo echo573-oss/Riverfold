@@ -213,13 +213,14 @@ class LifeDiaryTests(unittest.IsolatedAsyncioTestCase):
         today = datetime.now().date().isoformat()
         await self.service.enqueue_event(await self.message('a'))
         self.set_model({'days': [{'date': today,
-                                  'fields': {'baby_age_years': 2, 'period_phase': '黄体期', 'mood': 7},
+                                  'fields': {'baby_age_years': 2, 'period_phase': '黄体期', 'mood': 7, 'today_keywords': ['雨后']},
                                   'blocks': [], 'sources': ['U1']}]})
         await self.service.maybe_run_batch(force=True)
         content = self.diary_path(today).read_text(encoding='utf-8')
         self.assertNotIn('baby_age_years', content)
         self.assertNotIn('period_phase', content)
-        self.assertIn('mood: 7', content)
+        self.assertNotIn('mood:', content)
+        self.assertIn('today_keywords: [雨后]', content)
 
     async def test_writing_the_same_fragment_twice_does_not_duplicate(self):
         today = datetime.now().date().isoformat()
@@ -346,6 +347,98 @@ class LifeDiaryTests(unittest.IsolatedAsyncioTestCase):
                 'SELECT status,attempts FROM life_diary_jobs')).fetchone()
         self.assertEqual(row[0], 'failed')
         self.assertEqual(row[1], 3)
+
+
+
+    async def test_interrupted_batch_reuses_plan_and_preserves_manual_values(self):
+        from routes.life_diary import edit, Edit
+        import daybook
+        day = datetime.now().date()
+        await edit(day, Edit(revision=daybook.revision(''), changes={'exercise_type': ['瑜伽']}))
+        await self.service.enqueue_event(await self.message())
+        self.set_model({'days': [dict(date=str(day), fields={'exercise_type': ['网球']},
+                                     blocks=[dict(kind='完成', text='练球')], sources=['U1'])]})
+        with patch.object(self.service, '_record_fragments', side_effect=OSError('中断')):
+            await self.service.run_batch()
+        async with self.connect() as db:
+            await db.execute('UPDATE life_diary_jobs SET next_attempt_at=0')
+            await db.commit()
+        await self.service.run_batch()
+        self.assertEqual(self.model_mock.await_count, 1)
+        text = self.diary_path(str(day)).read_text('utf8')
+        self.assertEqual(daybook.parse(text, str(day))['fields']['exercise_type'], ['瑜伽', '网球'])
+        self.assertEqual(text.count('练球'), 1)
+
+    async def test_manual_conflict_and_readonly(self):
+        from routes.life_diary import edit, Edit, HTTPException
+        import daybook
+        day = datetime.now().date()
+        stale = Edit(revision=daybook.revision(''), changes={'自由记录': ['新的一页']})
+        await edit(day, stale)
+        with self.assertRaises(HTTPException) as error:
+            await edit(day, stale)
+        self.assertEqual(error.exception.status_code, 409)
+        with self.assertRaises(HTTPException) as error:
+            await edit(day, Edit(revision='', changes={'facts': ['禁止修改']}))
+        self.assertEqual(error.exception.status_code, 422)
+
+    async def test_period_corrected_across_new_year(self):
+        import steward
+        import daybook
+        with patch.object(steward, 'actor', return_value='helper'):
+            def job(day, previous=''):
+                return dict(message_id=day, source_id=day, content='今天月经开始了',
+                            result={'previous': previous}, source_ts=datetime.fromisoformat(day).timestamp())
+            start = job('2025-12-31')
+            await steward.write_fact(start, start['content'])
+            end = {**job('2026-01-03'), 'content': '今天月经结束了'}
+            await steward.write_fact(end, end['content'])
+            def read():
+                return daybook.read_range('2026-01-01', '2026-01-04', self.root, steward.transaction_root())
+            self.assertEqual(read()['2026-01-02']['period'], 'steward')
+            end.update(content='经期1月1日结束', result={'previous': end['content']})
+            self.assertEqual(await steward.write_fact(end, end['content']), 'written')
+            self.assertNotIn('2026-01-02', read())
+            self.assertEqual(read()['2026-01-03']['facts'], ['经期1月1日结束'])
+            self.assertFalse(self.root.exists())
+            self.assertFalse(daybook.period_mark('好像月经开始了', '2026-01-01'))
+
+    def test_adjacent_sections_and_unquoted_text_survive(self):
+        import daybook
+        day = '2024-02-29'
+        old = '> [!note] 🔄 自由记录\n> 旧事\n> [!example] 🎁 小开心\n> 晴天\n手写正文\n'
+        new = daybook.update(old, day, {'自由记录':['新事'], 'today_keywords':['a,b', '春']})
+        self.assertIn('手写正文', new)
+        self.assertEqual(daybook.parse(new, day)['fields']['小开心'], ['晴天'])
+        self.assertIn('start:2024-02-28', daybook.period_mark('昨天来月经了', day))
+
+    def test_migrate_both_trees_and_restore(self):
+        from scripts.migrate_daybook import stage, inventory
+        import shutil
+        import daybook
+        path = self.diary_path('2024-02-29')
+        path.parent.mkdir(parents=True)
+        path.write_text('---\ndate: 2024-02-29\nmood: 5\nperiod_phase: 经期\nexercise_type: [网球, 瑜伽]\n'
+                        'eat_out_note: [汤面]\n---\n\n> [!info] 🍽 外出就餐\n>\n> 汤面\n\n![[留存.png]]\n','utf8')
+        other = self.root.with_name(self.root.name+'-事务')
+        other.mkdir()
+        (other/'保留.md').write_text('原文','utf8')
+        out = self.root.parent/'stage'
+        self.assertEqual(stage(self.root, out), 1)
+        copy = (out/'candidate'/path.relative_to(self.root.parent)).read_text('utf8')
+        self.assertIn('![[留存.png]]', copy)
+        self.assertNotIn('mood:', copy)
+        record = daybook.parse(copy, path.stem)
+        self.assertEqual(record['period'], 'legacy')
+        self.assertEqual(record['fields']['外出就餐'], ['汤面'])
+        restored = self.root.parent/'restored'
+        shutil.copytree(out/'original', restored)
+        for src in (self.root, other):
+            self.assertEqual(inventory(src), inventory(restored/src.name))
+        path.write_text('---\n损坏', 'utf8')
+        with self.assertRaises(ValueError):
+            stage(self.root, self.root.parent/'broken')
+        self.assertFalse((self.root.parent/'broken/verified.json').exists())
 
 
 if __name__ == '__main__':

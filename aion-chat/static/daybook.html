@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN" data-page-theme="subpage">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#fbf8f1">
+<title>一日一页</title>
+<link rel="stylesheet" href="/static/common.css?v=20261228-fe87c0">
+<link rel="stylesheet" href="/static/aion-dialog.css?v=20261228-a0920d">
+<script src="/static/theme.js?v=20261228-69faf6"></script>
+<link rel="stylesheet" href="/static/daybook.css?v=20261229-4ca7db">
+</head>
+<body>
+<main>
+  <nav aria-label="视图">
+    <button data-mode="day">日</button><button data-mode="week">周</button><button data-mode="month">月</button>
+    <button data-mode="year">年</button><button data-mode="five">5年</button>
+  </nav>
+  <header>
+    <button id="prev" aria-label="上一页">‹</button>
+    <button id="date" aria-label="选择日期" aria-expanded="false"></button>
+    <button id="next" aria-label="下一页">›</button>
+  </header>
+  <div id="picker" class="tools" hidden>
+    <input type="date" id="jump" aria-label="跳转日期" min="1000-01-01" max="9999-12-31">
+    <button id="today">今天</button>
+  </div>
+  <article></article>
+  <footer><button id="back">返回</button></footer>
+</main>
+<script src="/static/common.js?v=20261228-6a48c5"></script>
+<script src="/static/aion-dialog.js?v=20261203-ce9f07"></script>
+<script src="/static/daybook.js?v=20261229-0a14cc"></script>
+</body>
+</html>

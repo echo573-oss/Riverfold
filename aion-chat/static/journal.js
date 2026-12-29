@@ -120,6 +120,7 @@
     paper.insertBefore(f, zones);
     if (art === 'works/paper-flight/index.html') {
       buildHotspots({ space: plan.space, targets: [
+        { id: 'daybook', name: '一日一页', route: '/static/daybook.html', rect: [133, 264, 267, 402] },
         { id: 'paper-flight-study', name: '书房', route: '/study', rect: [307, 434, 498, 510] },
       ] });
     }

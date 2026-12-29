@@ -177,7 +177,7 @@ test('主页样式：手机默认书页、电脑默认旧主页，手动选择�
     await page.goto('http://style.test/');
     await page.waitForURL(/\/static\/journal\.html/, { timeout: 15000 });
     await page.locator('.hot').first().waitFor();
-    assert.equal(await page.locator('.hot').count(), 12, '手机没选过时默认书页');
+    assert.equal(await page.locator('.hot').count(), 13, '手机没选过时默认书页');
     await page.close();
 
     page = await open('', APP_UA);
@@ -195,7 +195,7 @@ test('主页样式：手机默认书页、电脑默认旧主页，手动选择�
     await page.goto('http://style.test/');
     await page.waitForURL(/\/static\/journal\.html/, { timeout: 15000 });
     await page.locator('.hot').first().waitFor();
-    assert.equal(await page.locator('.hot').count(), 12, '电脑手动选手账后也换书页');
+    assert.equal(await page.locator('.hot').count(), 13, '电脑手动选手账后也换书页');
     await page.close();
 
     page = await open('journal', undefined);
@@ -288,7 +288,7 @@ test('书页在父壳里按稳定 ID 走真实导航，目录覆盖完整清单�
       works: document.querySelectorAll('iframe.work').length,
       preview: !!document.querySelector('#check-zones, #entry-name'),
     }));
-    assert.equal(shape.hot.length, 12);
+    assert.equal(shape.hot.length, 13);
     assert.equal(shape.dots, 0, '未读不画红点');
     const active = await frame.locator('body').evaluate(() => Boolean(window.JOURNAL_ARTWORK));
     assert.equal(shape.works, Number(active), '有作品时只挂一层，清空即恢复空白');
@@ -325,6 +325,8 @@ test('书页在父壳里按稳定 ID 走真实导航，目录覆盖完整清单�
       await flap.waitFor({ state: count ? 'visible' : 'hidden' });
     }
 
+    await frame.locator('#go-daybook').click();
+    assert.deepEqual((await calls()).at(-1), ['from', '/static/journal.html', '/static/daybook.html']);
     await frame.locator('#go-paper-flight-study').click();
     assert.deepEqual((await calls()).at(-1), ['from', '/static/journal.html', '/study']);
 
@@ -365,7 +367,7 @@ test('书页在父壳里按稳定 ID 走真实导航，目录覆盖完整清单�
     assert.ok(await frame.locator('.pouch').isVisible());
     const ids = await frame.locator('.dir-item').evaluateAll(items => items.map(b => b.dataset.appId));
     for (const app of apps) {
-      const visible = app.url !== '/study' && !(app.id in points) && !plan.targets.some(t => t.route === app.url);
+      const visible = !['/study', '/static/daybook.html'].includes(app.url) && !(app.id in points) && !plan.targets.some(t => t.route === app.url);
       assert.equal(ids.includes(app.id), visible, app.id);
       if (app.board) assert.ok(ids.includes(app.board.url.slice(1)));
     }

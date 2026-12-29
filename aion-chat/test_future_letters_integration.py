@@ -54,6 +54,23 @@ class TestFutureLettersAionsHomeIntegration(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         await init_db()
 
+    async def test_daybook_only_life_files_for_original_actors(self):
+        import life_diary
+        host = get_host()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(life_diary, "diary_root", return_value=Path(tmp)/"life"):
+            for name, value in (("life", "生活样本"), ("life-事务", "事务样本")):
+                path = Path(tmp)/name/"2024-02"/"2024-02-29.md"
+                path.parent.mkdir(parents=True)
+                path.write_text(value, "utf8")
+            for actor in ("aion", "connor"):
+                read = await host.explore_readonly_tool(actor, "read_life_diary", {"date":"2024-02-29"})
+                self.assertEqual(read["content"], "生活样本")
+                invalid = await host.explore_readonly_tool(actor, "read_life_diary", {"date":"2025-02-29"})
+                self.assertFalse(invalid["ok"])
+            for tool in ("read_life_diary", "list_life_diary_dates"):
+                denied = await host.explore_readonly_tool("new-resident", tool, {"date":"2024-02-29"})
+                self.assertFalse(denied["ok"])
+
     def test_backup_and_restore_whitelists_include_future_letters(self):
         self.assertIn("future_letters.db", backup_service.EXTRA_DBS)
         self.assertIn("future_letters_attachments", backup_service.EXTRA_DIRS)

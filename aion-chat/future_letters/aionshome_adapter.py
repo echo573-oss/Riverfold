@@ -1188,6 +1188,8 @@ class AionsHomeFutureLettersHost:
                 },
             }
 
+        if tool_name in ("list_life_diary_dates", "read_life_diary") and pid not in residents.LEGACY_IDS:
+            return {"ok": False, "error": "当前成员不能查阅生活日记"}
         if tool_name == "list_life_diary_dates":
             import life_diary
 
@@ -1205,7 +1207,10 @@ class AionsHomeFutureLettersHost:
             date_str = str(args.get("date") or "").strip()
             if len(date_str) != 10 or date_str[4] != "-" or date_str[7] != "-":
                 return {"ok": False, "error": "date 格式需为 YYYY-MM-DD"}
-            target = life_diary.file_for(date_str)
+            try:
+                target = life_diary.file_for(date_str)
+            except ValueError:
+                return {"ok": False, "error": "日期不正确"}
             if not target.is_file():
                 return {"ok": False, "error": f"未找到 {date_str} 的生活日记"}
             text = target.read_text(encoding="utf-8", errors="replace")

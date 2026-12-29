@@ -5,27 +5,15 @@
 """
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime
 
 # 允许写入的 frontmatter 字段与取值形态。APP 自动计算的字段一律不在表内。
 ALLOWED_FIELDS: dict[str, str] = {
-    'mood': 'int',
-    'energy': 'int',
-    'anxiety': 'int',
-    'sleep_start': 'text',
-    'sleep_end': 'text',
-    'sleep_quality': 'int',
     'exercise_type': 'list',
-    'exercise_class': 'text',
-    'exercise_location': 'list',
-    'exercise_note': 'text',
-    'diet_note': 'text',
-    'eat_out_note': 'text',
-    'mode': 'list',
-    'domains': 'list',
+    'diet_note': 'list',
     'today_keywords': 'list',
-    'weather': 'text',
 }
 
 # 区块名称 -> (callout 类型, 标题, 条目样式)
@@ -41,6 +29,7 @@ BLOCK_TYPES: dict[str, tuple[str, str, str]] = {
     '明日 TODO': ('info', '🌱 明日 TODO', 'numbered'),
 }
 
+WRITABLE_BLOCKS = ('完成', 'lesson', '外出就餐', '小开心', '元宝记录', '自由记录')
 BLOCK_ORDER = ['完成', 'lesson', '外出就餐', '小开心', '元宝记录', '花费', '读书', '自由记录', '明日 TODO']
 
 CALLOUT_RE = re.compile(r'^> \[!(\w+)\] (.*)$')
@@ -90,6 +79,12 @@ def parse_frontmatter(frontmatter: list[str]) -> list[dict]:
 def _entry_value(entry: dict) -> dict:
     raw = entry['raw']
     if raw.startswith('[') and raw.endswith(']'):
+        try:
+            decoded = json.loads(raw)
+            if isinstance(decoded, list) and all(isinstance(i, str) for i in decoded):
+                return {'type': 'list', 'items': decoded, 'style': 'inline'}
+        except ValueError:
+            pass
         items = [item.strip().strip('"\'') for item in raw[1:-1].split(',')]
         return {'type': 'list', 'items': [item for item in items if item], 'style': 'inline'}
     if raw == '':
@@ -140,6 +135,8 @@ def set_field(entries: list[dict], key: str, value) -> bool:
 
 def _render_value_lines(key: str, value, style: str) -> list[str]:
     if isinstance(value, list):
+        if not value or any(re.search(r"""[,\[\]\n\r"'#:]""", str(v)) for v in value):
+            return [f'{key}: ' + json.dumps(value, ensure_ascii=False)]
         if style == 'inline':
             return [f'{key}: [' + ', '.join(str(item) for item in value) + ']']
         return [f'{key}:'] + [f'  - {item}' for item in value]

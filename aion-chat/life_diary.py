@@ -20,8 +20,9 @@ import aiosqlite
 from automatic_task_status import record as record_task_status
 from config import SETTINGS, get_sentinel_config, load_worldbook
 from database import get_db
-from life_diary_format import (ALLOWED_FIELDS, BLOCK_TYPES, DATE_RE, merge_document,
+from life_diary_format import (ALLOWED_FIELDS, WRITABLE_BLOCKS, DATE_RE, merge_document,
                                new_document, weekday_label)
+import daybook
 from life_diary_prompts import extraction_prompt
 
 log = logging.getLogger(__name__)
@@ -107,8 +108,14 @@ def _local_iso(ts, timespec: str = 'minutes') -> str | None:
 
 
 def file_for(date: str) -> Path:
+    if not DATE_RE.fullmatch(date) or datetime.fromisoformat(date).date().isoformat() != date:
+        raise ValueError('日期不正确')
     year, month, _ = date.split('-')
-    return diary_root() / f'{year}-{month}' / f'{date}.md'
+    root = diary_root()
+    path = root / f'{year}-{month}' / f'{date}.md'
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError('日记路径不正确')
+    return path
 
 
 # ── 数据表 ──────────────────────────────────────────────────
@@ -200,7 +207,15 @@ async def _pending_jobs() -> list[dict]:
         db.row_factory = aiosqlite.Row
         rows = await (await db.execute(
             "SELECT * FROM life_diary_jobs WHERE scope IN ('private','chatroom') AND status='pending' AND next_attempt_at<=? "
-            'ORDER BY source_ts LIMIT ?', (time.time(), BATCH_LIMIT))).fetchall()
+            'ORDER BY source_ts,source_id LIMIT ?', (time.time(), BATCH_LIMIT))).fetchall()
+    # 中断的批次单独重放，避免新任务挤入后 U 标签错位。
+    batch = next((r['model_output'] for r in rows if r['model_output']), '')
+    if batch:
+        async with get_db() as db:
+            db.row_factory = aiosqlite.Row
+            rows = await (await db.execute(
+                "SELECT * FROM life_diary_jobs WHERE scope IN ('private','chatroom') AND status='pending' "
+                "AND model_output=? ORDER BY source_ts,source_id", (batch,))).fetchall()
     return [dict(row) for row in rows]
 
 
@@ -255,7 +270,8 @@ async def _load_messages(jobs: list[dict]) -> tuple[list[dict], dict, list[dict]
     alive: list[dict] = []
     for index, job in enumerate(jobs, 1):
         row = found.get((job.get('scope'), job['message_id']))
-        if not row or row['content'] != job['content']:
+        if (not row or row['content'] != job['content'] or row['role'] != 'user'
+                or row['parent'] != job['parent_id']):
             continue
         # 消息行可能缺时间戳（导入数据 created_at=0），此时退回任务记录的时间
         ts = _valid_ts(row['created_at']) or _valid_ts(job['source_ts'])
@@ -373,6 +389,8 @@ def _normalize_days(parsed: dict, sources: dict) -> list[dict]:
                 if not spec:
                     continue
                 coerced = _coerce_field(spec, value)
+                if key == 'exercise_type' and coerced:
+                    coerced = list(dict.fromkeys(v if v in daybook.SPORTS else '其他' for v in coerced))
                 if coerced is not None:
                     fields[key] = coerced
         blocks: list[dict] = []
@@ -383,7 +401,7 @@ def _normalize_days(parsed: dict, sources: dict) -> list[dict]:
                     continue
                 kind = str(block.get('kind') or '').strip()
                 text = str(block.get('text') or '').strip()
-                if kind not in BLOCK_TYPES or not text or len(text) > MAX_BLOCK_CHARS:
+                if kind not in WRITABLE_BLOCKS or not text or len(text) > MAX_BLOCK_CHARS:
                     continue
                 blocks.append({'kind': kind, 'text': text})
         refs = [ref for ref in (item.get('sources') or []) if isinstance(ref, str) and ref in sources]
@@ -403,7 +421,11 @@ async def _write_diary(day: dict, sources: dict, source_times: dict, *, path: Pa
     path = path or file_for(day['date'])
     async with _write_lock:
         existing = path.read_text(encoding='utf-8') if path.exists() else ''
-        if replace_line:
+        if 'changes' in day:
+            if daybook.revision(existing) != day['revision']:
+                raise SourceChanged()
+            content = daybook.update(existing, day['date'], day['changes'])
+        elif replace_line:
             lines = existing.splitlines(keepends=True)
             old = [i for i, line in enumerate(lines) if line.rstrip("\r\n") == replace_line]
             new = "> " + day["blocks"][0]["text"] if day["blocks"] else ""
@@ -425,6 +447,8 @@ async def _write_diary(day: dict, sources: dict, source_times: dict, *, path: Pa
             if new and new in existing.splitlines():
                 return path, []
             raise SourceChanged()
+        elif not source_marker:
+            content = daybook.append(existing, day['date'], day['fields'], day['blocks'])
         elif existing:
             content = merge_document(existing, date=day['date'], fields=day['fields'], blocks=day['blocks'])
         else:
@@ -480,6 +504,8 @@ async def _run_batch() -> bool:
         error = f'{type(exc).__name__}：{exc}'[:500]
         log.warning('Life diary load failed: %s', error)
     if not messages:
+        if jobs[0]['model_output'] and not error:
+            status, error = 'failed', '重放时原消息已变化'
         if error:
             now = time.time()
             delay = 30 if status == 'pending' else 0
@@ -504,10 +530,30 @@ async def _run_batch() -> bool:
         return False
     dates = sorted({datetime.fromtimestamp(ts).date().isoformat()
                     for ts in (_valid_ts(job['source_ts']) for job in jobs) if ts})
-    prompt = extraction_prompt(_user_name(), messages, context, _existing_diary(dates))
     try:
-        parsed = await _call_model(prompt)
-        days = _normalize_days(parsed, sources)
+        cached = jobs[0]['model_output']
+        if cached:
+            plan = json.loads(cached)
+            if plan['sources'] != sources:
+                raise SourceChanged('重放时消息已经变动，请核对原记录')
+            days = plan['days']
+        else:
+            prompt = extraction_prompt(_user_name(), messages, context, _existing_diary(dates))
+            parsed = await _call_model(prompt)
+            if not isinstance(parsed, dict) or not isinstance(parsed.get('days'), list) or len(parsed['days']) > MAX_DAYS:
+                raise ValueError('整理结果不完整，未推进进度')
+            days = _normalize_days(parsed, sources)
+            if (await _load_messages(jobs))[1] != sources:
+                raise SourceChanged('整理中原消息已变化')
+            if days:
+                # 先持久化提炼结果再动文件。跨日写到一半中断也不会重新提炼出另一种措辞。
+                plan = json.dumps(dict(sources=sources, days=days), ensure_ascii=False)
+                async with get_db() as db:
+                    await db.executemany("UPDATE life_diary_jobs SET model_output=? WHERE source_id=?",
+                                         [(plan, j['source_id']) for j in jobs])
+                    await db.commit()
+        if not enabled():
+            return False
         for day in days:
             path, rows = await _write_diary(day, sources, source_times)
             await _record_fragments(day['date'], path, rows, day['date_inferred'])
@@ -526,9 +572,9 @@ async def _run_batch() -> bool:
         for job in jobs:
             attempts = job['attempts'] + 1
             await db.execute(
-                'UPDATE life_diary_jobs SET status=?,error=?,attempts=?,next_attempt_at=? '
-                'WHERE source_id=?',
-                (status, error, attempts, now + delay, job['source_id']))
+                "UPDATE life_diary_jobs SET status=?,error=?,attempts=?,next_attempt_at=?, "
+                "model_output=CASE WHEN ?='done' THEN '' ELSE model_output END WHERE source_id=?",
+                (status, error, attempts, now + delay, status, job['source_id']))
         await db.commit()
     await _set_state('last_run_at', str(now))
     if error:
