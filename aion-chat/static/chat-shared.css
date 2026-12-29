@@ -808,10 +808,10 @@ body[data-theme="light"] .lounge-report-card { background: var(--surface); }
   opacity: 0.6;
   cursor: default;
 }
-.chat-header .menu-btn.has-unread {
+.menu-btn.has-unread {
   position: relative;
 }
-.chat-header .menu-btn.has-unread::after {
+.menu-btn.has-unread::after {
   content: "";
   position: absolute;
   top: 4px;
