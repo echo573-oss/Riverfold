@@ -260,6 +260,33 @@ class StewardTests(_DirectCase):
         self.assertEqual(path.read_text(encoding="utf8").count("三次修改"), 1)
         self.assertEqual(self.calls, [])
 
+    async def test_source_only_period_correction_and_withdrawal(self):
+        from routes import chatroom
+
+        old = "今天经期开始"
+        await self.send(self.man, old, record_only=True)
+        mid = (await self.rows("SELECT id FROM chatroom_messages WHERE room_id=?", (self.man,)))[0][0]
+        await self.batch([dict(i=0, fact=old)])
+        path, = self.tmp_root.rglob("*.md")
+        marker = f" <!-- source:{mid} -->"
+        legacy = f"> {old}{marker}"
+        other = f"> {old} <!-- source:other -->"
+        path.write_text(f"> [!note] 🔄 自由记录\n>\n{legacy}\n>\n{other}\n", "utf8")
+        new = "昨天经期开始"
+        await chatroom.update_message(mid, chatroom.MsgUpdate(content=new, original=old))
+        await self.batch([dict(i=0, fact=new)])
+        corrected = path.read_text("utf8")
+        self.assertNotIn(legacy, corrected)
+        self.assertEqual(corrected.count(marker), 1)
+        self.assertIn(f"> {new} <!-- period:start:", corrected)
+        self.assertIn(other, corrected)
+        # 再现另一份仅含来源标记的旧记录，走实际消息编辑将其撤回。
+        path.write_text(f"> [!note] 🔄 自由记录\n>\n> {new}{marker}\n>\n{other}\n", "utf8")
+        await chatroom.update_message(mid, chatroom.MsgUpdate(content="记错了", original=new))
+        await self.batch([dict(i=0, fact="")])
+        self.assertNotIn(marker, path.read_text("utf8"))
+        self.assertIn(other, path.read_text("utf8"))
+
     async def test_edit_diary_and_reminder_lifecycle(self):
         from routes import chatroom
 

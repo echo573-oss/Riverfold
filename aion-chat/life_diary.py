@@ -417,7 +417,7 @@ class SourceChanged(Exception):
     """来源标记缺失或原文已被手动修改。"""
 
 
-async def _write_diary(day: dict, sources: dict, source_times: dict, *, path: Path | None = None, replace_line: str = "", source_marker: str = "") -> tuple[Path, list[dict]]:
+async def _write_diary(day: dict, sources: dict, source_times: dict, *, path: Path | None = None, replace_lines: tuple[str, ...] = (), source_marker: str = "") -> tuple[Path, list[dict]]:
     path = path or file_for(day['date'])
     async with _write_lock:
         existing = path.read_text(encoding='utf-8') if path.exists() else ''
@@ -425,9 +425,12 @@ async def _write_diary(day: dict, sources: dict, source_times: dict, *, path: Pa
             if daybook.revision(existing) != day['revision']:
                 raise SourceChanged()
             content = daybook.update(existing, day['date'], day['changes'])
-        elif replace_line:
+        elif replace_lines:
             lines = existing.splitlines(keepends=True)
-            old = [i for i, line in enumerate(lines) if line.rstrip("\r\n") == replace_line]
+            # 新旧格式只能命中同一条来源，手改或重复标记都不自动覆盖。
+            if not source_marker or existing.count(source_marker) != 1:
+                raise SourceChanged()
+            old = [i for i, line in enumerate(lines) if line.rstrip("\r\n") in replace_lines]
             new = "> " + day["blocks"][0]["text"] if day["blocks"] else ""
             if not old and new and new in existing.splitlines():
                 return path, []

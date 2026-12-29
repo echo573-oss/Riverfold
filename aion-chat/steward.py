@@ -649,12 +649,15 @@ async def write_fact(job, fact):
     date = datetime.fromtimestamp(job["source_ts"]).date().isoformat()
     path = transaction_root() / date[:7] / (date + ".md")
     marker = f" <!-- source:{job['message_id']} -->"
+    previous_lines = ()
+    if previous:
+        old = "> " + previous
+        previous_lines = (old + marker, old + daybook.period_mark(previous, date) + marker)
     blocks = [dict(kind="自由记录", text=fact.strip() + daybook.period_mark(fact, date) + marker)] if fact else []
     try:
         await diary._write_diary(dict(date=date, fields={}, sources=["self"], blocks=blocks),
                                  {"self": job["source_id"]}, {}, path=path,
-                                 replace_line=("> " + previous + daybook.period_mark(previous, date) + marker) if previous else "",
-                                 source_marker="" if previous else marker)
+                                 replace_lines=previous_lines, source_marker=marker)
     except diary.SourceChanged:
         return "manual"
     return "written" if fact else "none"

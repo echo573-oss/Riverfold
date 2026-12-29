@@ -400,6 +400,15 @@ class LifeDiaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await steward.write_fact(end, end['content']), 'written')
             self.assertNotIn('2026-01-02', read())
             self.assertEqual(read()['2026-01-03']['facts'], ['经期1月1日结束'])
+            path = steward.transaction_root()/'2026-01'/'2026-01-03.md'
+            saved = path.read_bytes()
+            end['result']['previous'] = end['content']
+            path.write_bytes(saved + saved)
+            self.assertEqual(await steward.write_fact(end, ''), 'manual')
+            self.assertEqual(path.read_bytes(), saved + saved)
+            path.write_bytes(saved)
+            self.assertEqual(await steward.write_fact(end, ''), 'none')
+            self.assertNotIn('2026-01-01', read())
             self.assertFalse(self.root.exists())
             self.assertFalse(daybook.period_mark('好像月经开始了', '2026-01-01'))
 
