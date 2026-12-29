@@ -2309,16 +2309,46 @@ function renderModelSelect() {
 
 function renderConvList() {
   if (typeof window !== 'undefined') window.WindowTocUI?.setListCount?.(conversations.length);
-  $("convList").innerHTML = conversations.map(c => {
+  const unreadIds = window.AionMessageNotifications?.getUnreadScopes?.('chat') || new Set();
+  const unreadCount = conversations.filter(c => unreadIds.has(c.id)).length;
+  const hasOtherUnread = conversations.some(c => unreadIds.has(c.id) && c.id !== currentConvId);
+  const toggleBtn = document.getElementById('sidebarToggle');
+  if (toggleBtn) {
+    toggleBtn.classList.toggle('has-unread', hasOtherUnread);
+    toggleBtn.setAttribute('aria-label', hasOtherUnread ? '展开会话列表（有未读对话）' : '展开会话列表');
+  }
+  const unreadBarHtml = unreadCount > 0
+    ? `<div class="sidebar-unread-bar" role="status"><span class="sidebar-unread-bar-label"><span class="scope-unread-dot" aria-hidden="true"></span><span>${unreadCount} 个未读对话</span></span><button type="button" class="sidebar-unread-clear" onclick="markAllPrivateChatsRead(this)">全部已读</button></div>`
+    : '';
+  $("convList").innerHTML = unreadBarHtml + conversations.map(c => {
     const count = c.message_count != null ? c.message_count : '';
+    const isUnread = unreadIds.has(c.id);
     return `
-    <div class="conv-item ${c.id === currentConvId ? 'active' : ''}" onclick="selectConv('${c.id}')">
+    <div class="conv-item ${c.id === currentConvId ? 'active' : ''}${isUnread ? ' has-unread' : ''}" data-conv-id="${escHtml(c.id)}"${isUnread ? ' data-unread="1"' : ''} onclick="selectConv('${c.id}')">
+      ${isUnread ? '<span class="scope-unread-dot" aria-hidden="true"></span>' : ''}
       <span class="title">${escHtml(c.title)}</span>
       ${count !== '' ? `<span class="conv-count">${count}</span>` : ''}
       <button class="rename-btn" onclick="event.stopPropagation(); renameConv('${c.id}')" title="重命名">✎</button>
       <button class="del-btn" onclick="event.stopPropagation(); delConv('${c.id}')" title="删除">✕</button>
     </div>`;
   }).join("");
+}
+
+async function markAllPrivateChatsRead(btn) {
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '处理中…';
+  }
+  try {
+    await window.AionMessageNotifications?.markAllRead?.('chat');
+    renderConvList();
+    if (typeof showToast === 'function') showToast('已将全部私聊标为已读');
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = '全部已读';
+    }
+  }
 }
 
 function privateSystemMessageHTML(m, nextMessage = null) {
@@ -7991,6 +8021,9 @@ const privateMessageReadCheck = window.AionMessageNotifications?.watchConversati
   if ($('subPageOverlay')?.classList.contains('show')) return null;
   if (typeof privateHistoryPager !== 'undefined' && (privateHistoryPager?.jumping || privateHistoryPager?.hasNewer)) return null;
   return { id: currentConvId, messages: currentMessages.filter(message => message.conv_id === currentConvId) };
+});
+window.AionMessageNotifications?.watchScopes?.(() => {
+  if (Array.isArray(conversations) && conversations.length) renderConvList();
 });
 startChatApp();
 

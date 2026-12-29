@@ -3368,13 +3368,27 @@ function switchTab(tab) {
 function renderRoomList() {
   const filtered = rooms.filter(r => r.type === activeTab);
   if (!crPeerDmSelected && typeof window !== 'undefined') window.WindowTocUI?.setListCount?.(filtered.length);
-  roomListEl.innerHTML = filtered.map(r => {
+  const currentKind = activeTab === 'connor_1v1' ? 'lumi' : 'chatroom';
+  const unreadIds = window.AionMessageNotifications?.getUnreadScopes?.(currentKind) || new Set();
+  const unreadCount = filtered.filter(r => unreadIds.has(r.id)).length;
+  const hasOtherUnread = filtered.some(r => unreadIds.has(r.id) && r.id !== currentRoom?.id);
+  const menuToggleBtn = document.getElementById('menuBtn');
+  if (menuToggleBtn) {
+    menuToggleBtn.classList.toggle('has-unread', hasOtherUnread);
+  }
+  const kindLabel = activeTab === 'connor_1v1' ? '私聊' : '群聊';
+  const unreadBarHtml = unreadCount > 0
+    ? `<div class="sidebar-unread-bar" role="status"><span class="sidebar-unread-bar-label"><span class="scope-unread-dot" aria-hidden="true"></span><span>${unreadCount} 个未读${kindLabel}</span></span><button type="button" class="sidebar-unread-clear" onclick="crMarkAllRoomsRead(this)">全部已读</button></div>`
+    : '';
+  roomListEl.innerHTML = unreadBarHtml + filtered.map(r => {
     const active = currentRoom && currentRoom.id === r.id ? 'active' : '';
+    const isUnread = unreadIds.has(r.id);
     const typeBadge = r.type === 'connor_1v1'
       ? '<span class="type-badge connor">私聊</span>'
       : '<span class="type-badge group">群聊</span>';
     return `
-      <div class="room-item ${active}" onclick="selectRoom('${r.id}')">
+      <div class="room-item ${active}${isUnread ? ' has-unread' : ''}" data-room-id="${esc(r.id)}"${isUnread ? ' data-unread="1"' : ''} onclick="selectRoom('${r.id}')">
+        ${isUnread ? '<span class="scope-unread-dot" aria-hidden="true"></span>' : ''}
         ${typeBadge}
         <span class="title">${esc(r.title)}</span>
         <span class="msg-count">${r.message_count || 0}</span>
@@ -3383,6 +3397,26 @@ function renderRoomList() {
   }).join('');
   if (!filtered.length) {
     roomListEl.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text3);font-size:13px;">暂无' + (activeTab === 'group' ? '群聊' : '私聊') + '</div>';
+  }
+}
+
+async function crMarkAllRoomsRead(btn) {
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '处理中…';
+  }
+  const kind = activeTab === 'connor_1v1' ? 'lumi' : 'chatroom';
+  try {
+    await window.AionMessageNotifications?.markAllRead?.(kind);
+    renderRoomList();
+    if (typeof showToast === 'function') {
+      showToast(kind === 'lumi' ? '已将全部私聊标为已读' : '已将全部群聊标为已读');
+    }
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = '全部已读';
+    }
   }
 }
 
@@ -9720,4 +9754,7 @@ window.AionMessageNotifications?.watchConversation('chatroom', messagesEl, () =>
   if (crRenderedRoomId !== currentRoom?.id) return null;
   if (typeof crHistoryPager !== 'undefined' && (crHistoryPager?.jumping || crHistoryPager?.hasNewer)) return null;
   return { id: currentRoom?.id, kind: currentRoom?.type === 'connor_1v1' ? 'lumi' : 'chatroom', messages: Object.values(crMessagesById) };
+});
+window.AionMessageNotifications?.watchScopes?.(() => {
+  if (Array.isArray(rooms) && rooms.length && !crPeerDmSelected) renderRoomList();
 });

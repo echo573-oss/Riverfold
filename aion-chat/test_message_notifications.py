@@ -54,16 +54,52 @@ class MessageNotificationTests(unittest.IsolatedAsyncioTestCase):
                 app.include_router(router)
                 with TestClient(app) as client:
                     response = client.get("/api/message-notifications/latest")
-                self.assertEqual(response.status_code, 200)
-                self.assertEqual(response.headers["Cache-Control"], "no-store")
-                self.assertNotIn("私密正文", response.text)
-                snapshot = response.json()
-                self.assertGreater(snapshot["as_of"], 25)
-                self.assertCountEqual(snapshot["latest"], [
-                    dict(kind="chat", scope_id="direct", id="b", created_at=11),
-                    dict(kind="chatroom", scope_id="group", id="connor", created_at=21),
-                    dict(kind="lumi", scope_id="other", id="independent", created_at=25),
-                ])
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+                    self.assertNotIn("私密正文", response.text)
+                    snapshot = response.json()
+                    self.assertGreater(snapshot["as_of"], 25)
+                    self.assertCountEqual(snapshot["latest"], [
+                        dict(kind="chat", scope_id="direct", id="b", created_at=11),
+                        dict(kind="chatroom", scope_id="group", id="connor", created_at=21),
+                        dict(kind="lumi", scope_id="other", id="independent", created_at=25),
+                    ])
+                    self.assertEqual(snapshot["read_state"], {"baseline": None, "read": {}})
+
+                    # 非法参数被拒绝
+                    bad = client.post("/api/message-notifications/read", json={"kind": "chat", "scope_id": ""})
+                    self.assertEqual(bad.status_code, 400)
+
+                    # 单会话游标持久化且单调前进不倒退
+                    r1 = client.post(
+                        "/api/message-notifications/read",
+                        json={"kind": "chat", "scope_id": "direct", "cursor": [11, "b"], "baseline": 10},
+                    )
+                    self.assertEqual(r1.status_code, 200)
+                    self.assertEqual(r1.json()["read_state"]["baseline"], 10.0)
+                    self.assertEqual(r1.json()["read_state"]["read"]["chat:direct"], [11.0, "b"])
+
+                    r_old = client.post(
+                        "/api/message-notifications/read",
+                        json={"kind": "chat", "scope_id": "direct", "cursor": [10, "older"]},
+                    )
+                    self.assertEqual(r_old.status_code, 200)
+                    self.assertEqual(r_old.json()["read_state"]["read"]["chat:direct"], [11.0, "b"])
+
+                    # 按分类一键全部已读：只清 lumi，不误清 chatroom
+                    r_all = client.post(
+                        "/api/message-notifications/read",
+                        json={"mark_all_kind": "lumi"},
+                    )
+                    self.assertEqual(r_all.status_code, 200)
+                    read_map = r_all.json()["read_state"]["read"]
+                    self.assertEqual(read_map["chatroom:other"], [25.0, "independent"])
+                    self.assertNotIn("chatroom:group", read_map)
+
+                    # 再次拉取 latest 能看到跨端已读状态
+                    after = client.get("/api/message-notifications/latest").json()
+                    self.assertEqual(after["read_state"]["read"]["chat:direct"], [11.0, "b"])
+                    self.assertEqual(after["read_state"]["read"]["chatroom:other"], [25.0, "independent"])
             finally:
                 if previous is not None:
                     os.environ["AIONSHOME_DATA_DIR"] = previous

@@ -214,3 +214,71 @@ test('管家回执静默，到期卡仅在其他窗口提示一次，顶层 /cha
   await flush();
   assert.deepEqual(phone.sounds, []);
 });
+
+test('单会话未读订阅、跨端已读合并、WS 已读广播与按分类一键全部已读', async () => {
+  const requests = [];
+  const store = new Map([['aion_incoming_v1:baseline', '100']]);
+  const page = fakePage({ store });
+  page.snapshot.latest = [
+    cursor('chat', 'c1', 'm1', 110),
+    cursor('chat', 'c2', 'm2', 120),
+    cursor('chatroom', 'r1', 'g1', 130),
+    cursor('lumi', 'l1', 'u1', 140),
+  ];
+  page.snapshot.read_state = { baseline: 100, read: { 'chat:c1': [110, 'm1'] } };
+  page.window.fetch = async (url, init) => {
+    requests.push({ url, init });
+    if (url === '/api/message-notifications/read') {
+      const body = JSON.parse(init.body);
+      return { ok: true, json: async () => ({ ok: true, read_state: { baseline: 100, read: body.mark_all_kind === 'chat' ? { 'chat:c1': [110, 'm1'], 'chat:c2': [120, 'm2'] } : {} } }) };
+    }
+    return { ok: true, json: async () => page.snapshot };
+  };
+
+  let homeBadges;
+  let scopeSnapshot;
+  page.api.watchHome(b => { homeBadges = b; });
+  const unsub = page.api.watchScopes(s => { scopeSnapshot = s; });
+  await flush();
+
+  // c1 已被服务端标为已读，只有 c2 / r1 / l1 未读
+  assert.deepEqual({ ...homeBadges }, { chat: true, chatroom: true, lumi: true });
+  assert.equal(page.api.isScopeUnread('chat', 'c1'), false);
+  assert.equal(page.api.isScopeUnread('chat', 'c2'), true);
+  assert.deepEqual([...scopeSnapshot.chat], ['c2']);
+  assert.deepEqual([...page.api.getUnreadScopes('chatroom')], ['r1']);
+  assert.deepEqual([...page.api.getUnreadScopes('lumi')], ['l1']);
+
+  // 单会话读到最新消息后，本地立即消未读并防抖上报服务端
+  const container = {
+    scrollHeight: 400, scrollTop: 0, clientHeight: 400, addEventListener() {},
+    querySelectorAll: () => [{ dataset: { msgId: 'u1' } }],
+  };
+  page.api.watchConversation('chatroom', container, () => ({
+    id: 'l1', kind: 'lumi', messages: [{ id: 'u1', created_at: 140, sender: 'connor' }],
+  }));
+  page.draw();
+  assert.equal(page.api.isScopeUnread('lumi', 'l1'), false);
+  assert.deepEqual([...scopeSnapshot.lumi], []);
+  page.runTimers();
+  await flush();
+  const singlePost = requests.find(r => r.url === '/api/message-notifications/read' && JSON.parse(r.init.body).scope_id === 'l1');
+  assert.ok(singlePost);
+  assert.deepEqual(JSON.parse(singlePost.init.body).cursor, [140, 'u1']);
+
+  // 一键将私聊全部标为已读：只清 chat，不动 chatroom
+  await page.api.markAllRead('chat');
+  assert.deepEqual({ ...homeBadges }, { chat: false, chatroom: true, lumi: false });
+  assert.deepEqual([...scopeSnapshot.chat], []);
+  const postReq = requests.find(r => r.url === '/api/message-notifications/read' && JSON.parse(r.init.body).mark_all_kind === 'chat');
+  assert.ok(postReq);
+
+  // 另一台设备通过 WS 广播读掉了 r1，本端实时消掉群聊未读
+  page.api.onLiveEvent({
+    type: 'message_notifications_read_updated',
+    data: { baseline: 100, read: { 'chatroom:r1': [130, 'g1'] } },
+  });
+  assert.deepEqual({ ...homeBadges }, { chat: false, chatroom: false, lumi: false });
+  assert.equal(page.api.isScopeUnread('chatroom', 'r1'), false);
+  unsub();
+});
