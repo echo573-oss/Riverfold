@@ -210,6 +210,23 @@ test('Android 外壳按当前纸面同步状态栏：目录开合、折叠、驻
     await expectBar('rgb(33, 15, 5)', 'dark');
     await page.setViewportSize({ width: 343, height: 764 });
     await expectBar('rgb(22, 10, 5)', 'dark');
+
+    // 临时查看旧主页后，经普通功能页返回不能一直复用旧主页。
+    await open('/?classic=1');
+    await home.locator('#screen').waitFor();
+    await open('/settings');
+    await expectBar('rgb(27, 25, 23)', 'dark');
+    const back = () => page.evaluate(() => handleNativeBack());
+    assert.equal(await back(), 'handled');
+    await home.locator('#go-contents').click();
+    await expectBar('rgb(170, 184, 195)');
+    await home.locator('[data-app-id="app-storage"]').click();
+    assert.equal(await back(), 'handled');
+    assert.equal(await home.locator('.pouch').isVisible(), false);
+    assert.equal(await home.locator('#journalDirectory').isVisible(), true);
+    assert.equal(await back(), 'handled');
+    await expectBar('rgb(232, 229, 222)');
+    assert.equal(await home.locator('#journalDirectory').isVisible(), false);
   } finally {
     await browser.close();
   }

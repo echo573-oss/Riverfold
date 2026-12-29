@@ -7522,6 +7522,10 @@ function shouldNavigatePersistentSubPage(frame, url) {
     }
     // An old in-frame link may have replaced the preserved app with another page.
     if (subPageFrameKey(current.href) !== subPageFrameKey(requested.href)) return true;
+    // 临时旧主页和默认主页共用 /，不能让旧帧绕过设备的手账偏好。
+    if (requested.pathname === '/' && requested.searchParams.get('classic') !== '1'
+        && (current.searchParams.get('classic') === '1'
+          || frame.contentWindow.AION_HOME_STYLE?.resolve() === 'journal')) return true;
     if (!requested.search && !requested.hash) return false;
     return current.search !== requested.search
       || current.hash !== requested.hash;

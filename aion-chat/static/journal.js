@@ -359,6 +359,12 @@
   dirClose.addEventListener('click', closeDirectory);
   oldHome.addEventListener('click', () => openRoute(OLD_HOME));
   if (fallbackHome) fallbackHome.addEventListener('click', () => openRoute(OLD_HOME));
+  window.handleAionBack = () => {
+    if (directory.hidden) return false;
+    if (pouch.open) pouch.close();
+    else closeDirectory();
+    return true;
+  };
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !directory.hidden && !pouch.open) closeDirectory();
   });
