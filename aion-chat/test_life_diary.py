@@ -369,6 +369,93 @@ class LifeDiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(daybook.parse(text, str(day))['fields']['exercise_type'], ['瑜伽', '网球'])
         self.assertEqual(text.count('练球'), 1)
 
+    async def test_daily_recovery_is_independent_and_bounded(self):
+        from codex_app_server import CodexAppServerError
+        now = datetime.now().replace(hour=21, minute=1, second=0)
+        await self.service.enqueue_event(await self.message('old'))
+        self.model_mock.side_effect = CodexAppServerError("You've hit your usage limit.")
+        with patch.object(self.service.time, 'time', return_value=now.timestamp()):
+            self.assertTrue(await self.service.maybe_run_batch())
+            self.assertFalse(await self.service.maybe_run_batch(force=True))
+        async with self.connect() as db:
+            status, attempts, due = await (await db.execute(
+                'SELECT status,attempts,next_attempt_at FROM life_diary_jobs')).fetchone()
+        self.assertEqual((status, attempts), ('failed', 1))
+        self.assertEqual(datetime.fromtimestamp(due).date(), now.date() + timedelta(days=1))
+        await self.service.enqueue_event(await self.message('new', text='今天看花'))
+        self.model_mock.side_effect = None
+        for i in range(1, 6):
+            with patch.object(self.service.time, 'time', return_value=(now+timedelta(days=i)).timestamp()):
+                if i == 1:
+                    self.assertTrue(await self.service.maybe_run_batch())
+                    self.assertIn('今天看花', self.model_mock.call_args.args[0])
+                self.model_mock.side_effect = OSError('暂时不可用')
+                self.assertTrue(await self.service.maybe_run_batch())
+                self.assertFalse(await self.service.maybe_run_batch(force=True))
+        with patch.object(self.service.time, 'time', return_value=(now+timedelta(days=8)).timestamp()):
+            self.assertFalse(await self.service.maybe_run_batch())
+        async with self.connect() as db:
+            rows = await (await db.execute('SELECT message_id,status,attempts FROM life_diary_jobs ORDER BY message_id')).fetchall()
+        self.assertEqual(rows, [('new', 'done', 1), ('old', 'failed', 6)])
+
+    async def test_mixed_recovery_skips_deleted_and_covered_sources(self):
+        day = datetime.now().date().isoformat()
+        for k in ('deleted','covered','old','young'):
+            await self.service.enqueue_event(await self.message(k, text='原文'+k))
+        async with self.connect() as db:
+            await db.execute("DELETE FROM messages WHERE id='deleted'")
+            await db.execute("UPDATE life_diary_jobs SET status='failed',attempts=3")
+            await db.execute("UPDATE life_diary_jobs SET attempts=2 WHERE message_id='young'")
+            await db.commit()
+        path = self.diary_path(day)
+        path.parent.mkdir(parents=True)
+        path.write_text(new_document(day, {}, [{'kind':'自由记录','text':'原有内容'}]), 'utf8')
+        await self.service._record_fragments(day,path,[dict(field_key='block:自由记录',value='原有内容',
+            source_ids='["private:covered"]',source_ts=time.time())],False)
+        await self.service._set_state('last_daily_run', day)
+        self.set_model({'days':[dict(date=day, sources=['U1','U2'],blocks=[
+            dict(kind='自由记录',text='原有内容'),dict(kind='自由记录',text='补录')])]})
+        with patch.object(self.service,'_daily_moment',return_value=(0,0)):
+            self.assertTrue(await self.service.maybe_run_batch())
+            self.assertFalse(await self.service.maybe_run_batch())
+        prompt = self.model_mock.call_args.args[0].split('【本次消息】')[-1]
+        self.assertNotIn('原文deleted',prompt)
+        self.assertNotIn('原文covered',prompt)
+        self.assertIn('原文old',prompt)
+        self.assertIn('原文young',prompt)
+        async with self.connect() as db:
+            rows = await (await db.execute('SELECT message_id,status,attempts FROM life_diary_jobs ORDER BY message_id')).fetchall()
+        self.assertEqual(rows,[('covered','done',3),('deleted','skipped',3),('old','done',4),('young','done',3)])
+        self.assertEqual(path.read_text('utf8').count('原有内容'),1)
+        self.assertEqual(path.read_text('utf8').count('补录'),1)
+        self.assertEqual(self.model_mock.await_count,1)
+
+    async def test_retry_does_not_reinsert_manually_corrected_day(self):
+        today = datetime.now().date()
+        yesterday = today - timedelta(days=1)
+        await self.service.enqueue_event(await self.message())
+        self.set_model({'days':[dict(date=str(d), sources=['U1'], blocks=[dict(kind='完成',text='原始记录')])
+                                for d in (yesterday, today)]})
+        write = self.service._write_diary
+
+        async def interrupt(day, *args):
+            if day['date'] == str(today):
+                raise OSError('第二日暂时不可写')
+            return await write(day, *args)
+
+        with patch.object(self.service, '_write_diary', interrupt):
+            await self.service.run_batch()
+        first = self.diary_path(str(yesterday))
+        corrected = first.read_text('utf8').replace('原始记录', '人工修正')
+        first.write_text(corrected, 'utf8')
+        async with self.connect() as db:
+            await db.execute("UPDATE life_diary_jobs SET next_attempt_at=0,status='failed',attempts=3")
+            await db.commit()
+        await self.service.run_batch()
+        self.assertEqual(self.model_mock.await_count, 1)
+        self.assertEqual(first.read_text('utf8'), corrected)
+        self.assertIn('原始记录', self.diary_path(str(today)).read_text('utf8'))
+
     async def test_manual_conflict_and_readonly(self):
         from routes.life_diary import edit, Edit, HTTPException
         import daybook

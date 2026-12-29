@@ -32,6 +32,7 @@ QUIET_MINUTES_DEFAULT = 30
 DAILY_HOUR_DEFAULT = 21
 DAILY_MINUTE_DEFAULT = 0
 BATCH_LIMIT = 300
+MAX_ATTEMPTS = 6
 MAX_DAYS = 7
 MAX_BLOCK_CHARS = 200
 
@@ -202,21 +203,35 @@ def wake():
 
 # ── 跑批 ────────────────────────────────────────────────────
 
-async def _pending_jobs() -> list[dict]:
+async def _pending_jobs(*, retries_only=False) -> list[dict]:
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         rows = await (await db.execute(
-            "SELECT * FROM life_diary_jobs WHERE scope IN ('private','chatroom') AND status='pending' AND next_attempt_at<=? "
-            'ORDER BY source_ts,source_id LIMIT ?', (time.time(), BATCH_LIMIT))).fetchall()
-    # 中断的批次单独重放，避免新任务挤入后 U 标签错位。
-    batch = next((r['model_output'] for r in rows if r['model_output']), '')
-    if batch:
+            "SELECT * FROM life_diary_jobs WHERE scope IN ('private','chatroom') "
+            "AND status IN ('pending','failed') AND attempts<? AND next_attempt_at<=? "
+            "AND (?=0 OR attempts>0 OR status='failed') "
+            "ORDER BY status='failed',attempts>0,source_ts,source_id LIMIT ?",
+            (MAX_ATTEMPTS, time.time(), int(retries_only), BATCH_LIMIT))).fetchall()
+    if not rows:
+        return []
+    # 新任务、短重试、跨天补跑分批。最后一次机会单独处理，避免半途写入后拆散重放计划。
+    first = rows[0]
+    if first['model_output']:
         async with get_db() as db:
             db.row_factory = aiosqlite.Row
             rows = await (await db.execute(
-                "SELECT * FROM life_diary_jobs WHERE scope IN ('private','chatroom') AND status='pending' "
-                "AND model_output=? ORDER BY source_ts,source_id", (batch,))).fetchall()
-    return [dict(row) for row in rows]
+                "SELECT * FROM life_diary_jobs WHERE scope IN ('private','chatroom') "
+                "AND status IN ('pending','failed') AND attempts<? AND next_attempt_at<=? "
+                "AND model_output=? ORDER BY source_ts,source_id",
+                (MAX_ATTEMPTS, time.time(), first['model_output']))).fetchall()
+        return [dict(r) for r in rows]
+
+    def lane(row):
+        if row['status'] == 'failed':
+            return ('failed', row['attempts'] == MAX_ATTEMPTS - 1)
+        return ('pending', row['attempts'])
+
+    return [dict(r) for r in rows if not r['model_output'] and lane(r) == lane(first)]
 
 
 async def _daily_due(now: float) -> bool:
@@ -230,12 +245,12 @@ async def _daily_due(now: float) -> bool:
 async def maybe_run_batch(*, force: bool = False) -> bool:
     if not enabled():
         return False
-    if not force and not await _daily_due(time.time()):
-        return False
-    jobs = await _pending_jobs()
-    if not jobs:
-        return False
-    return await run_batch()
+    async with _processing:
+        now = time.time()
+        local = datetime.fromtimestamp(now)
+        if not force and (local.hour, local.minute) < _daily_moment():
+            return False
+        return await _run_batch(retries_only=not force and not await _daily_due(now))
 
 
 async def run_batch() -> bool:
@@ -477,7 +492,8 @@ async def _write_diary(day: dict, sources: dict, source_times: dict, *, path: Pa
     return path, [{**row, 'source_ids': source_ids, 'source_ts': source_ts} for row in rows]
 
 
-async def _record_fragments(date: str, path: Path, rows: list[dict], date_inferred: bool):
+async def _record_fragments(date: str, path: Path, rows: list[dict], date_inferred: bool,
+                            *, plan: str = '', remaining: str = ''):
     now = time.time()
     async with get_db() as db:
         await db.execute('BEGIN IMMEDIATE')
@@ -488,64 +504,74 @@ async def _record_fragments(date: str, path: Path, rows: list[dict], date_inferr
                 'VALUES (?,?,?,?,?,?,?,?,?,?)',
                 (date, str(path), row['field_key'], row['value'], row['source_ids'],
                  row['source_ts'], 1 if date_inferred else 0, 'active', now, now))
+        if plan:
+            # 片段索引与剩余计划一起提交，后续日期失败时不再碰已处理的日页。
+            await db.execute("UPDATE life_diary_jobs SET model_output=? WHERE scope IN ('private','chatroom') "
+                             "AND model_output=? AND status IN ('pending','failed')", (remaining, plan))
         await db.commit()
 
 
-async def _run_batch() -> bool:
-    jobs = await _pending_jobs()
+async def _run_batch(*, retries_only=False) -> bool:
+    jobs = await _pending_jobs(retries_only=retries_only)
     if not jobs:
         return False
-    status, error = 'done', ''
+    error = ''
+    limited = False
     try:
         messages, sources, context, source_times = await _load_messages(jobs)
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        # 读消息失败：记为失败并退避，别让整个 worker 每 5 秒崩一次刷爆日志
-        messages = []
-        status = 'failed' if max(job['attempts'] for job in jobs) + 1 >= 3 else 'pending'
-        error = f'{type(exc).__name__}：{exc}'[:500]
-        log.warning('Life diary load failed: %s', error)
-    if not messages:
-        if jobs[0]['model_output'] and not error:
-            status, error = 'failed', '重放时原消息已变化'
-        if error:
-            now = time.time()
-            delay = 30 if status == 'pending' else 0
+        # 无重放计划的历史失败记录，按已登记来源排除已写过的消息。
+        covered = set()
+        if jobs[0]['attempts'] and not jobs[0]['model_output']:
             async with get_db() as db:
-                await db.execute('BEGIN IMMEDIATE')
-                for job in jobs:
-                    await db.execute(
-                        'UPDATE life_diary_jobs SET status=?,error=?,attempts=?,next_attempt_at=? '
-                        'WHERE source_id=?',
-                        (status, error, job['attempts'] + 1, now + delay, job['source_id']))
+                rows = await (await db.execute(
+                    "SELECT DISTINCT j.value FROM life_diary_fragments f, json_each(f.source_ids) j "
+                    "WHERE j.value IN (SELECT value FROM json_each(?))",
+                    (json.dumps(list(sources.values())),))).fetchall()
+                covered = {r[0] for r in rows}
+        valid = set(sources.values()) - covered
+        skip = [j for j in jobs if j['source_id'] not in valid]
+        if skip:
+            async with get_db() as db:
+                await db.executemany(
+                    "UPDATE life_diary_jobs SET status=?,error='',next_attempt_at=0,model_output='' WHERE source_id=?",
+                    [('done' if j['source_id'] in covered else 'skipped', j['source_id']) for j in skip])
                 await db.commit()
-            await _set_state('last_run_at', str(now))
-            await _set_state('last_error', error)
-            await _record_batch_status(status, '本批消息未能读取。')
-            await _notify_changed()
-            return True
-        async with get_db() as db:
-            await db.execute("UPDATE life_diary_jobs SET status='skipped' WHERE source_id IN "
-                             '(' + ','.join('?' * len(jobs)) + ')', [job['source_id'] for job in jobs])
-            await db.commit()
-        await record_task_status('life_diary', 'skipped', '本批没有可读取的待整理消息。')
-        return False
-    dates = sorted({datetime.fromtimestamp(ts).date().isoformat()
-                    for ts in (_valid_ts(job['source_ts']) for job in jobs) if ts})
-    try:
+            jobs = [j for j in jobs if j['source_id'] in valid]
+            if not jobs:
+                await record_task_status('life_diary', 'skipped', '本批没有可读取的待整理消息。')
+                await _notify_changed()
+                return False
+            messages, sources, context, source_times = await _load_messages(jobs)
+        dates = sorted({datetime.fromtimestamp(ts).date().isoformat() for ts in source_times.values()})
         cached = jobs[0]['model_output']
         if cached:
-            plan = json.loads(cached)
-            if plan['sources'] != sources:
-                raise SourceChanged('重放时消息已经变动，请核对原记录')
-            days = plan['days']
+            plan = cached
+            saved = json.loads(cached)
+            # 删除消息后 U 编号可能重排；只能按真实来源恢复，不能把旧编号交给另一条消息。
+            by_id = {sid: source_times[label] for label, sid in sources.items()}
+            sources = {k: sid for k, sid in saved['sources'].items() if sid in by_id}
+            source_times = {k: by_id[sid] for k, sid in sources.items()}
+            days = [d for d in saved['days'] if all(k in sources for k in d['sources'])]
+            if len(days) != len(saved['days']):
+                # 无法拆分包含已删除来源的混合片段。只对仍有效且未写过的来源重新提炼。
+                async with get_db() as db:
+                    await db.executemany("UPDATE life_diary_jobs SET model_output='' WHERE source_id=?",
+                                         [(j['source_id'],) for j in jobs])
+                    await db.commit()
+                return False
         else:
             prompt = extraction_prompt(_user_name(), messages, context, _existing_diary(dates))
-            parsed = await _call_model(prompt)
+            try:
+                parsed = await _call_model(prompt)
+            except Exception as exc:
+                from post_sentinel import _rate_limit_hint
+                limited = _rate_limit_hint(exc) is not None
+                raise
             if not isinstance(parsed, dict) or not isinstance(parsed.get('days'), list) or len(parsed['days']) > MAX_DAYS:
                 raise ValueError('整理结果不完整，未推进进度')
             days = _normalize_days(parsed, sources)
+            if len(days) != len(parsed['days']):
+                raise ValueError('整理结果的日期、来源或字段无效')
             if (await _load_messages(jobs))[1] != sources:
                 raise SourceChanged('整理中原消息已变化')
             if days:
@@ -557,51 +583,53 @@ async def _run_batch() -> bool:
                     await db.commit()
         if not enabled():
             return False
-        for day in days:
+        for index, day in enumerate(days):
             path, rows = await _write_diary(day, sources, source_times)
-            await _record_fragments(day['date'], path, rows, day['date_inferred'])
+            remaining = json.dumps(dict(sources=sources, days=days[index + 1:]), ensure_ascii=False)
+            await _record_fragments(day['date'], path, rows, day['date_inferred'], plan=plan, remaining=remaining)
+            plan = remaining
         if not days:
             log.info('Life diary: no recordable fragment in this batch')
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        status = 'failed' if max(job['attempts'] for job in jobs) + 1 >= 3 else 'pending'
         error = f'{type(exc).__name__}：{exc}'[:500]
         log.warning('Life diary batch failed: %s', error)
     now = time.time()
-    delay = 30 if status == 'pending' else 0
+    local = datetime.fromtimestamp(now)
+    hour, minute = _daily_moment()
+    tomorrow = (local + timedelta(days=1)).replace(hour=hour, minute=minute, second=0, microsecond=0)
     async with get_db() as db:
         await db.execute('BEGIN IMMEDIATE')
         for job in jobs:
             attempts = job['attempts'] + 1
+            status, next_try = 'done', 0
+            if error:
+                if not limited and job['status'] == 'pending' and attempts < 3:
+                    status, next_try = 'pending', now + 30
+                else:
+                    status = 'failed'
+                    next_try = tomorrow.timestamp() if attempts < MAX_ATTEMPTS else 0
             await db.execute(
                 "UPDATE life_diary_jobs SET status=?,error=?,attempts=?,next_attempt_at=?, "
                 "model_output=CASE WHEN ?='done' THEN '' ELSE model_output END WHERE source_id=?",
-                (status, error, attempts, now + delay, status, job['source_id']))
+                (status, error, attempts, next_try, status, job['source_id']))
         await db.commit()
     await _set_state('last_run_at', str(now))
+    await _set_state('last_error', error)
     if error:
-        await _set_state('last_error', error)
-    elif status == 'done':
-        await _set_state('last_error', '')
-    if status == 'done':
-        local = datetime.fromtimestamp(now)
-        if await _daily_due(now):
+        await record_task_status('life_diary', 'failed', '本批生活日记未能完成。',
+                                 retry='到时自动重试。' if next_try else '已达到重试上限，需人工核对。',
+                                 retry_at=next_try or None)
+    else:
+        if jobs[0]['status'] == 'pending' and await _daily_due(now):
             await _set_state('last_daily_run', local.date().isoformat())
         if days:
             await record_task_status('life_diary', 'success', '本批生活日记已整理。')
         else:
             await record_task_status('life_diary', 'skipped', '本批没有需要写进日记的片段。')
-    else:
-        await _record_batch_status(status, '本批生活日记未能完成。')
     await _notify_changed()
     return True
-
-
-async def _record_batch_status(status: str, reason: str) -> None:
-    retry = ('消息仍在队列，下一次符合整理条件时会再试。' if status == 'pending'
-             else '本批消息已用完重试次数，不会自动重新入队。')
-    await record_task_status('life_diary', 'failed', reason, retry=retry)
 
 
 async def _notify_changed():
