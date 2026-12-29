@@ -546,6 +546,76 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(restore_backup.restore(bundle, target, do_backup_current=False), 0)
         self.assertEqual(json.loads((target / "residents.json").read_text("utf-8")), data)
 
+    def test_anonymous_cut_rejects_start_and_reveal_then_roundtrips_visible_identity(self):
+        import config
+        import group_anonymous as anonymous
+        import group_room_options as options
+
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            db.execute("ALTER TABLE chatroom_messages ADD COLUMN sender TEXT")
+            db.execute("ALTER TABLE chatroom_messages ADD COLUMN seq INTEGER")
+            db.execute("INSERT INTO chatroom_messages VALUES ('before', 'g', 'old', 'connor', 1)")
+            db.commit()
+
+        snapshot = backup_service._snapshot_database
+        def racing_snapshot(src, dst):
+            if src == self.db:
+                if reveal:
+                    anonymous.reveal_anonymous("g", 2)
+                else:
+                    anonymous.start_anonymous("g", ("aion", "connor"), 1)
+                    with contextlib.closing(sqlite3.connect(src)) as db:
+                        db.execute("INSERT INTO chatroom_messages VALUES ('during', 'g', 'sample', 'connor', 2)")
+                        db.commit()
+            snapshot(src, dst)
+
+        with patch.object(config, "DATA_DIR", self.root), patch.object(backup_service, "DATA_DIR", self.root):
+            for reveal in (False, True):
+                out = self.backup_dir / str(reveal)
+                with patch.object(backup_service, "_snapshot_database", racing_snapshot):
+                    result = backup_service.create_snapshot(source_db=self.db, backup_dir=out)
+                self.assertFalse(result.ok)
+                self.assertIn("匿名", result.error)
+                self.assertEqual(list(out.iterdir()), [])
+                if not reveal:
+                    alias = anonymous.get_active_session("g")["aliases"]["connor"]
+                target = self.root / f"restored-{reveal}"
+                self.assertEqual(restore_backup.restore(self._make_bundle(), target), 0)
+                with patch.object(config, "DATA_DIR", target), contextlib.closing(sqlite3.connect(target / "chat.db")) as db:
+                    db.row_factory = sqlite3.Row
+                    opt = options.get_room_options("g")
+                    before, during = [anonymous.mask_message_for_client(dict(row), opt)
+                                      for row in db.execute("SELECT * FROM chatroom_messages ORDER BY seq")]
+                    self.assertEqual(before["sender"], "connor")
+                    if reveal:
+                        self.assertEqual(during["sender"], "connor")
+                        self.assertEqual(during["revealed_anonymous_alias"], alias)
+                    else:
+                        self.assertEqual(during["sender"], f"anon:{alias}")
+
+    def test_legacy_backup_cannot_mix_in_unrelated_target_identities(self):
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        for name in ("residents.json", "group_room_options.json"):
+            target = self.root / name.replace(".", "-")
+            target.mkdir()
+            (target / name).write_text("{}", encoding="utf-8")
+            _make_db(target / "chat.db", rows=2)
+            before = (target / "chat.db").read_bytes()
+            self.assertEqual(restore_backup.restore(bundle, target), 1)
+            self.assertEqual((target / "chat.db").read_bytes(), before)
+            self.assertEqual((target / name).read_text(encoding="utf-8"), "{}")
+
+    def test_unlisted_identity_or_anchor_cannot_supplement_a_verified_bundle(self):
+        for name in ("group_room_options.json", "residents.json", "digest_anchor.json.bak"):
+            with patch.object(backup_service, "DATA_DIR", self.root):
+                bundle = self._make_bundle()
+            with zipfile.ZipFile(bundle, "a") as archive:
+                archive.writestr("files/" + name, "{}")
+            target = self.root / "target"
+            self.assertEqual(restore_backup.restore(bundle, target, do_backup_current=False), 1)
+            self.assertFalse((target / "chat.db").exists())
+
     def test_restore_roundtrip_preserves_messages(self):
         bundle = self._make_bundle()
         target = self.root / "restored"
@@ -568,6 +638,282 @@ class RestoreTests(unittest.TestCase):
         pre = list(target.glob("pre-restore-*"))
         self.assertEqual(len(pre), 1, "恢复前应留一份当前状态")
         self.assertTrue((pre[0] / "chat.db").exists())
+
+    def test_failed_install_restores_old_database_registry_and_newly_created_files(self):
+        import residents
+
+        actor = "814ada32-2e3a-4bc2-9f13-bd9ea88d791e"
+        def registry(name):
+            return json.dumps({"residents": [{"id": actor, "name": name}]})
+
+        (self.root / "residents.json").write_text(registry("新名"), encoding="utf-8")
+        (self.root / "digest_anchor.json").write_text('{"last_digest_ts": 12}', encoding="utf-8")
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        for preserve in (True, False):
+            target = self.root / str(preserve)
+            target.mkdir()
+            _make_db(target / "chat.db", rows=2)
+            roster = target / "residents.json"
+            roster.write_text(registry("原名"), encoding="utf-8")
+            old = (target / "chat.db").read_bytes()
+            replace = os.replace
+            def fail(src, dst):
+                if Path(dst) == roster and str(src).endswith(".restore-tmp"):
+                    self.assertNotEqual((target / "chat.db").read_bytes(), old)
+                    raise PermissionError("名册被占用")
+                return replace(src, dst)
+
+            with patch.object(os, "replace", fail):
+                self.assertEqual(restore_backup.restore(bundle, target, preserve), 1)
+            self.assertEqual((target / "chat.db").read_bytes(), old)
+            self.assertEqual(residents.load_directory(roster).require(actor), actor)
+            self.assertEqual(residents.load_directory(roster).history(actor).name, "原名")
+            self.assertFalse((target / "digest_anchor.json").exists())
+            self.assertFalse(list(target.rglob("*.restore-tmp")))
+            self.assertEqual(len(list(target.glob("pre-restore-*/chat.db"))), int(preserve))
+            self.assertEqual(restore_backup.restore(bundle, target, preserve), 0)
+            self.assertEqual(residents.load_directory(roster).history(actor).name, "新名")
+            with contextlib.closing(sqlite3.connect(target / "chat.db")) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 6)
+
+    def test_restore_rolls_back_database_sidecars_and_preserves_failed_rollback(self):
+        (self.root / "worldbook.json").write_text("{}", encoding="utf-8")
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        replace = os.replace
+        for fail_undo in (False, True):
+            target = self.root / f"sidecars-{fail_undo}"
+            target.mkdir()
+            (target / "chat.db").write_bytes(b"old")
+            (target / "chat.db-journal").write_bytes(b"old-journal")
+            def fail(src, dst):
+                if Path(dst).name == "worldbook.json" or (fail_undo and Path(src) == holding / "chat.db"):
+                    raise PermissionError("故障注入")
+                return replace(src, dst)
+
+            holding = target / restore_backup.RESTORE_PENDING_DIR
+            with patch.object(os, "replace", fail):
+                self.assertEqual(restore_backup.restore(bundle, target, do_backup_current=False), 1)
+            self.assertEqual(holding.exists(), fail_undo)
+            previous = holding if fail_undo else target
+            self.assertEqual((previous / "chat.db").read_bytes(), b"old")
+            self.assertEqual((previous / "chat.db-journal").read_bytes(), b"old-journal")
+            if fail_undo:
+                restore_backup.recover_pending(target)
+                self.assertEqual((target / "chat.db").read_bytes(), b"old")
+                self.assertEqual((target / "chat.db-journal").read_bytes(), b"old-journal")
+                self.assertFalse(holding.exists())
+
+    def test_cleanup_error_cannot_turn_a_completed_install_or_rollback_into_mixed_data(self):
+        (self.root / "residents.json").write_text('{"residents":[]}', encoding="utf-8")
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        replace, rmtree = os.replace, shutil.rmtree
+        for rollback in (False, True):
+            target = self.root / f"cleanup-{rollback}"
+            target.mkdir()
+            _make_db(target / "chat.db", rows=2)
+
+            def install(src, dst):
+                if rollback and Path(dst).name == "residents.json":
+                    raise PermissionError("模拟名册拒写")
+                return replace(src, dst)
+
+            def cleanup(path, *args, **kwargs):
+                if Path(path).parent == target:
+                    raise PermissionError("模拟清理占用")
+                return rmtree(path, *args, **kwargs)
+
+            out = io.StringIO()
+            with patch.object(os, "replace", install), patch.object(shutil, "rmtree", cleanup), contextlib.redirect_stdout(out):
+                code = restore_backup.restore(bundle, target)
+            self.assertEqual(code, int(rollback), out.getvalue())
+            self.assertIn("已回退" if rollback else "已全部换入", out.getvalue())
+            self.assertIn("模拟清理占用", out.getvalue())
+            self.assertNotIn("可能已部分替换", out.getvalue())
+            if not rollback:
+                self.assertIn("恢复完成：messages 表 6 条", out.getvalue())
+            self.assertFalse((target / restore_backup.RESTORE_PENDING_DIR).exists())
+            with contextlib.closing(sqlite3.connect(target / "chat.db")) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 2 if rollback else 6)
+            with patch.object(backup_service, "DATA_DIR", target):
+                self.assertTrue(backup_service.create_snapshot(source_db=target / "chat.db", backup_dir=target / "backups").ok)
+            self.assertEqual(restore_backup.restore(bundle, target), 0)
+
+    def test_locked_holding_can_be_released_without_undoing_success(self):
+        target = self.root / "occupied"
+        target.mkdir()
+        _make_db(target / "chat.db", rows=2)
+        holding = target / restore_backup.RESTORE_PENDING_DIR
+        rename = Path.rename
+
+        def occupied(src, dst):
+            if src == holding:
+                raise PermissionError("目录占用")
+            return rename(src, dst)
+
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        out = io.StringIO()
+        with patch.object(Path, "rename", occupied), contextlib.redirect_stdout(out):
+            self.assertEqual(restore_backup.restore(bundle, target), 1)
+        self.assertIn("已全部换入", out.getvalue())
+        self.assertIn("仍拦截启动", out.getvalue())
+        self.assertIn("messages 表 6 条", out.getvalue())
+        self.assertTrue(holding.exists())
+        restore_backup.recover_pending(target)
+        self.assertFalse(holding.exists())
+        with contextlib.closing(sqlite3.connect(target / "chat.db")) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 6)
+        pre, = target.glob("pre-restore-*")
+        self.assertEqual(restore_backup.restore(pre, target), 1)
+
+    def test_emergency_does_not_guess_which_files_were_new_in_legacy_holding(self):
+        target = self.root / "legacy"
+        holding = target / restore_backup.RESTORE_PENDING_DIR
+        holding.mkdir(parents=True)
+        (holding / "chat.db").write_bytes(b"old")
+        (target / "chat.db").write_bytes(b"new")
+        with self.assertRaises(restore_backup.RestoreAborted):
+            restore_backup.recover_pending(target)
+        self.assertEqual((target / "chat.db").read_bytes(), b"new")
+        self.assertEqual((holding / "chat.db").read_bytes(), b"old")
+
+    def test_emergency_undo_keeps_unmanaged_assets_and_restores_external_database(self):
+        target = self.root / "layout" / "aion-chat" / "data"
+        target.mkdir(parents=True)
+        _make_db(target / "chat.db", rows=2)
+        lounge = self.root / "layout" / "AionsHome-Visitor-Lounge" / "data" / "visitor-lounge.sqlite3"
+        lounge.parent.mkdir(parents=True)
+        lounge.write_bytes(b"original")
+        Path(f"{lounge}-journal").write_bytes(b"original-journal")
+        for rel in ("security_access/keep", "uploads/keep", "backups/keep", "residents.json"):
+            path = target / rel
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"keep")
+        before = {path: path.read_bytes() for path in (self.root / "layout").rglob("*") if path.is_file()}
+        _make_db(self.root / lounge.name, rows=3)
+        (self.root / "digest_anchor.json").write_text('{"last_digest_ts": 10}', encoding="utf-8")
+        (self.root / "residents.json").write_text('{"residents":[]}', encoding="utf-8")
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        replace = os.replace
+
+        def interrupt(src, dst):
+            if Path(dst) == target / "residents.json":
+                raise KeyboardInterrupt
+            return replace(src, dst)
+
+        with patch.object(restore_backup, "LIVE_DATA_DIR", target):
+            with patch.object(os, "replace", interrupt), self.assertRaises(KeyboardInterrupt):
+                restore_backup.restore(bundle, target, do_backup_current=False)
+            self.assertTrue((target / "digest_anchor.json").exists())
+            self.assertNotEqual(lounge.read_bytes(), b"original")
+            restore_backup.recover_pending(target)
+        after = {path: path.read_bytes() for path in (self.root / "layout").rglob("*") if path.is_file()}
+        self.assertEqual(after, before)
+
+    def test_interrupted_install_blocks_startup_before_opening_a_mixed_database(self):
+        import config
+        import database
+
+        target = self.root / "interrupted"
+        (self.root / "residents.json").write_text('{"residents":[]}', encoding="utf-8")
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        replace = os.replace
+        def interrupt(src, dst):
+            if Path(dst) == target / "residents.json":
+                raise KeyboardInterrupt
+            return replace(src, dst)
+
+        with patch.object(os, "replace", interrupt), self.assertRaises(KeyboardInterrupt):
+            restore_backup.restore(bundle, target)
+        db_path = target / "chat.db"
+        before = db_path.read_bytes()
+        with patch.multiple(config, DATA_DIR=target, DB_PATH=db_path), patch.object(database, "DB_PATH", db_path):
+            with self.assertRaisesRegex(RuntimeError, "恢复未完成"):
+                asyncio.run(database.init_db())
+            self.assertFalse(backup_service.create_snapshot(source_db=db_path, backup_dir=target / "backups").ok)
+        self.assertEqual(restore_backup.restore(bundle, target), 1)
+        self.assertEqual(db_path.read_bytes(), before)
+        restore_backup.recover_pending(target)
+        self.assertFalse(db_path.exists(), "原先没有主库，不能把新库留在旧状态里")
+        self.assertFalse((target / restore_backup.RESTORE_PENDING_DIR).exists())
+        self.assertEqual(restore_backup.restore(bundle, target), 0)
+
+    def test_missing_pair_cannot_inherit_either_target_anchor_even_with_force(self):
+        import config
+
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        for suffix in ("", ".bak"):
+            target = self.root / ("older" + suffix)
+            target.mkdir()
+            _make_db(target / "chat.db", rows=2)
+            before = (target / "chat.db").read_bytes()
+            primary = target / "digest_anchor.json"
+            backup = target / "digest_anchor.json.bak"
+            (backup if suffix else primary).write_text('{"last_digest_ts":9999999999}', encoding="utf-8")
+            with patch.multiple(config, DIGEST_ANCHOR_PATH=primary, DIGEST_ANCHOR_BACKUP_PATH=backup):
+                self.assertEqual(restore_backup.restore(bundle, target, do_backup_current=False, force=True), 1)
+                self.assertEqual(config.load_digest_anchor(), 9999999999)
+            self.assertEqual((target / "chat.db").read_bytes(), before)
+
+    def test_all_bundled_anchors_invalid_preserves_target_database_and_progress(self):
+        import config
+
+        target = self.root / "existing"
+        target.mkdir()
+        _make_db(target / "chat.db", rows=2)
+        primary = target / "digest_anchor.json"
+        backup = target / "digest_anchor.json.bak"
+        primary.write_text('{"last_digest_ts":200}', encoding="utf-8")
+        backup.write_text('{"last_digest_ts":100}', encoding="utf-8")
+        before = {p.name: p.read_bytes() for p in target.iterdir()}
+        (self.root / primary.name).write_text("{", encoding="utf-8")
+        for with_backup in (False, True):
+            with self.subTest(with_backup=with_backup), patch.object(backup_service, "DATA_DIR", self.root):
+                if with_backup:
+                    (self.root / backup.name).write_text('{"last_digest_ts":"NaN"}', encoding="utf-8")
+                bundle = self._make_bundle()
+                self.assertEqual(restore_backup.verify_bundle(bundle)["_problems"], [])
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = restore_backup.restore(bundle, target, do_backup_current=False, force=True)
+                self.assertEqual(code, 1, out.getvalue())
+                self.assertIn("缺少可用的整理锚点", out.getvalue())
+                self.assertEqual({p.name: p.read_bytes() for p in target.iterdir()}, before)
+                with patch.multiple(config, DIGEST_ANCHOR_PATH=primary, DIGEST_ANCHOR_BACKUP_PATH=backup):
+                    self.assertEqual(config.load_digest_anchor(), 200)
+
+    def test_restore_anchor_pair_never_falls_back_to_target_progress(self):
+        import config
+
+        for index, (main, previous, expected, fallback) in enumerate((
+            (20, 10, 20, 10), (20, None, 20, 20), (None, 10, 10, 10), ("broken", 10, 10, 10),
+        )):
+            target = self.root / f"pair-{index}"
+            target.mkdir()
+            for name, value in (("digest_anchor.json", main), ("digest_anchor.json.bak", previous)):
+                (target / name).write_text('{"last_digest_ts":9999999999}', encoding="utf-8")
+                path = self.root / name
+                if value is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_text(json.dumps({"last_digest_ts": value}), encoding="utf-8")
+            with patch.object(backup_service, "DATA_DIR", self.root):
+                bundle = self._make_bundle()
+            self.assertEqual(restore_backup.restore(bundle, target), 0)
+            primary = target / "digest_anchor.json"
+            with patch.multiple(config, DIGEST_ANCHOR_PATH=primary,
+                                DIGEST_ANCHOR_BACKUP_PATH=target / "digest_anchor.json.bak"):
+                self.assertEqual(config.load_digest_anchor(), expected)
+                primary.write_text("{", encoding="utf-8")
+                self.assertEqual(config.load_digest_anchor(), fallback)
+                config.save_digest_anchor(30)
+                self.assertEqual(config.load_digest_anchor(), 30)
 
     def test_restore_refuses_nonempty_target_without_force(self):
         bundle = self._make_bundle()

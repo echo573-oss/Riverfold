@@ -61,6 +61,14 @@ class DigestAnchorTests(unittest.TestCase):
         self.anchor.write_text("{ 这不是合法 JSON", encoding="utf-8")
         self.assertEqual(config.load_digest_anchor(), 0.0)
 
+    def test_missing_field_and_nonfinite_progress_fall_back_but_explicit_zero_wins(self):
+        self.backup.write_text('{"last_digest_ts": 100}', encoding="utf-8")
+        for raw in ('{}', '[]', '{"last_digest_ts":true}', '{"last_digest_ts":"NaN"}', '{"last_digest_ts":1e999}'):
+            self.anchor.write_text(raw, encoding="utf-8")
+            self.assertEqual(config.load_digest_anchor(), 100, raw)
+        self.anchor.write_text('{"last_digest_ts":0}', encoding="utf-8")
+        self.assertEqual(config.load_digest_anchor(), 0)
+
     def test_save_leaves_no_temp_file_and_primary_is_parsable(self):
         config.save_digest_anchor(42.0)
         self.assertFalse((self.root / "digest_anchor.json.tmp").exists())

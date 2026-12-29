@@ -3,7 +3,7 @@
 """
 
 from schedule_history import migrate_schedule_history
-from config import DB_PATH
+from config import DB_PATH, RESTORE_PENDING_DIR
 from db_connection import DB_BUSY_TIMEOUT_SECONDS, connect_db
 from message_dedup import ensure_message_ingress_dedupe_table
 
@@ -140,6 +140,8 @@ async def ensure_sync_events(db):
 
 
 async def init_db():
+    if DB_PATH.with_name(RESTORE_PENDING_DIR).exists():
+        raise RuntimeError("数据恢复未完成，已阻止启动。请按《发布、回退与恢复》核对完整副本，勿直接删除恢复标记。")
     async with connect_db(DB_PATH) as db:
         await _require_compatible_reader(db)
         await db.execute("""

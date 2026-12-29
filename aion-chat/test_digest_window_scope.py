@@ -149,6 +149,46 @@ class DigestWindowScopeTests(unittest.IsolatedAsyncioTestCase):
                         await chatroom.digest_chatroom(model_key='test')
         return captured[0], user_text, assistant_text
 
+    async def test_restored_digest_uses_only_bundle_progress_and_real_message_coverage(self):
+        import backup_service
+        import config
+        import memory
+        from memory_coverage import mark_covered, OWNER_MAIN
+        from scripts import restore_backup
+
+        async with self.connect() as db:
+            await mark_covered(db, OWNER_MAIN, ["private:p-old", "chatroom:g-old-25"])
+            await db.commit()
+        root = Path(self.tmp.name)
+        for legacy in (True, False):
+            target = root / ("empty" if legacy else "overwrite")
+            if not legacy:
+                (root / "digest_anchor.json.bak").write_text('{"last_digest_ts":10}', encoding="utf-8")
+                target.mkdir()
+                (target / "digest_anchor.json").write_text('{"last_digest_ts":9999999999}', encoding="utf-8")
+            with patch.object(backup_service, "DATA_DIR", root):
+                result = backup_service.create_snapshot(source_db=self.db_path, backup_dir=root / "bundles")
+            self.assertTrue(result.ok, result.error)
+            self.assertEqual(restore_backup.restore(result.path, target), 0)
+            with (
+                patch.multiple(config, DIGEST_ANCHOR_PATH=target / "digest_anchor.json",
+                               DIGEST_ANCHOR_BACKUP_PATH=target / "digest_anchor.json.bak"),
+                patch.object(memory, "get_db", lambda: aiosqlite.connect(target / "chat.db")),
+                patch.object(memory, "_get_active_model_and_conv", AsyncMock(return_value=("test", "new"))),
+                patch("profile_digest.prepare", AsyncMock(return_value=None)),
+                patch("recent_thoughts.prepare_thought_review", AsyncMock(return_value=None)),
+                patch("ai_providers.simple_ai_call", side_effect=MessagesCaptured) as model,
+            ):
+                self.assertEqual(config.load_digest_anchor(), 0 if legacy else 10)
+                with self.assertRaises(MessagesCaptured):
+                    await memory._do_digest()
+                prompt = model.await_args.args[0][0]["content"]
+                self.assertIn("[id=private:p-new]", prompt)
+                self.assertIn("[id=chatroom:g-new-25]", prompt)
+                self.assertNotIn("[id=private:p-old]", prompt)
+                self.assertNotIn("[id=chatroom:g-old-25]", prompt)
+                self.assertEqual("[id=private:p-boundary]" in prompt, legacy)
+
     async def test_main_sends_complete_long_user_and_assistant_messages(self):
         prompt, user_text, assistant_text = await self.capture_full_text_prompt('main')
         self.assertEqual(prompt.count(user_text), 2)  # Private and group messages.

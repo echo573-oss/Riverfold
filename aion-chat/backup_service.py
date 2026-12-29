@@ -36,7 +36,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from config import DATA_DIR, DB_PATH, DIGEST_ANCHOR_PATH, LIVE_DATA_DIR
+from config import DATA_DIR, DB_PATH, DIGEST_ANCHOR_PATH, LIVE_DATA_DIR, RESTORE_PENDING_DIR
 from backup_attachments import (
     CONNOR_DIR,
     VISITOR_LOUNGE_DB,
@@ -65,6 +65,11 @@ EXTRA_DBS = (
     "taobao.sqlite3",
     VISITOR_LOUNGE_DB,
 )
+# 决定房间署名与投影的状态文件：备份跨快照复核，恢复时也不能沿用目标旧值。
+IDENTITY_FILES = {
+    "residents.json": "居民登记",
+    "group_room_options.json": "群聊设置（含匿名状态）",
+}
 # 快照里除了数据库还要带上这些；附件和锚点必须与 db 同时间点。
 # 注：专用凭据、密钥、OAuth、DPAPI 与设备鉴权文件（如 lounge_friends.json、study_coread_oauth*.json、
 # form_vault.dpapi、lounge-context-bridge.key、lan-devices.json、含小红书登录 cookie 的
@@ -97,10 +102,7 @@ EXTRA_FILES = (
     "widget_control_state.json",
     "spicy_board_games.json",
     "agent_delegation/config.json",
-    # 居民登记与库里的成员、署名成对：缺了它，引用新居民的房间恢复后会被拒绝。
-    "residents.json",
-    # 群聊房间级体验设置（发言模式、篇幅、背景说明、匿名状态与整理锚点）。
-    "group_room_options.json",
+    *IDENTITY_FILES,
 )
 # 目录按重要度从高到低排列，受 MAX_BUNDLE_BYTES 总预算约束（不纳入可再生缓存目录与密钥目录）。
 # 其中包含受管 SQLite 数据库的目录（如 album/），数据库本体由 EXTRA_DBS 走在线快照，打包目录时自动跳过裸库与副文件。
@@ -432,8 +434,12 @@ def create_snapshot(
 
     stamp = datetime.fromtimestamp(created).strftime("%Y%m%d-%H%M%S")
     bundle = out_dir / f"aionshome-backup-{stamp}.zip"
-    tmp_bundle = out_dir / f".tmp-{bundle.name}"
+    # 同秒手动和自动备份不能共用待核对的配置副本、数据库或压缩包。
+    stamp = f"{stamp}-{time.time_ns()}"
+    tmp_bundle = out_dir / f".tmp-{stamp}.zip"
 
+    if db_path.with_name(RESTORE_PENDING_DIR).exists():
+        return SnapshotResult(ok=False, error="数据恢复未完成，不能把中间状态备份为新快照")
     if not db_path.exists():
         return SnapshotResult(ok=False, error=f"数据库不存在：{db_path}")
 
@@ -458,18 +464,19 @@ def create_snapshot(
                 if not src.exists() or not src.is_file():
                     continue
                 tmp_state = out_dir / f".tmp-file-{name.replace('/', '_')}-{stamp}"
-                shutil.copy2(src, tmp_state)
                 state_copies.append((name, tmp_state))
+                shutil.copy2(src, tmp_state)
             _snapshot_database(db_path, db_copy)
 
-            # 快照期间可能刚登记并开聊。旧名册无法解释新署名，不能把这种包标成成功。
-            registry = dict(state_copies).get("residents.json")
-            try:
-                current = (DATA_DIR / "residents.json").read_bytes()
-            except FileNotFoundError:
-                current = None
-            if current != (registry.read_bytes() if registry else None):
-                raise RuntimeError("备份期间居民登记发生变化，请重新备份")
+            # 库里保留真实署名。开启/揭晓匿名、变更名册时，不能用旧配置解释新消息。
+            captured = dict(state_copies)
+            for name, label in IDENTITY_FILES.items():
+                try:
+                    current = (DATA_DIR / name).read_bytes()
+                except FileNotFoundError:
+                    current = None
+                if current != (captured[name].read_bytes() if name in captured else None):
+                    raise RuntimeError(f"备份期间{label}发生变化，请重新备份")
 
             for rel_db in EXTRA_DBS:
                 src_extra = _extra_db_source_path(db_path.parent, rel_db)
