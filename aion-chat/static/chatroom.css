@@ -2903,6 +2903,13 @@ body {
   isolation: isolate;
   letter-spacing: 0;
 }
+/* 窗景随 cover 裁切，窄屏多见窗框，展开后以墙面为主。 */
+body[data-theme="light"] { --aion-safe-bg:#e2c2a4; }
+body[data-theme="dark"] { --aion-safe-bg:#160a05; }
+@media (aspect-ratio > 3/4) {
+  body[data-theme="light"] { --aion-safe-bg:#f4dbbe; }
+  body[data-theme="dark"] { --aion-safe-bg:#210f05; }
+}
 body::before {
   content: "";
   position: fixed;

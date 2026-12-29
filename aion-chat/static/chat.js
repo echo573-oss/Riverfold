@@ -108,6 +108,7 @@ function applyAionTheme(theme) {
   if (meta) meta.setAttribute('content', next === 'dark' ? '#050923' : '#f5e5e4');
   // 通知原生 App 切换状态栏图标颜色
   if (window.AionStatusBar) window.AionStatusBar.setBarStyle(next);
+  if ($('subPageOverlay')?.classList.contains('show')) scheduleSubPageChromeSync();
 }
 
 function toggleAionTheme() {
@@ -7404,12 +7405,15 @@ function resetSubPageChrome() {
   applySubPageThemeChrome();
 }
 function syncSubPageChromeFromFrame(frame = activeSubPageFrame) {
-  if (!frame) return;
+  if (!frame || frame !== activeSubPageFrame) return;
   const ov = $('subPageOverlay');
   let doc;
   try { doc = frame.contentDocument; } catch(e) { return; }
-  if (!doc || !doc.body) return;
+  if (!doc || !doc.body || doc.URL === 'about:blank') return;
   const frameWindow = frame.contentWindow;
+  // 父页先切主题，iframe 稍后才收到 storage；以子页已应用的样式为准。
+  frameWindow.addEventListener('storage', onSubPageThemeStorage);
+  frameWindow.addEventListener('aion-theme-applied', scheduleSubPageChromeSync);
   const rootStyle = frameWindow.getComputedStyle(doc.documentElement);
   const bodyStyle = frameWindow.getComputedStyle(doc.body);
   const topBar = doc.querySelector('.top-bar, .chat-header');
@@ -7417,11 +7421,22 @@ function syncSubPageChromeFromFrame(frame = activeSubPageFrame) {
   const rootBg = bodyStyle.getPropertyValue('--bg').trim() || rootStyle.getPropertyValue('--bg').trim();
   const bodyBg = bodyStyle.backgroundColor;
   const pageBg = rootBg || bodyBg || '#fff9f5';
-  const safeColor = getSolidSubPageColor(topBarColor, pageBg);
+  // 图片顶沿不能从透明顶栏推断；有指定纸色时优先用它，普通页沿用顶栏合成。
+  const edge = bodyStyle.getPropertyValue('--aion-safe-bg').trim();
+  const safeColor = getSolidSubPageColor(edge || topBarColor, pageBg);
   ov.style.setProperty('--subpage-safe-bg', safeColor);
-  ov.style.setProperty('--subpage-frame-bg', rootBg || bodyBg || '#fff9f5');
+  ov.style.setProperty('--subpage-frame-bg', pageBg);
   if (window.AionStatusBar) window.AionStatusBar.setBarStyle(isSubPageLightColor(safeColor) ? 'light' : 'dark');
 }
+// 折叠、切换主题后等子页的媒体查询与主题样式生效。
+function onSubPageThemeStorage(event) {
+  if (event.key === 'aion_chat_theme') scheduleSubPageChromeSync();
+}
+function scheduleSubPageChromeSync() {
+  requestAnimationFrame(() => syncSubPageChromeFromFrame());
+}
+window.addEventListener('resize', scheduleSubPageChromeSync);
+window.addEventListener('pageshow', scheduleSubPageChromeSync);
 function syncSubPageMode(url) {
   const path = (() => {
     try { return new URL(url, location.origin).pathname; } catch(e) { return url || ''; }
@@ -7683,8 +7698,10 @@ function openSubPage(url) {
   }
   rememberToyReturnPage(url);
   closeSidebar();
-  syncSubPageMode(url);
   const frame = getSubPageFrame(url);
+  // 启动帧可能已从 / 跳转到手账；按实际页面恢复安全区，不能再套旧主页的零边距。
+  const ready = frame.dataset.navigationReady === '1';
+  syncSubPageMode((ready && frame.contentDocument?.URL) || url);
   if (activeSubPageFrame && activeSubPageFrame !== frame) {
     if (activeSubPageFrame === transientSubPageFrame) {
       // Dispose of the old document on back/home, not on the next launch.
@@ -7712,6 +7729,8 @@ function openSubPage(url) {
   }
   $('subPageOverlay').classList.add('show');
   currentSubPage = url;
+  // 已驻留的子页再次显示时不会触发 load。
+  if (ready) syncSubPageChromeFromFrame(frame);
   syncHealthRingPageVisibility();
 }
 function closeSubPage(skipReload = false) {

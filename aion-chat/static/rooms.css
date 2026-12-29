@@ -726,6 +726,8 @@ body[data-theme="dark"] .rooms-shell { background-blend-mode: soft-light, normal
   isolation: isolate;
 }
 @media(max-width:899px) {
+  body[data-theme=light] { --aion-safe-bg:#dee2f2; }
+  body[data-theme=dark] { --aion-safe-bg:#585d6b; }
   .rooms-shell::before {
     content:""; position:absolute; pointer-events:none; z-index:-1; inset:0 0 auto; height:min(12vh,27vw);
     background:var(--sky) right top/100% 100% no-repeat;
@@ -734,6 +736,8 @@ body[data-theme="dark"] .rooms-shell { background-blend-mode: soft-light, normal
   .rooms-page { margin-bottom:12vh; mask:linear-gradient(#000 calc(100% - 12px),transparent); }
 }
 @media(min-width:650px) and (max-width:899px) and (aspect-ratio > 3/4) {
+  body[data-theme=light] { --aion-safe-bg:#f0f1fb; }
+  body[data-theme=dark] { --aion-safe-bg:#4a4f5d; }
   .rooms-shell::before { background-image:url("snow/fold-sky.webp"); left:30%; height:9.2%; }
   .rooms-shell { background:var(--paper) center/430px; }
   body[data-theme=dark] .rooms-shell { background-blend-mode:normal; }

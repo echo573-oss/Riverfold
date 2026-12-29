@@ -226,6 +226,7 @@
 
   function openDirectory() {
     directory.hidden = false;
+    if (inShell()) window.parent.syncSubPageChromeFromFrame?.(window.frameElement);
     viewport.inert = true;
     directory.scrollTop = 0;
     dirClose.focus({ preventScroll: true });
@@ -235,6 +236,7 @@
   function closeDirectory() {
     viewport.inert = false;
     directory.hidden = true;
+    if (inShell()) window.parent.syncSubPageChromeFromFrame?.(window.frameElement);
     const back = document.getElementById('go-contents');
     if (back) back.focus({ preventScroll: true });
   }

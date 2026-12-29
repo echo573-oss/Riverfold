@@ -164,3 +164,53 @@ test('the full shell adopts an early pending page, and DOM readiness does not wa
     assert.equal(memoryCount, 1);
   } finally { await browser.close(); }
 });
+
+test('Android 外壳按当前纸面同步状态栏：目录开合、折叠、驻留返回和切换主题', async () => {
+  const browser = await chromium.launch({ headless: true, channel: 'chrome' });
+  try {
+    const page = await browser.newPage({
+      viewport: { width: 343, height: 764 }, isMobile: true, hasTouch: true, userAgent: 'Android AionChatApp',
+    });
+    await page.addInitScript(() => {
+      if (self === top) localStorage.setItem('aion_chat_theme', 'light');
+      window.AionStatusBar = { setBarStyle: style => { top.barStyle = style; } };
+    });
+    await page.route('**/*', route => {
+      const { pathname } = new URL(route.request().url());
+      const file = pathname.startsWith('/static/') ? pathname.slice(8)
+        : ({ '/': 'home.html', '/chat': 'chat.html', '/rooms': 'rooms.html',
+          '/chatroom': 'chatroom.html', '/settings': 'settings.html' })[pathname];
+      if (file) return route.fulfill({ path: path.join(__dirname, 'static', file) });
+      return route.fulfill({ json: {} });
+    });
+    const expectBar = (color, style = 'light') => page.waitForFunction(([color, style]) => {
+      const overlay = document.getElementById('subPageOverlay');
+      return getComputedStyle(overlay).paddingTop === '34px'
+        && getComputedStyle(overlay, '::before').backgroundColor === color && window.barStyle === style;
+    }, [color, style], { timeout: 5000 });
+    const open = url => page.evaluate(url => openSubPage(url), url);
+    await page.goto('http://journal.test/chat');
+    const home = page.frameLocator('.sub-page-frame:visible');
+    await expectBar('rgb(232, 229, 222)');
+    await home.locator('#go-contents').click();
+    await expectBar('rgb(170, 184, 195)');
+    await home.locator('#journalDirectoryClose').click();
+    await expectBar('rgb(232, 229, 222)');
+    await home.locator('#go-pen').click();
+    await expectBar('rgb(222, 226, 242)');
+    await page.setViewportSize({ width: 698, height: 750 });
+    await expectBar('rgb(240, 241, 251)');
+    await open('/chatroom');
+    await expectBar('rgb(244, 219, 190)');
+    await open('/settings');
+    await expectBar('rgb(246, 241, 231)');
+    await open('/chatroom');
+    await expectBar('rgb(244, 219, 190)');
+    await page.evaluate(() => applyAionTheme('dark'));
+    await expectBar('rgb(33, 15, 5)', 'dark');
+    await page.setViewportSize({ width: 343, height: 764 });
+    await expectBar('rgb(22, 10, 5)', 'dark');
+  } finally {
+    await browser.close();
+  }
+});

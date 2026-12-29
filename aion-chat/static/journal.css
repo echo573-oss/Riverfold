@@ -21,7 +21,8 @@ body{font:16px system-ui,sans-serif}
 .fallback button{min-height:44px;padding:0 18px;border:1px solid #a49c8b;border-radius:3px;background:transparent;color:inherit;font:inherit;cursor:pointer}
 
 /* 原稿不裁切。宽屏保持书页宽度，矮屏上下翻阅。 */
-.directory{position:fixed;inset:0;z-index:5;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;background:#aab8c3;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+body:has(.directory:not([hidden])){--aion-safe-bg:#aab8c3}
+.directory{position:fixed;inset:0;z-index:5;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;background:var(--aion-safe-bg,#aab8c3);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 .directory[hidden]{display:none}
 .tide{position:relative;flex:none;width:min(100%,clamp(410px,61dvh,720px));margin:auto;container-type:inline-size;box-shadow:0 6px 44px #26394e36}
 .tide img{display:block;width:100%;height:auto;user-select:none}
@@ -67,7 +68,7 @@ body{font:16px system-ui,sans-serif}
 @media(prefers-reduced-motion:reduce){.work{scroll-behavior:auto}}
 
 @media(prefers-color-scheme:dark){
-  .directory{background:#25333d}
+  body:has(.directory:not([hidden])){--aion-safe-bg:#25333d}
   .pouch{color-scheme:dark;background:#302d2b;color:#f4e8d8}
   .dir-meta,.dir-result-top{color:#d5c8b6}
   .pouch .dir-search-filter.active{background:#eadac4;color:#34291e}
