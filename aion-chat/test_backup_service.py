@@ -861,6 +861,33 @@ class RestoreTests(unittest.TestCase):
                 self.assertEqual(config.load_digest_anchor(), 9999999999)
             self.assertEqual((target / "chat.db").read_bytes(), before)
 
+    def test_all_bundled_anchors_invalid_preserves_target_database_and_progress(self):
+        import config
+
+        target = self.root / "existing"
+        target.mkdir()
+        _make_db(target / "chat.db", rows=2)
+        primary = target / "digest_anchor.json"
+        backup = target / "digest_anchor.json.bak"
+        primary.write_text('{"last_digest_ts":200}', encoding="utf-8")
+        backup.write_text('{"last_digest_ts":100}', encoding="utf-8")
+        before = {p.name: p.read_bytes() for p in target.iterdir()}
+        (self.root / primary.name).write_text("{", encoding="utf-8")
+        for with_backup in (False, True):
+            with self.subTest(with_backup=with_backup), patch.object(backup_service, "DATA_DIR", self.root):
+                if with_backup:
+                    (self.root / backup.name).write_text('{"last_digest_ts":"NaN"}', encoding="utf-8")
+                bundle = self._make_bundle()
+                self.assertEqual(restore_backup.verify_bundle(bundle)["_problems"], [])
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = restore_backup.restore(bundle, target, do_backup_current=False, force=True)
+                self.assertEqual(code, 1, out.getvalue())
+                self.assertIn("缺少可用的整理锚点", out.getvalue())
+                self.assertEqual({p.name: p.read_bytes() for p in target.iterdir()}, before)
+                with patch.multiple(config, DIGEST_ANCHOR_PATH=primary, DIGEST_ANCHOR_BACKUP_PATH=backup):
+                    self.assertEqual(config.load_digest_anchor(), 200)
+
     def test_restore_anchor_pair_never_falls_back_to_target_progress(self):
         import config
 
