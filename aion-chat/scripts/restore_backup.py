@@ -8,7 +8,7 @@
     # 恢复到默认位置（会先自动备份当前状态）
     python scripts/restore_backup.py --bundle aionshome-backup-20261112-030000.zip
 
-    # 只恢复到临时目录，人工检查后再拷
+    # 先向空临时目录恢复核对，不要整目录覆盖正式数据
     python scripts/restore_backup.py --bundle xxx.zip --target D:\\tmp\\restore_check
 
 安全约束
@@ -358,23 +358,87 @@ def _pair_digest_anchors(target: Path, copies: list[tuple[Path, Path, str]], war
         warnings.append(f"使用包内 {name} 同步恢复整理锚点及其备用值")
 
 
-def _install_files(target: Path, pending: list[tuple[Path, Path, str]], staged_rels: set[str]) -> None:
-    """短暂保留被替换的原件；即使关闭长期留档，也能回退核心库、日志副文件与配置。"""
+def _retire_holding(holding: Path, *, installed: bool) -> None:
+    """先原子解除启动拦截，再清理旧件。清理不属于替换事务。"""
+    status = "核心文件已全部换入" if installed else "核心文件已回退"
+    suffix = "installed" if installed else "rolled-back"
+    retired = holding.with_name(f".restore-{suffix}-{datetime.now():%Y%m%d-%H%M%S-%f}")
+    try:
+        holding.rename(retired)
+    except OSError as exc:
+        print(f"警告：{status}，暂存目录无法改名（{exc}），仍拦截启动。解除占用后按恢复说明执行 recover_pending。")
+        return
+    try:
+        shutil.rmtree(retired)
+    except OSError as exc:
+        print(f"警告：{status}，仅清理失败（{exc}），不影响启动。待清理：{retired}")
+
+
+def _rollback_files(target: Path) -> None:
+    """仅处理本次实际动过的受管文件。逐件退还可重入，不依赖进程内的撤销列表。"""
     holding = target / RESTORE_PENDING_DIR
-    holding.mkdir()  # 独占；进程异常退出时保留原件，并阻止主库启动。
-    undo: list[tuple[Path, Path | None]] = []
+    for name in (*_DB_FILENAMES, *STATE_FILES):
+        suffixes = ("", *_SQLITE_SIDECAR_SUFFIXES) if name in _DB_FILENAMES else ("",)
+        for suffix in suffixes:
+            rel = name + suffix
+            old, added = holding / rel, holding / ".new" / rel
+            existed, created = old.exists(), added.exists()
+            if not existed and not created:
+                continue
+            record = old if existed else added
+            if (existed and created) or not record.is_file() or record.resolve() != record:
+                raise RestoreAborted(f"回退记录异常，保留原件并继续阻止启动：{rel}")
+            # 会客室库及其副文件在正式布局下不在主数据目录。
+            dst = Path(f"{_restored_path(target, name)}{suffix}")
+            if existed:
+                if dst.exists():
+                    old.replace(dst)
+                else:
+                    old.rename(dst)
+            else:
+                dst.unlink(missing_ok=True)
+                added.unlink()
+
+
+def recover_pending(target: Path) -> None:
+    """停服应急入口：已提交的只解除拦截，未提交的继续退回原件。"""
+    target = Path(target).resolve()
+    holding = target / RESTORE_PENDING_DIR
+    added = holding / ".new"
+    if added.resolve() != added or not added.is_dir():
+        raise RestoreAborted("缺少可识别的恢复现场，不能判断哪些文件是新建的，请保留现场核对。")
+    conflict = _find_running_server_conflict(target, bundle_members=set(_DB_FILENAMES))
+    if conflict:
+        raise RestoreAborted(conflict)
+    installed = (holding / ".installed").is_file()
+    if not installed:
+        _rollback_files(target)
+    _retire_holding(holding, installed=installed)
+    if holding.exists():
+        raise RestoreAborted("暂存目录仍被占用，尚未解除启动拦截。")
+    print("已解除拦截：保留已换入的核心文件。" if installed else "已解除拦截：核心文件已回退。")
+
+
+def _install_files(target: Path, pending: list[tuple[Path, Path, str]], staged_rels: set[str]) -> None:
+    """先持久记录原件或原先不存在的事实，再替换；进程中断后仍可按同一规则回退。"""
+    target = target.resolve()
+    holding = target / RESTORE_PENDING_DIR
+    holding.mkdir()  # 必须独占，不能复用上次中断的原件。
 
     def keep(dst: Path, rel: str) -> None:
-        old = None
         if dst.exists():
             if not dst.is_file():
                 raise OSError(f"恢复目标不是文件：{rel}")
             old = holding / rel
             old.parent.mkdir(parents=True, exist_ok=True)
             dst.rename(old)
-        undo.append((dst, old))
+        else:
+            added = holding / ".new" / rel
+            added.parent.mkdir(parents=True, exist_ok=True)
+            added.touch(exist_ok=False)
 
     try:
+        (holding / ".new").mkdir()
         for tmp, dst, rel in pending:
             if rel in _DB_FILENAMES:
                 for suffix in _SQLITE_SIDECAR_SUFFIXES:
@@ -383,22 +447,21 @@ def _install_files(target: Path, pending: list[tuple[Path, Path, str]], staged_r
             if rel in _MANAGED:
                 keep(dst, rel)
             os.replace(tmp, dst)
+        (holding / ".installed").touch(exist_ok=False)
+    except KeyboardInterrupt:
+        print("恢复中断，已保留现场并阻止启动。请按恢复说明执行 recover_pending。")
+        raise
     except OSError as exc:
         try:
-            for dst, old in reversed(undo):
-                if old is None:
-                    dst.unlink(missing_ok=True)
-                elif not dst.exists():
-                    old.rename(dst)
-                else:
-                    old.replace(dst)
-        except OSError as rollback_error:
+            _rollback_files(target)
+        except (OSError, ValueError, RestoreAborted) as rollback_error:
             raise RestoreAborted(
-                f"替换失败（{exc}），回退也失败（{rollback_error}）。已阻止启动，保留原件：{holding}"
+                f"替换失败（{exc}），回退也失败（{rollback_error}）。已阻止启动，保留原件：{holding}。"
+                "排除故障后按恢复说明执行 recover_pending。"
             ) from rollback_error
-        shutil.rmtree(holding)
+        _retire_holding(holding, installed=False)
         raise RestoreAborted(f"替换失败（{exc}），核心数据库与配置已回退；已替换的媒体可能保留") from exc
-    shutil.rmtree(holding)
+    _retire_holding(holding, installed=True)
 
 
 def extract_bundle(bundle: Path, target: Path, preserve_dir: Path | None = None) -> dict:
@@ -543,13 +606,13 @@ def restore(
     log_archive_dir: Path | None = None,
 ) -> int:
     bundle = Path(bundle)
-    if not bundle.exists():
-        print(f"找不到备份包：{bundle}")
+    if not bundle.is_file():
+        print(f"请指定备份 ZIP 文件（pre-restore-* 是恢复前的文件副本，不是备份包）：{bundle}")
         return 1
 
     target_data_dir = Path(target_data_dir)
     if (target_data_dir / RESTORE_PENDING_DIR).exists():
-        print("上次恢复未完成，请保留现场，先恢复到新的空目录核对；不要直接删除恢复标记。")
+        print("上次恢复仍有暂存目录，请保持停服，按恢复说明执行 recover_pending，勿直接删除标记。")
         return 1
     # 目标目录非空是常态 —— 恢复到线上数据目录时本来就有一堆数据。
     # 这里不拦，靠"恢复前先把当前状态另存一份"来兜底。
@@ -601,8 +664,7 @@ def restore(
         print(f"恢复已中止：{exc}")
         return 1
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
-        print(f"解包或恢复文件失败：{type(exc).__name__}；目标目录可能已部分替换，"
-              + (f"请用 {saved} 回退" if saved else "当前状态未另存，请改用其他备份重新恢复"))
+        print(f"解包或恢复文件失败：{exc}。请保留现场，按《发布、回退与恢复》核对，勿整目录覆盖。")
         return 1
     db_file = target_data_dir / "chat.db"
     if not db_file.exists():
@@ -758,6 +820,9 @@ def restore(
                 f"  警告：恢复后的长期日志归档条数（{archive_count or 0}）少于备份清单记录（{int(expected_arc)}），"
                 "可能缺少部分月度分片"
             )
+    if (target_data_dir / RESTORE_PENDING_DIR).exists():
+        print("核心文件已全部换入，暂存目录仍未解锁，暂勿启动。")
+        return 1
     return 0
 
 

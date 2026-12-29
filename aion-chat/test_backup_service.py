@@ -699,6 +699,120 @@ class RestoreTests(unittest.TestCase):
             previous = holding if fail_undo else target
             self.assertEqual((previous / "chat.db").read_bytes(), b"old")
             self.assertEqual((previous / "chat.db-journal").read_bytes(), b"old-journal")
+            if fail_undo:
+                restore_backup.recover_pending(target)
+                self.assertEqual((target / "chat.db").read_bytes(), b"old")
+                self.assertEqual((target / "chat.db-journal").read_bytes(), b"old-journal")
+                self.assertFalse(holding.exists())
+
+    def test_cleanup_error_cannot_turn_a_completed_install_or_rollback_into_mixed_data(self):
+        (self.root / "residents.json").write_text('{"residents":[]}', encoding="utf-8")
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        replace, rmtree = os.replace, shutil.rmtree
+        for rollback in (False, True):
+            target = self.root / f"cleanup-{rollback}"
+            target.mkdir()
+            _make_db(target / "chat.db", rows=2)
+
+            def install(src, dst):
+                if rollback and Path(dst).name == "residents.json":
+                    raise PermissionError("模拟名册拒写")
+                return replace(src, dst)
+
+            def cleanup(path, *args, **kwargs):
+                if Path(path).parent == target:
+                    raise PermissionError("模拟清理占用")
+                return rmtree(path, *args, **kwargs)
+
+            out = io.StringIO()
+            with patch.object(os, "replace", install), patch.object(shutil, "rmtree", cleanup), contextlib.redirect_stdout(out):
+                code = restore_backup.restore(bundle, target)
+            self.assertEqual(code, int(rollback), out.getvalue())
+            self.assertIn("已回退" if rollback else "已全部换入", out.getvalue())
+            self.assertIn("模拟清理占用", out.getvalue())
+            self.assertNotIn("可能已部分替换", out.getvalue())
+            if not rollback:
+                self.assertIn("恢复完成：messages 表 6 条", out.getvalue())
+            self.assertFalse((target / restore_backup.RESTORE_PENDING_DIR).exists())
+            with contextlib.closing(sqlite3.connect(target / "chat.db")) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 2 if rollback else 6)
+            with patch.object(backup_service, "DATA_DIR", target):
+                self.assertTrue(backup_service.create_snapshot(source_db=target / "chat.db", backup_dir=target / "backups").ok)
+            self.assertEqual(restore_backup.restore(bundle, target), 0)
+
+    def test_locked_holding_can_be_released_without_undoing_success(self):
+        target = self.root / "occupied"
+        target.mkdir()
+        _make_db(target / "chat.db", rows=2)
+        holding = target / restore_backup.RESTORE_PENDING_DIR
+        rename = Path.rename
+
+        def occupied(src, dst):
+            if src == holding:
+                raise PermissionError("目录占用")
+            return rename(src, dst)
+
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        out = io.StringIO()
+        with patch.object(Path, "rename", occupied), contextlib.redirect_stdout(out):
+            self.assertEqual(restore_backup.restore(bundle, target), 1)
+        self.assertIn("已全部换入", out.getvalue())
+        self.assertIn("仍拦截启动", out.getvalue())
+        self.assertIn("messages 表 6 条", out.getvalue())
+        self.assertTrue(holding.exists())
+        restore_backup.recover_pending(target)
+        self.assertFalse(holding.exists())
+        with contextlib.closing(sqlite3.connect(target / "chat.db")) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 6)
+        pre, = target.glob("pre-restore-*")
+        self.assertEqual(restore_backup.restore(pre, target), 1)
+
+    def test_emergency_does_not_guess_which_files_were_new_in_legacy_holding(self):
+        target = self.root / "legacy"
+        holding = target / restore_backup.RESTORE_PENDING_DIR
+        holding.mkdir(parents=True)
+        (holding / "chat.db").write_bytes(b"old")
+        (target / "chat.db").write_bytes(b"new")
+        with self.assertRaises(restore_backup.RestoreAborted):
+            restore_backup.recover_pending(target)
+        self.assertEqual((target / "chat.db").read_bytes(), b"new")
+        self.assertEqual((holding / "chat.db").read_bytes(), b"old")
+
+    def test_emergency_undo_keeps_unmanaged_assets_and_restores_external_database(self):
+        target = self.root / "layout" / "aion-chat" / "data"
+        target.mkdir(parents=True)
+        _make_db(target / "chat.db", rows=2)
+        lounge = self.root / "layout" / "AionsHome-Visitor-Lounge" / "data" / "visitor-lounge.sqlite3"
+        lounge.parent.mkdir(parents=True)
+        lounge.write_bytes(b"original")
+        Path(f"{lounge}-journal").write_bytes(b"original-journal")
+        for rel in ("security_access/keep", "uploads/keep", "backups/keep", "residents.json"):
+            path = target / rel
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"keep")
+        before = {path: path.read_bytes() for path in (self.root / "layout").rglob("*") if path.is_file()}
+        _make_db(self.root / lounge.name, rows=3)
+        (self.root / "digest_anchor.json").write_text('{"last_digest_ts": 10}', encoding="utf-8")
+        (self.root / "residents.json").write_text('{"residents":[]}', encoding="utf-8")
+        with patch.object(backup_service, "DATA_DIR", self.root):
+            bundle = self._make_bundle()
+        replace = os.replace
+
+        def interrupt(src, dst):
+            if Path(dst) == target / "residents.json":
+                raise KeyboardInterrupt
+            return replace(src, dst)
+
+        with patch.object(restore_backup, "LIVE_DATA_DIR", target):
+            with patch.object(os, "replace", interrupt), self.assertRaises(KeyboardInterrupt):
+                restore_backup.restore(bundle, target, do_backup_current=False)
+            self.assertTrue((target / "digest_anchor.json").exists())
+            self.assertNotEqual(lounge.read_bytes(), b"original")
+            restore_backup.recover_pending(target)
+        after = {path: path.read_bytes() for path in (self.root / "layout").rglob("*") if path.is_file()}
+        self.assertEqual(after, before)
 
     def test_interrupted_install_blocks_startup_before_opening_a_mixed_database(self):
         import config
@@ -724,6 +838,10 @@ class RestoreTests(unittest.TestCase):
             self.assertFalse(backup_service.create_snapshot(source_db=db_path, backup_dir=target / "backups").ok)
         self.assertEqual(restore_backup.restore(bundle, target), 1)
         self.assertEqual(db_path.read_bytes(), before)
+        restore_backup.recover_pending(target)
+        self.assertFalse(db_path.exists(), "原先没有主库，不能把新库留在旧状态里")
+        self.assertFalse((target / restore_backup.RESTORE_PENDING_DIR).exists())
+        self.assertEqual(restore_backup.restore(bundle, target), 0)
 
     def test_missing_pair_cannot_inherit_either_target_anchor_even_with_force(self):
         import config
