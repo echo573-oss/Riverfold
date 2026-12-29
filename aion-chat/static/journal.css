@@ -29,6 +29,8 @@ body{font:16px system-ui,sans-serif}
 .tide button:active{background:radial-gradient(ellipse,#ffe9bb55,transparent 71%)}
 .tide button:focus-visible{background:#ffe9bb38;outline:2px dashed #863e29;outline-offset:-3px}
 #journalDirectoryClose{top:0;left:0;width:45%;height:5.7%;transform:none;text-align:left;padding-left:1.1cqw;color:#36271d;font:5.5cqw/1 Georgia,serif}
+.tide [data-app-id="memory-nebula"]{clip-path:polygon(0 0,100% 0,100% 100%,56% 88%,24% 64%,3% 35%)}
+.tide [data-app-id="album"]{clip-path:polygon(18% 0,40% 0,42% 18%,54% 33%,73% 46%,100% 52%,100% 77%,61% 98%,27% 81%,7% 60%,2% 51%,8% 34%,0 20%)}
 .tide [data-app-id="theater"]{clip-path:polygon(0 0,100% 0,100% 100%,8% 100%,0 57%)}
 .tide [data-app-id="wishes"]{clip-path:polygon(0 0,37% 0,58% 28%,58% 54%,100% 61%,100% 100%,0 100%)}
 .tide [data-app-id="playground"]{clip-path:polygon(0 0,100% 0,100% 100%,18% 100%,18.5% 70%,0 55%)}

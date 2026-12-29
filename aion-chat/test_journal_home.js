@@ -349,6 +349,7 @@ test('书页在父壳里按稳定 ID 走真实导航，目录覆盖完整清单�
       await page.touchscreen.tap(rect.x + x * rect.width / 863, rect.y + y * rect.height / 1823);
     };
     const points = {
+      'memory-nebula': [734, 47], album: [508, 175], 'voice-favorites': [724, 578],
       memory: [43, 306], worldbook: [195, 278], 'music-box': [113, 554],
       'music-station': [92, 665], 'song-library': [332, 629], theater: [192, 742],
       playground: [211, 981], wishes: [28, 964],
@@ -374,8 +375,8 @@ test('书页在父壳里按稳定 ID 走真实导航，目录覆盖完整清单�
     )), '荷包图标不得盖住上一行文字');
     await frame.locator('[data-app-id="location"]').click();
     assert.deepEqual((await calls()).at(-1), ['from', '/static/journal.html', '/location']);
-    await frame.locator('.dir-item', { hasText: '相册' }).click();
-    assert.deepEqual((await calls()).at(-1), ['from', '/static/journal.html', '/album']);
+    await frame.locator('.dir-item', { hasText: '小厨房' }).click();
+    assert.deepEqual((await calls()).at(-1), ['from', '/static/journal.html', '/kitchen']);
 
     await frame.locator('#journalSearchToggle').click();
     await frame.locator('#journalSearchInput').fill('手账');
