@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+import asyncio
 from dataclasses import dataclass, field
 import json
 import logging
@@ -31,6 +32,7 @@ from system_logs import (
     record_runtime_info,
     update_runtime_info,
 )
+from vertex_route import VERTEX_CREDENTIALS_PATH, load_vertex_credentials, vertex_endpoint
 
 log = logging.getLogger(__name__)
 
@@ -40,8 +42,16 @@ MODE_CLEAN = "clean"
 MODES = (MODE_SMART, MODE_ORIGINAL, MODE_CLEAN)
 MODE_FIELD = "elevenlabs_directive_mode"
 
+ROUTE_AUTO = "auto"
+ROUTE_VERTEX = "vertex"
+ROUTE_GEMINI = "gemini"
+ROUTE_SENTINEL = "sentinel"
+ROUTES = (ROUTE_AUTO, ROUTE_VERTEX, ROUTE_GEMINI, ROUTE_SENTINEL)
+ROUTE_FIELD = "elevenlabs_director_route"
+VERTEX_DEFAULT_MODEL = "gemini-3.1-flash-lite"
+
 HTTP_TIMEOUT_SECONDS = 8.0
-CLI_TIMEOUT_SECONDS = 8.0
+CLI_TIMEOUT_SECONDS = 20.0
 _CACHE_MAX_SIZE = 256
 _MAX_VALID_TAG_CHARS = 14
 _MAX_PASS_ZH_CHARS = 10
@@ -136,6 +146,13 @@ def directive_mode(settings: dict | None = None) -> str:
     cfg = SETTINGS if settings is None else settings
     value = str((cfg or {}).get(MODE_FIELD) or MODE_SMART).strip().lower()
     return value if value in MODES else MODE_SMART
+
+
+def director_route(settings: dict | None = None) -> str:
+    """读取 ElevenLabs 副导演模型线路，非法值回落到 auto。"""
+    cfg = SETTINGS if settings is None else settings
+    value = str((cfg or {}).get(ROUTE_FIELD) or ROUTE_AUTO).strip().lower()
+    return value if value in ROUTES else ROUTE_AUTO
 
 
 def _normalize_inner(raw_inner: str) -> str:
@@ -324,10 +341,7 @@ def _cache_put(key: str, value: str) -> None:
         _cache.popitem(last=False)
 
 
-def resolve_director_llm_config(settings: dict | None = None) -> dict | None:
-    """复用现有哨兵配置，优先选择低延迟 HTTP 线路；不新增独立模型配置项。"""
-    cfg = SETTINGS if settings is None else settings
-
+def _resolve_openai_config(cfg: dict) -> dict | None:
     base_url = str(cfg.get("sentinel_base_url") or "").strip()
     api_key = str(cfg.get("sentinel_api_key") or "").strip()
     model = str(cfg.get("sentinel_model") or "").strip()
@@ -339,46 +353,92 @@ def resolve_director_llm_config(settings: dict | None = None) -> dict | None:
             "model": model or "Qwen/Qwen3.6-35B-A3B",
             "timeout": HTTP_TIMEOUT_SECONDS,
         }
+    return None
 
-    scfg = get_sentinel_config() if settings is None else {}
+
+def _resolve_vertex_config(cfg: dict, *, use_runtime_fallback: bool) -> dict | None:
+    vertex_key = (
+        get_key("vertex")
+        if use_runtime_fallback
+        else str(cfg.get("vertex_key") or "").strip()
+    )
+    has_sa = use_runtime_fallback and VERTEX_CREDENTIALS_PATH.is_file()
+    if not vertex_key and not has_sa:
+        return None
+    return {
+        "provider": "vertex",
+        "api_key": vertex_key,
+        "model": VERTEX_DEFAULT_MODEL,
+        "timeout": HTTP_TIMEOUT_SECONDS,
+    }
+
+
+def _resolve_gemini_config(cfg: dict, *, use_runtime_fallback: bool, scfg: dict) -> dict | None:
+    model = str(cfg.get("sentinel_model") or "").strip()
     if scfg.get("provider") == "gemini" and scfg.get("ready"):
         return {
             "provider": "gemini",
             "api_key": scfg["api_key"],
-            "model": scfg.get("model") or "gemini-3.1-flash-lite",
+            "model": scfg.get("model") or VERTEX_DEFAULT_MODEL,
             "timeout": HTTP_TIMEOUT_SECONDS,
         }
-
     gemini_key = (
-        str(cfg.get("gemini_free_key") or cfg.get("gemini_key") or "").strip()
-        if settings is not None
-        else get_key("gemini_free")
+        get_key("gemini_free")
+        if use_runtime_fallback
+        else str(cfg.get("gemini_free_key") or cfg.get("gemini_key") or "").strip()
     )
     if gemini_key:
         return {
             "provider": "gemini",
             "api_key": gemini_key,
-            "model": model or "gemini-3.1-flash-lite",
+            "model": model or VERTEX_DEFAULT_MODEL,
             "timeout": HTTP_TIMEOUT_SECONDS,
         }
+    return None
 
+
+def _resolve_codex_config(cfg: dict, *, use_runtime_fallback: bool, scfg: dict) -> dict | None:
     if scfg.get("provider") == "codex" and scfg.get("ready"):
         return {
             "provider": "codex",
             "model": scfg.get("model") or "gpt-5.6-luna",
             "timeout": CLI_TIMEOUT_SECONDS,
         }
-
-    if settings is not None:
-        route = str(cfg.get("sentinel_route") or "").strip().lower()
-        if route in ("codex_luna", "codex_luna_6"):
+    if not use_runtime_fallback:
+        sentinel_route = str(cfg.get("sentinel_route") or "").strip().lower()
+        if sentinel_route in ("codex_luna", "codex_luna_6"):
             return {
                 "provider": "codex",
-                "model": "gpt-6-luna" if route == "codex_luna_6" else "gpt-5.6-luna",
+                "model": "gpt-6-luna" if sentinel_route == "codex_luna_6" else "gpt-5.6-luna",
                 "timeout": CLI_TIMEOUT_SECONDS,
             }
-
     return None
+
+
+def resolve_director_llm_config(settings: dict | None = None) -> dict | None:
+    """解析副导演模型线路；默认 auto 优先选择低延迟 HTTP 线路（自定义中转 → Vertex → Gemini → Codex）。"""
+    use_runtime_fallback = settings is None
+    cfg = SETTINGS if use_runtime_fallback else settings
+    scfg = get_sentinel_config() if use_runtime_fallback else {}
+    route = director_route(cfg)
+
+    if route == ROUTE_VERTEX:
+        return _resolve_vertex_config(cfg, use_runtime_fallback=use_runtime_fallback)
+    if route == ROUTE_GEMINI:
+        return _resolve_gemini_config(cfg, use_runtime_fallback=use_runtime_fallback, scfg=scfg)
+    if route == ROUTE_SENTINEL:
+        return (
+            _resolve_codex_config(cfg, use_runtime_fallback=use_runtime_fallback, scfg=scfg)
+            or _resolve_openai_config(cfg)
+            or _resolve_gemini_config(cfg, use_runtime_fallback=use_runtime_fallback, scfg=scfg)
+        )
+
+    return (
+        _resolve_openai_config(cfg)
+        or _resolve_vertex_config(cfg, use_runtime_fallback=use_runtime_fallback)
+        or _resolve_gemini_config(cfg, use_runtime_fallback=use_runtime_fallback, scfg=scfg)
+        or _resolve_codex_config(cfg, use_runtime_fallback=use_runtime_fallback, scfg=scfg)
+    )
 
 
 def _native_gemini_proxy() -> str | None:
@@ -388,6 +448,20 @@ def _native_gemini_proxy() -> str | None:
             return value
     proxies = urllib.request.getproxies()
     return (proxies.get("https") or proxies.get("http") or "").strip() or None
+
+
+def _build_gemini_payload(user_payload: str) -> dict:
+    return {
+        "systemInstruction": {"parts": [{"text": DIRECTOR_SYSTEM_PROMPT}]},
+        "contents": [{"role": "user", "parts": [{"text": user_payload}]}],
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 256},
+        "safetySettings": [
+            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+        ],
+    }
 
 
 def _extract_gemini_text(data: dict) -> str:
@@ -492,6 +566,37 @@ async def _call_director_llm(
             })
             return str(data["choices"][0]["message"]["content"] or "").strip()
 
+    if provider == "vertex":
+        model = model_cfg["model"]
+        url, auth_headers = await asyncio.to_thread(
+            vertex_endpoint,
+            model,
+            model_cfg.get("api_key") or "",
+            lambda: load_vertex_credentials(VERTEX_CREDENTIALS_PATH),
+            stream=False,
+        )
+        headers = {**auth_headers, "Content-Type": "application/json"}
+        payload = _build_gemini_payload(user_payload)
+        record_runtime_info(
+            provider="tts_director_vertex",
+            model_id=model,
+            endpoint=url,
+            api_interface="vertex_generateContent",
+        )
+        record_generation_params(
+            actual_sent={"temperature": 0.1, "max_tokens": 256},
+            unsupported=("reasoning_effort",),
+        )
+        async with acquire_http_client(httpx, timeout=timeout, proxy=_native_gemini_proxy()) as client:
+            resp = await client.post(url, json=payload, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+            update_runtime_info({
+                "model_version": data.get("modelVersion"),
+                "response_id": data.get("responseId"),
+            })
+            return _extract_gemini_text(data)
+
     if provider == "gemini":
         model = model_cfg["model"]
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -499,17 +604,7 @@ async def _call_director_llm(
             "x-goog-api-key": model_cfg["api_key"],
             "Content-Type": "application/json",
         }
-        payload = {
-            "systemInstruction": {"parts": [{"text": DIRECTOR_SYSTEM_PROMPT}]},
-            "contents": [{"role": "user", "parts": [{"text": user_payload}]}],
-            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 256},
-            "safetySettings": [
-                {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-                {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-                {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
-                {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
-            ],
-        }
+        payload = _build_gemini_payload(user_payload)
         record_runtime_info(
             provider="tts_director_gemini",
             model_id=model,

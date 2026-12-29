@@ -124,6 +124,7 @@ class SettingsUpdate(BaseModel):
     fish_connor_voice_id: Optional[str] = None
     expressive_voice_provider: Optional[str] = None
     elevenlabs_directive_mode: Optional[str] = None
+    elevenlabs_director_route: Optional[str] = None
     gemini_free_key: Optional[str] = None
     aipro_key: Optional[str] = None
     tavily_api_key: Optional[str] = None
@@ -268,6 +269,7 @@ async def get_settings():
         "minimax_connor_name": minimax_connor_name,
         "expressive_voice_provider": SETTINGS.get("expressive_voice_provider", "elevenlabs"),
         "elevenlabs_directive_mode": tts_director.directive_mode(settings=SETTINGS),
+        "elevenlabs_director_route": tts_director.director_route(settings=SETTINGS),
         "gemini_free_key": SETTINGS.get("gemini_free_key", ""),
         "aipro_key": SETTINGS.get("aipro_key", ""),
         "tavily_api_key": SETTINGS.get("tavily_api_key", ""),
@@ -382,6 +384,11 @@ async def update_settings(body: SettingsUpdate):
         if directive_mode_value not in tts_director.MODES:
             raise HTTPException(status_code=400, detail="表演指导处理模式无效")
         SETTINGS[tts_director.MODE_FIELD] = directive_mode_value
+    if body.elevenlabs_director_route is not None:
+        director_route_value = body.elevenlabs_director_route.strip().lower()
+        if director_route_value not in tts_director.ROUTES:
+            raise HTTPException(status_code=400, detail="副导演模型线路无效")
+        SETTINGS[tts_director.ROUTE_FIELD] = director_route_value
     luckin_changed = False
     if body.gemini_key is not None:
         SETTINGS["gemini_key"] = body.gemini_key

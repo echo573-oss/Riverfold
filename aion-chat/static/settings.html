@@ -771,6 +771,15 @@
           </select>
         </div>
         <div class="field full">
+          <label class="form-label" for="elevenDirectorRouteSelect">副导演模型线路（智能适配用）</label>
+          <select class="form-input" id="elevenDirectorRouteSelect">
+            <option value="auto">自动（优先 Vertex 轻量，其次哨兵 / Gemini）</option>
+            <option value="vertex">Vertex 轻量模型（gemini-3.1-flash-lite）</option>
+            <option value="gemini">Gemini 免费线路（gemini-3.1-flash-lite）</option>
+            <option value="sentinel">跟随哨兵线路（自定义中转 / GPT-6 Luna）</option>
+          </select>
+        </div>
+        <div class="field full">
           <p class="hint" id="expressiveProviderStatus" role="status">选 ElevenLabs 时用「ElevenLabs 语音」卡片里的两个音色，选 MiniMax 时用「MiniMax 语音」卡片里的两个音色。「表演指导处理」仅作用于 ElevenLabs 主动语音与未来信件语音留言，保留原始记录不变。切换立即生效，已经留下的语音照旧可以回放。</p>
         </div>
       </div>
@@ -1585,6 +1594,7 @@ async function siwcContinueWithChatGPT() {
   $("minimaxConnorVoiceLabel").textContent = (s.minimax_connor_name || "第二 AI") + " 的音色";
   $("expressiveProviderSelect").value = ["elevenlabs", "minimax"].includes(s.expressive_voice_provider) ? s.expressive_voice_provider : "elevenlabs";
   $("elevenDirectiveModeSelect").value = ["smart", "original", "clean"].includes(s.elevenlabs_directive_mode) ? s.elevenlabs_directive_mode : "smart";
+  $("elevenDirectorRouteSelect").value = ["auto", "vertex", "gemini", "sentinel"].includes(s.elevenlabs_director_route) ? s.elevenlabs_director_route : "auto";
   $("tavilyApiKeyInput").value = s.tavily_api_key || "";
   $("neteaseMusicUInput").value = s.netease_music_u || "";
   $("codexInstructionsEnabledInput").checked = s.codex_instructions_enabled !== false;
@@ -1834,6 +1844,7 @@ async function saveSettings() {
     minimax_connor_voice_id: minimaxVoiceValue("connor"),
     expressive_voice_provider: $("expressiveProviderSelect").value,
     elevenlabs_directive_mode: $("elevenDirectiveModeSelect").value,
+    elevenlabs_director_route: $("elevenDirectorRouteSelect").value,
     tavily_api_key: $("tavilyApiKeyInput").value.trim(),
     netease_music_u: $("neteaseMusicUInput").value.trim(),
     codex_instructions_enabled: $("codexInstructionsEnabledInput").checked,

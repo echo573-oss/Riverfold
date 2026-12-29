@@ -115,8 +115,41 @@ class DirectorRuleAndFallbackTests(unittest.TestCase):
         })
         self.assertEqual(cfg_codex["provider"], "codex")
         self.assertEqual(cfg_codex["model"], "gpt-6-luna")
+        self.assertEqual(cfg_codex["timeout"], 20.0)
 
         self.assertIsNone(director.resolve_director_llm_config({}))
+
+    def test_resolve_director_llm_supports_vertex_priority_and_explicit_routes(self):
+        cfg_auto_vertex = director.resolve_director_llm_config({
+            "vertex_key": "vk-test",
+            "gemini_free_key": "gem-test",
+            "sentinel_route": "codex_luna_6",
+        })
+        self.assertEqual(cfg_auto_vertex["provider"], "vertex")
+        self.assertEqual(cfg_auto_vertex["model"], "gemini-3.1-flash-lite")
+        self.assertEqual(cfg_auto_vertex["api_key"], "vk-test")
+
+        cfg_explicit_gemini = director.resolve_director_llm_config({
+            "elevenlabs_director_route": "gemini",
+            "vertex_key": "vk-test",
+            "gemini_free_key": "gem-test",
+        })
+        self.assertEqual(cfg_explicit_gemini["provider"], "gemini")
+
+        cfg_explicit_sentinel = director.resolve_director_llm_config({
+            "elevenlabs_director_route": "sentinel",
+            "vertex_key": "vk-test",
+            "gemini_free_key": "gem-test",
+            "sentinel_route": "codex_luna_6",
+        })
+        self.assertEqual(cfg_explicit_sentinel["provider"], "codex")
+        self.assertEqual(cfg_explicit_sentinel["model"], "gpt-6-luna")
+        self.assertEqual(cfg_explicit_sentinel["timeout"], 20.0)
+
+        self.assertIsNone(director.resolve_director_llm_config({
+            "elevenlabs_director_route": "vertex",
+            "gemini_free_key": "gem-test",
+        }))
 
 
 class DirectorAsyncAdaptTests(unittest.IsolatedAsyncioTestCase):
@@ -282,6 +315,75 @@ class DirectorAsyncAdaptTests(unittest.IsolatedAsyncioTestCase):
         system_logs.sanitize_entry_for_storage(sanitized)
         self.assertFalse(sanitized.get("redacted"))
 
+    async def test_vertex_uses_vertex_endpoint_header_auth_and_logs_runtime(self):
+        import system_logs
+
+        captured_post = {}
+        captured_entries = []
+
+        class _FakeResp:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "modelVersion": "gemini-3.1-flash-lite",
+                    "responseId": "resp-vertex-456",
+                    "candidates": [
+                        {"content": {"parts": [{"text": '{"items":[{"id":0,"tag":"低沉温柔，慵懒宠溺"}]}'}]}}
+                    ],
+                }
+
+        class _FakeClient:
+            async def post(self, url, *, json=None, headers=None):
+                captured_post["url"] = url
+                captured_post["json"] = json
+                captured_post["headers"] = headers
+                return _FakeResp()
+
+        @asynccontextmanager
+        async def _fake_acquire(*args, **kwargs):
+            captured_post["timeout"] = kwargs.get("timeout")
+            yield _FakeClient()
+
+        async def _fake_publish(entry):
+            captured_entries.append(entry)
+
+        cfg = {
+            "provider": "vertex",
+            "api_key": "secret-vertex-key",
+            "model": "gemini-3.1-flash-lite",
+            "timeout": director.HTTP_TIMEOUT_SECONDS,
+        }
+        items = [(0, LONG_LITERARY_TAG)]
+        with patch.object(director, "acquire_http_client", _fake_acquire), \
+             patch.object(system_logs, "_publish", side_effect=_fake_publish):
+            raw = await director._call_director_llm(
+                cfg,
+                items,
+                messages=director._build_director_messages(items),
+            )
+
+        self.assertIn("低沉温柔，慵懒宠溺", raw)
+        self.assertEqual(captured_post["timeout"], 8.0)
+        self.assertEqual(
+            captured_post["url"],
+            "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.1-flash-lite:generateContent",
+        )
+        self.assertNotIn("secret-vertex-key", captured_post["url"])
+        self.assertEqual(captured_post["headers"]["x-goog-api-key"], "secret-vertex-key")
+
+        self.assertGreaterEqual(len(captured_entries), 1)
+        entry = captured_entries[-1]
+        self.assertEqual(entry["status"], "success")
+        self.assertEqual(entry["model"], "gemini-3.1-flash-lite")
+        self.assertEqual(entry["runtime_info"]["provider"], "tts_director_vertex")
+        self.assertEqual(entry["runtime_info"]["api_interface"], "vertex_generateContent")
+        self.assertNotIn("secret-vertex-key", entry["runtime_info"]["endpoint"])
+        sanitized = dict(entry)
+        system_logs.sanitize_entry_for_storage(sanitized)
+        self.assertFalse(sanitized.get("redacted"))
+
 
 class DirectorIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -349,11 +451,17 @@ class DirectorIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_settings_round_trip_for_directive_mode(self):
         configured = {}
         with patch.object(settings, "SETTINGS", configured), patch.object(settings, "save_settings"):
-            res = await settings.update_settings(settings.SettingsUpdate(elevenlabs_directive_mode="clean"))
+            res = await settings.update_settings(settings.SettingsUpdate(
+                elevenlabs_directive_mode="clean",
+                elevenlabs_director_route="vertex",
+            ))
             self.assertEqual(res, {"ok": True})
             self.assertEqual(configured["elevenlabs_directive_mode"], "clean")
+            self.assertEqual(configured["elevenlabs_director_route"], "vertex")
             with self.assertRaises(settings.HTTPException):
                 await settings.update_settings(settings.SettingsUpdate(elevenlabs_directive_mode="invalid"))
+            with self.assertRaises(settings.HTTPException):
+                await settings.update_settings(settings.SettingsUpdate(elevenlabs_director_route="invalid"))
 
     async def test_future_letter_voice_note_uses_director_without_mutating_script(self):
         from future_letters.aionshome_adapter import AionsHomeFutureLettersHost
