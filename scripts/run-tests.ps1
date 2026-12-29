@@ -453,8 +453,9 @@ gradle.projectsEvaluated {
     }
 }
 '@
+    # 单次 Gradle 进程：常驻守护进程会沿用本轮已清理的 unit-* 临时目录，拖垮之后的验收包构建。
     $res = Invoke-Native (Join-Path $androidDir 'gradlew.bat') @(
-        '--console=plain', '--no-configuration-cache', '--no-build-cache', '-I', $initScript,
+        '--no-daemon', '--console=plain', '--no-configuration-cache', '--no-build-cache', '-I', $initScript,
         ':app:testDebugUnitTest', '--rerun'
     ) $SuiteTimeoutSeconds -LogPath $LogPath -TailOnly
     if (-not $res.TimedOut -and (Test-Path -LiteralPath $xmlDir -PathType Container)) {

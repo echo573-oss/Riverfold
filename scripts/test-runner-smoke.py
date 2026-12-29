@@ -85,7 +85,7 @@ class RunnerSmokeTests(unittest.TestCase):
         aar = android / "app" / "libs" / "sherpa-onnx-1.13.8.aar"
         aar.parent.mkdir(parents=True)
         aar.write_bytes(b"fake-aar")
-        (android / "gradlew.bat").write_text("@exit /b 0\n")
+        (android / "gradlew.bat").write_text('@echo %* > "%~dp0gradle-args.txt"\n@exit /b 0\n')
         old = android / "app" / "build" / "test-results" / "testDebugUnitTest"
         old.mkdir(parents=True)
         (old / "TEST-stale.xml").write_text('<testsuite><testcase name="stale"/></testsuite>')
@@ -100,6 +100,10 @@ class RunnerSmokeTests(unittest.TestCase):
         self.assertIn("未生成本次测试报告（退出码 0）", result.stdout)
         self.assertRegex(result.stdout, r"node:test\s+1\s+0\s+0\s+")
         self.assertNotIn("wrong profile", result.stdout)
+        # 快测的 Gradle 不留常驻进程，否则之后的构建会沿用已删除的本轮临时目录。
+        gradle_args = (android / "gradle-args.txt").read_text(errors="replace").split()
+        self.assertIn("--no-daemon", gradle_args)
+        self.assertIn(":app:testDebugUnitTest", gradle_args)
 
     def test_all_skipped_and_no_matching_files_are_not_passes(self):
         (self.server / "test_skipped.js").write_text("require('node:test').skip('skipped', () => {});\n")

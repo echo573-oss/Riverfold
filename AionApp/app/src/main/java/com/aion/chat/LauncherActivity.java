@@ -77,8 +77,7 @@ public class LauncherActivity extends AppCompatActivity {
                     prefs.getString(KEY_URL, URL_HOME));
             prefs.edit().putString(KEY_URL, savedUrl).apply();
             refreshHomecomingBackup(savedUrl, false);
-            String target = NotificationRoutePolicy.destination(savedUrl, notifPath);
-            launchWebView(target != null ? target : savedUrl);
+            launchWebView(NotificationRoutePolicy.launchUrl(savedUrl, notifPath));
             return;
         }
         refreshHomecomingBackup(
@@ -119,8 +118,7 @@ public class LauncherActivity extends AppCompatActivity {
             String url = homeAddress(prefs);
             saveIfNeeded(prefs, cbRemember.isChecked(), url);
             refreshHomecomingBackup(url, true);
-            String target = NotificationRoutePolicy.destination(url, notifPath);
-            launchWebView(target != null ? target : url);
+            launchWebView(NotificationRoutePolicy.launchUrl(url, notifPath));
         });
         tvHome.setOnClickListener(v -> showHttpsAddressEditor(prefs, tvHome, true));
 
@@ -134,16 +132,14 @@ public class LauncherActivity extends AppCompatActivity {
             prefs.edit().putString(ConnectionEndpoint.PREF_CLOUDFLARE_URL, url).apply();
             saveIfNeeded(prefs, cbRemember.isChecked(), url);
             refreshHomecomingBackup(url, true);
-            String target = NotificationRoutePolicy.destination(url, notifPath);
-            launchWebView(target != null ? target : url);
+            launchWebView(NotificationRoutePolicy.launchUrl(url, notifPath));
         });
         tvCloudflare.setOnClickListener(v -> showCloudflareAddressEditor(prefs, tvCloudflare));
 
         btnOutdoor.setOnClickListener(v -> {
             saveIfNeeded(prefs, cbRemember.isChecked(), URL_OUTDOOR);
             refreshHomecomingBackup(URL_OUTDOOR, true);
-            String target = NotificationRoutePolicy.destination(URL_OUTDOOR, notifPath);
-            launchWebView(target != null ? target : URL_OUTDOOR);
+            launchWebView(NotificationRoutePolicy.launchUrl(URL_OUTDOOR, notifPath));
         });
 
         btnHomecoming.setOnClickListener(v -> {

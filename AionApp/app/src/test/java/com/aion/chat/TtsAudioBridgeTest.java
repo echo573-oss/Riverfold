@@ -1,5 +1,4 @@
 package com.aion.chat;
-
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.media.MediaPlayer;
@@ -8,10 +7,42 @@ import android.webkit.WebView;
 import java.lang.reflect.Field;
 import java.util.Map;
 import java.util.Set;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 import static org.junit.Assert.*;
-
 public class TtsAudioBridgeTest {
+    /** 替代系统音频焦点并记录申请与归还次数；JVM 单测没有 AudioManager。 */
+    private static final class RecordingFocus implements TtsPlaybackCoordinator.AudioFocusController {
+        int acquires, abandons;
+        @Override public boolean acquire() { acquires++; return true; }
+        @Override public void abandon() { abandons++; }
+    }
+    private RecordingFocus focus;
+    private TtsPlaybackCoordinator.AudioFocusController savedController;
+    private boolean savedHolding;
+    private static Field coordinatorField(String name) throws Exception {
+        Field field = TtsPlaybackCoordinator.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
+    }
+    @Before public void isolateSystemAudioFocus() throws Exception {
+        // 共享协调器在同一测试进程里跨用例存活：先记下原状态，用例结束后原样复原。
+        savedController = (TtsPlaybackCoordinator.AudioFocusController)
+                coordinatorField("focusController").get(TtsPlaybackCoordinator.shared);
+        savedHolding = coordinatorField("holdingFocus").getBoolean(TtsPlaybackCoordinator.shared);
+        coordinatorField("holdingFocus").setBoolean(TtsPlaybackCoordinator.shared, false);
+        focus = new RecordingFocus();
+        TtsPlaybackCoordinator.shared.setAudioFocusController(focus);
+    }
+    @After public void restoreSharedAudioFocus() throws Exception {
+        boolean leaked = TtsPlaybackCoordinator.shared.isHoldingFocus();
+        coordinatorField("holdingFocus").setBoolean(TtsPlaybackCoordinator.shared, savedHolding);
+        TtsPlaybackCoordinator.shared.setAudioFocusController(savedController);
+        assertFalse("朗读结束后不能继续占用音频焦点", leaked);
+        assertTrue("用例必须经过真实的焦点申请路径", focus.acquires > 0);
+        assertEquals("每次申请的焦点都要归还", focus.acquires, focus.abandons);
+    }
     @Test @SuppressWarnings("unchecked")
     public void backgroundingReleasesIdleSpeechWithoutWaitingForJavascript() throws Exception {
         Context context = new ContextWrapper(null) {
@@ -41,7 +72,6 @@ public class TtsAudioBridgeTest {
             TtsPlaybackCoordinator.shared.release(background);
         }
     }
-
     @Test
     public void resumedPageCannotReplayServiceOwnedMonitorCueOrAdvanceSpeech() {
         java.util.List<Runnable> pageTasks = new java.util.ArrayList<>();
@@ -65,6 +95,7 @@ public class TtsAudioBridgeTest {
             bridge.playMonitorAlert();
             assertTrue("A paused WebView must have no cue to replay on resume", pageTasks.isEmpty());
             assertEquals(java.util.Arrays.asList("current"), speech);
+            assertEquals("监控提示音不能另占页面朗读焦点", 1, focus.acquires);
             TtsPlaybackCoordinator.shared.release(current);
             assertEquals(java.util.Arrays.asList("current", "next"), speech);
             assertTrue(pageTasks.isEmpty());
@@ -74,7 +105,6 @@ public class TtsAudioBridgeTest {
             TtsPlaybackCoordinator.shared.release(next);
         }
     }
-
     private static final class PreparedPlayer extends MediaPlayer {
         boolean playing, released;
         @Override public boolean isPlaying() { return playing; }
@@ -87,7 +117,6 @@ public class TtsAudioBridgeTest {
         }
         @Override public void release() { released = true; }
     }
-
     @Test @SuppressWarnings("unchecked")
     public void pausingReadingQueuedBehindChatKeepsItsUnplayedSegment() throws Exception {
         Set<Runnable> progress = new java.util.HashSet<>();
@@ -116,6 +145,7 @@ public class TtsAudioBridgeTest {
             assertFalse("Pausing queued reading must not discard it as an error", player.released);
             TtsPlaybackCoordinator.shared.release(chat);
             assertFalse("Paused reading must no longer be queued", player.playing);
+            assertEquals("聊天播完且朗读已暂停时应归还焦点", 1, focus.abandons);
             bridge.resumeAudio("tts-reading");
             assertTrue(player.playing);
             assertEquals(1, progress.size());
