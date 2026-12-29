@@ -4012,6 +4012,40 @@ window.jumpToGlobalSearchTarget = async function(target) {
   }
 };
 
+let privateSidebarSearch = null;
+function ensurePrivateSidebarSearch() {
+  if (privateSidebarSearch || !window.AionSidebarSearch?.create) return privateSidebarSearch;
+  privateSidebarSearch = window.AionSidebarSearch.create({
+    id: 'privateSidebarSearchOverlay',
+    getContext: () => ({
+      source: 'aion_private',
+      allLabel: '全部私聊',
+      currentLabel: '当前对话',
+      currentTargetId: currentConvId || '',
+      items: (Array.isArray(conversations) ? conversations : []).map(c => ({
+        id: c.id,
+        title: c.title || '新对话',
+        msgCount: Number(c.msg_count || 0) || 0,
+      })),
+    }),
+    onSelectTarget: async convId => {
+      if (!convId) return;
+      await selectConv(convId);
+      if (typeof sidebarMobile !== 'undefined' && sidebarMobile?.matches) closeSidebar();
+    },
+    onSelectMessage: async item => {
+      if (!item?.target_id || !item?.id) return;
+      if (typeof sidebarMobile !== 'undefined' && sidebarMobile?.matches) closeSidebar();
+      await jumpToChatMessage(item.target_id, item.id);
+    },
+  });
+  return privateSidebarSearch;
+}
+
+function openPrivateSidebarSearch(trigger) {
+  ensurePrivateSidebarSearch()?.open({ trigger });
+}
+
 // ── 音乐卡片 ──
 let chatMusicPresenceMeta = { source: 'chat_card', trackId: '', externalId: '', title: '', artist: '' };
 
@@ -7759,6 +7793,10 @@ function closeTopPrivateOverlay() {
   if ($('starredModal')?.classList.contains('show')) { closeStarredPanel(); return true; }
   if ($('fileModal')?.classList.contains('show')) { closeFileManager(); return true; }
   if ($('sysLogModal')?.classList.contains('show')) { closeSystemLog(); return true; }
+  if (typeof privateSidebarSearch !== 'undefined' && privateSidebarSearch?.isOpen?.()) {
+    privateSidebarSearch.close();
+    return true;
+  }
   if (typeof sidebarMobile !== 'undefined' && sidebarMobile?.matches && $('sidebar')?.classList.contains('open')) {
     closeSidebar();
     return true;

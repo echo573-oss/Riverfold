@@ -4032,6 +4032,48 @@ function closeChatSearch() {
   chatSearchPanel?.classList.remove('show');
 }
 
+let chatroomSidebarSearch = null;
+function ensureChatroomSidebarSearch() {
+  if (chatroomSidebarSearch || !window.AionSidebarSearch?.create) return chatroomSidebarSearch;
+  chatroomSidebarSearch = window.AionSidebarSearch.create({
+    id: 'chatroomSidebarSearchOverlay',
+    getContext: () => {
+      const isDirect = activeTab === 'connor_1v1';
+      const scopedRooms = (Array.isArray(rooms) ? rooms : []).filter(r => r.type === activeTab);
+      const activeRoom = currentRoom && currentRoom.type === activeTab && !crPeerDmSelected ? currentRoom : null;
+      return {
+        source: isDirect ? 'direct' : 'group',
+        allLabel: isDirect ? '全部私聊' : '全部群聊',
+        currentLabel: isDirect ? '当前私聊' : '当前聊天室',
+        currentTargetId: activeRoom?.id || '',
+        items: scopedRooms.map(r => ({
+          id: r.id,
+          title: r.title || (isDirect ? '私聊' : '群聊'),
+          msgCount: Number(r.msg_count || 0) || 0,
+        })),
+      };
+    },
+    onSelectTarget: async roomId => {
+      if (!roomId) return;
+      await selectRoom(roomId);
+    },
+    onSelectMessage: async item => {
+      if (!item?.target_id || !item?.id) return;
+      if (currentRoom?.id !== item.target_id || crPeerDmSelected) {
+        await selectRoom(item.target_id);
+      } else if (typeof sidebarMobile !== 'undefined' && sidebarMobile?.matches) {
+        closeSidebar();
+      }
+      await jumpToChatSearchResult(item.id, item.target_id);
+    },
+  });
+  return chatroomSidebarSearch;
+}
+
+function openChatroomSidebarSearch(trigger) {
+  ensureChatroomSidebarSearch()?.open({ trigger });
+}
+
 function crMsgSelector(msgId) {
   const safeId = window.CSS?.escape ? CSS.escape(String(msgId)) : String(msgId).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   return `[data-msg-id="${safeId}"]`;
@@ -9661,6 +9703,10 @@ window.handleAionBack = function handleChatroomBack() {
   if (document.getElementById('memoryOverlay')?.classList.contains('active')) { closeMemory(); return true; }
   if (document.getElementById('personaOverlay')?.classList.contains('active')) { crClosePersona(); return true; }
   if (document.getElementById('settingsOverlay')?.classList.contains('active')) { closeSettings(); return true; }
+  if (typeof chatroomSidebarSearch !== 'undefined' && chatroomSidebarSearch?.isOpen?.()) {
+    chatroomSidebarSearch.close();
+    return true;
+  }
   if (typeof chatSearchPanel !== 'undefined' && chatSearchPanel?.classList.contains('show')) { closeChatSearch(); return true; }
   if (typeof sidebarMobile !== 'undefined' && sidebarMobile?.matches && typeof sidebar !== 'undefined' && sidebar?.classList.contains('open')) {
     closeSidebar();

@@ -103,6 +103,82 @@ class SearchMessagesTests(unittest.IsolatedAsyncioTestCase):
         res_lumi = await search.search_messages(q="草莓蛋糕", limit=1, source="connor_private")
         self.assertEqual([item["id"] for item in res_lumi["items"]], ["m_lumi"])
 
+    async def test_target_id_and_direct_source_filters(self):
+        async with database.get_db() as db:
+            await db.execute(
+                "INSERT INTO conversations(id, title, model, include_group_messages, created_at, updated_at) "
+                "VALUES ('conv_lan_2', '另一个私聊', 'gemini-3-flash', 1, 150, 150)"
+            )
+            await db.execute(
+                "INSERT INTO messages(id, conv_id, role, content, attachments, created_at) "
+                "VALUES ('m_lan_2', 'conv_lan_2', 'user', '草莓蛋糕很好吃', '[]', 150)"
+            )
+            await db.execute(
+                "INSERT INTO chatroom_rooms(id, title, type, created_at, updated_at) "
+                "VALUES ('room_group_2', '第二个群聊', 'group', 350, 350)"
+            )
+            await db.execute(
+                "INSERT INTO chatroom_messages(id, room_id, sender, content, attachments, created_at) "
+                "VALUES ('m_group_2', 'room_group_2', 'aion', '二号群里的草莓蛋糕', '[]', 350)"
+            )
+            await db.execute(
+                "INSERT INTO chatroom_rooms(id, title, type, created_at, updated_at) "
+                "VALUES ('room_res', '小满单聊', 'connor_1v1', 250, 250)"
+            )
+            await db.execute("DELETE FROM chatroom_members WHERE room_id='room_res'")
+            await db.execute(
+                "INSERT INTO chatroom_members(room_id, member_id, position, joined_seq, left_seq, created_at, updated_at) "
+                "VALUES ('room_res', 'user', 0, 0, NULL, 250, 250), ('room_res', 'xiaoman', 1, 0, NULL, 250, 250)"
+            )
+            await db.execute(
+                "INSERT INTO chatroom_messages(id, room_id, sender, content, attachments, created_at) "
+                "VALUES ('m_res', 'room_res', 'xiaoman', '小满也带了草莓蛋糕', '[]', 250)"
+            )
+            await db.commit()
+
+        res_scoped_lan = await search.search_messages(
+            q="草莓蛋糕", limit=60, source="aion_private", target_id="conv_lan_2"
+        )
+        self.assertEqual([item["id"] for item in res_scoped_lan["items"]], ["m_lan_2"])
+
+        res_scoped_group = await search.search_messages(
+            q="草莓蛋糕", limit=60, source="group", target_id="room_group"
+        )
+        self.assertEqual([item["id"] for item in res_scoped_group["items"]], ["m_group"])
+
+        res_direct = await search.search_messages(q="草莓蛋糕", limit=60, source="direct")
+        self.assertEqual([item["id"] for item in res_direct["items"]], ["m_res", "m_lumi"])
+
+        res_direct_scoped = await search.search_messages(
+            q="草莓蛋糕", limit=60, source="direct", target_id="room_res"
+        )
+        self.assertEqual([item["id"] for item in res_direct_scoped["items"]], ["m_res"])
+
+        with self.assertRaises(HTTPException) as ctx:
+            await search.search_messages(q="草莓蛋糕", limit=60, source="all", target_id="conv_lan")
+        self.assertEqual(ctx.exception.status_code, 400)
+
+    async def test_anonymous_group_room_masks_sender_in_search(self):
+        async with database.get_db() as db:
+            await db.execute(
+                "INSERT INTO chatroom_messages(id, room_id, sender, content, attachments, created_at, seq) "
+                "VALUES ('m_anon', 'room_group', 'aion', '匿名讨论草莓蛋糕', '[]', 400, 12)"
+            )
+            await db.commit()
+
+        anon_opt = {
+            "anonymous": {
+                "active": True,
+                "started_seq": 10,
+                "aliases": {"aion": "雾灯", "connor": "青苔"},
+            },
+        }
+        with patch.object(search.group_room_options, "get_room_options", return_value=anon_opt):
+            res = await search.search_messages(q="匿名讨论草莓蛋糕", limit=20, source="group", target_id="room_group")
+        self.assertEqual(len(res["items"]), 1)
+        self.assertEqual(res["items"][0]["speaker_key"], "anon:雾灯")
+        self.assertEqual(res["items"][0]["speaker_name"], "雾灯")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1983,15 +1983,27 @@ body[data-theme="light"] .plus-menu-item { text-shadow: none; }
 }
 
 /* Sidebar round two: quieter actions, clearer history. */
-.sidebar-header { padding: 14px 16px 12px; gap: 8px; }
+.sidebar-header { padding: 14px 12px 12px; gap: 6px; }
 .sidebar-header button:first-child {
-  min-height: 46px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 10px;
+  white-space: nowrap;
   border-radius: 12px;
   font-size: 14px;
   background: linear-gradient(135deg, rgba(74, 79, 126, .90), rgba(61, 48, 92, .84));
   border-color: rgba(166, 165, 218, .28);
   color: var(--text);
   box-shadow: 0 4px 14px rgba(16, 20, 57, .15), inset 0 1px 0 rgba(255,255,255,.10);
+  touch-action: manipulation;
+}
+.sidebar-header .settings-btn {
+  flex: none;
+  width: 40px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: 12px;
+  touch-action: manipulation;
 }
 .sidebar-header button:first-child:focus-visible {
   outline: 2px solid var(--accent);

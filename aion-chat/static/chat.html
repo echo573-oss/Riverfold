@@ -10,9 +10,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#ff8359">
-<link rel="stylesheet" href="/static/chat-shared.css?v=20261225-3300a4">
+<link rel="stylesheet" href="/static/chat-shared.css?v=20261229-689018">
 <link rel="stylesheet" href="/static/chat-song.css?v=20261225-fd2d30">
-<link rel="stylesheet" href="/static/chat.css?v=20261228-b59869">
+<link rel="stylesheet" href="/static/chat.css?v=20261229-9fdc8e">
 <link rel="stylesheet" href="/static/xhs-share-card.css?v=20261203-a9d8d4">
 <link rel="stylesheet" href="/static/chat-quota.css?v=20261203-49e330">
 <script src="/static/chat-quota.js?v=20261203-30ebcb" defer></script>
@@ -30,7 +30,7 @@
 <link rel="stylesheet" href="/static/local-voice.css?v=20261025-3a0377">
 <link rel="stylesheet" href="/static/aion-dialog.css?v=20261228-a0920d">
 <script src="/static/aion-dialog.js?v=20261203-ce9f07" defer></script>
-<link rel="stylesheet" href="/static/chat-day-glass.css?v=20261223-eae32f">
+<link rel="stylesheet" href="/static/chat-day-glass.css?v=20261229-4f09fc">
 <link rel="stylesheet" href="/static/chat-marginalia.css?v=20261205-63e0eb">
 <link rel="stylesheet" href="/static/chat-document-attachments.css?v=20261225-2aad68">
 <link rel="stylesheet" href="/static/chat-ember-chrome.css?v=20261219-994470">
@@ -42,9 +42,10 @@
 <div class="app">
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-header">
-      <button onclick="newConversation()">+ 新对话</button>
-      <button class="settings-btn" onclick="openFileManager()" aria-label="聊天记录文件" title="聊天记录文件"><svg class="sidebar-nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg></button>
-      <button class="settings-btn" onclick="openSubPage('/settings')" aria-label="设置" title="设置"><svg class="sidebar-nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="currentColor" stroke="none"/><circle cx="16" cy="12" r="2" fill="currentColor" stroke="none"/><circle cx="11" cy="17" r="2" fill="currentColor" stroke="none"/></svg></button>
+      <button type="button" onclick="newConversation()">+ 新对话</button>
+      <button type="button" class="settings-btn sidebar-search-btn" onclick="openPrivateSidebarSearch(this)" aria-label="搜索聊天记录" title="搜索聊天记录"><svg class="sidebar-nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></button>
+      <button type="button" class="settings-btn" onclick="openFileManager()" aria-label="聊天记录文件" title="聊天记录文件"><svg class="sidebar-nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg></button>
+      <button type="button" class="settings-btn" onclick="openSubPage('/settings')" aria-label="设置" title="设置"><svg class="sidebar-nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="currentColor" stroke="none"/><circle cx="16" cy="12" r="2" fill="currentColor" stroke="none"/><circle cx="11" cy="17" r="2" fill="currentColor" stroke="none"/></svg></button>
     </div>
     <div class="wtoc-sidebar-stack" id="privateSidebarStack">
       <section class="wtoc-pane is-open" id="privateListPane" data-wtoc-pane="list">
@@ -635,7 +636,8 @@ window.AionSubPageNavigation = (() => {
 <script src="/static/music-mutex.js?v=20261218-f3f11f"></script>
 <link rel="stylesheet" href="/static/chat-web-cards.css?v=20261218-4630b0">
 <script src="/static/chat-web-cards.js?v=20261218-112b9d"></script>
-<script src="/static/chat.js?v=20261228-1e17cc"></script>
+<script src="/static/chat-sidebar-search.js?v=20261229-2fdc17"></script>
+<script src="/static/chat.js?v=20261229-d7adab"></script>
 <link rel="stylesheet" href="/static/mcp-approval.css?v=20261108-15602e">
 <script src="/static/mcp-approval.js?v=20261108-e40ead"></script>
 <script>window.McpApprovalUI.start(() => ({scope_type:'private', scope_id:window.getCurrentConversationId?.() || ''}));</script>

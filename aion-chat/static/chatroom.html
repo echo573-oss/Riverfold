@@ -10,9 +10,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#261F1B">
-<link rel="stylesheet" href="/static/chat-shared.css?v=20261225-3300a4">
+<link rel="stylesheet" href="/static/chat-shared.css?v=20261229-689018">
 <link rel="stylesheet" href="/static/chat-song.css?v=20261225-fd2d30">
-<link rel="stylesheet" href="/static/chatroom.css?v=20261228-deb1d8">
+<link rel="stylesheet" href="/static/chatroom.css?v=20261229-0f404b">
 <link rel="stylesheet" href="/static/group-chat-upgrade.css?v=20261225-bee369">
 <link rel="stylesheet" href="/static/xhs-share-card.css?v=20261203-a9d8d4">
 <link rel="stylesheet" href="/static/chat-quota.css?v=20261203-49e330">
@@ -32,7 +32,7 @@
 <link rel="stylesheet" href="/static/local-voice.css?v=20261025-3a0377">
 <link rel="stylesheet" href="/static/aion-dialog.css?v=20261228-a0920d">
 <script src="/static/aion-dialog.js?v=20261203-ce9f07" defer></script>
-<link rel="stylesheet" href="/static/chat-day-glass.css?v=20261223-eae32f">
+<link rel="stylesheet" href="/static/chat-day-glass.css?v=20261229-4f09fc">
 <link rel="stylesheet" href="/static/chat-marginalia.css?v=20261205-63e0eb">
 <link rel="stylesheet" href="/static/chat-document-attachments.css?v=20261225-2aad68">
 <link rel="stylesheet" href="/static/chat-ember-chrome.css?v=20261219-994470">
@@ -47,6 +47,7 @@
         <button type="button" class="create-room-btn group-btn" data-room-surface="group" data-peer-hide onclick="createRoom('group')">+ 群聊</button>
         <button type="button" class="create-room-btn group-btn" data-peer-only id="peerDmInvite">+ 请他们聊</button>
         <button type="button" class="create-room-btn connor-btn" data-room-surface="lumi" onclick="createRoom('connor_1v1')">+ 私聊</button>
+        <button type="button" class="settings-btn sidebar-search-btn" onclick="openChatroomSidebarSearch(this)" aria-label="搜索聊天记录" title="搜索聊天记录"><svg class="sidebar-nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></button>
       </div>
       <div class="wtoc-sidebar-stack" id="chatroomSidebarStack">
         <section class="wtoc-pane is-open" id="chatroomListPane" data-wtoc-pane="list">
@@ -778,7 +779,8 @@
   </div>
 
   <script src="/static/group-chat-upgrade.js?v=20261227-41fe15"></script>
-  <script src="/static/chatroom.js?v=20261228-08325d"></script>
+  <script src="/static/chat-sidebar-search.js?v=20261229-2fdc17"></script>
+  <script src="/static/chatroom.js?v=20261229-25d442"></script>
 <link rel="stylesheet" href="/static/mcp-approval.css?v=20261108-15602e">
 <script src="/static/mcp-approval.js?v=20261108-e40ead"></script>
 <script>window.McpApprovalUI.start(() => ({scope_type:'chatroom', scope_id:currentRoom?.id || ''}));</script>

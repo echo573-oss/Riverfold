@@ -62,7 +62,7 @@ body[data-theme="light"] :is(.sidebar, .chat-header, .input-area, .composer, .vo
 
 body[data-theme="light"] :is(
   .modal, .config-popup, .plus-menu, .msg-menu, .msg-menu-dropdown,
-  .msg-reasoning-popover, .msg-feedback-popover, .chat-search-panel,
+  .msg-reasoning-popover, .msg-feedback-popover, .chat-search-panel, .sidebar-search-panel,
   .settings-panel, .persona-page-panel, .persona-history-dialog, .memory-panel,
   .toy-edit-sheet, .image-save-menu, .song-player-sheet,
   .wallet-panel, .cr-wallet-panel, .transfer-dialog, .cr-transfer-dialog,
@@ -125,7 +125,7 @@ body[data-theme="light"] :is(.room-item .type-badge.group, .room-item .type-badg
   background: var(--surface2);
 }
 
-body[data-theme="light"] :is(.input-row textarea, .composer textarea, .chat-search-form input),
+body[data-theme="light"] :is(.input-row textarea, .composer textarea, .chat-search-form input, .sidebar-search-field),
 body[data-theme="light"] :is(.settings-panel, .memory-panel) .field :is(input, textarea, select),
 body[data-theme="light"] .edit-textarea {
   background: rgba(255, 255, 255, 0.34);
@@ -134,7 +134,8 @@ body[data-theme="light"] .edit-textarea {
   box-shadow: inset 0 1px 4px rgba(94, 62, 75, 0.04);
 }
 
-body[data-theme="light"] :is(.input-row textarea, .composer textarea, .chat-search-form input):focus {
+body[data-theme="light"] :is(.input-row textarea, .composer textarea, .chat-search-form input):focus,
+body[data-theme="light"] .sidebar-search-field:focus-within {
   border-color: var(--border-strong);
   box-shadow: 0 0 0 2px rgba(166, 83, 112, 0.12);
 }
@@ -204,14 +205,23 @@ body[data-theme="light"] .theme-switch { background: var(--surface2); box-shadow
 body[data-theme="light"] .toggle-slider { background: rgba(128, 91, 111, 0.18); }
 body[data-theme="light"] input:checked + .toggle-slider { background: var(--accent); }
 
-body[data-theme="light"] :is(.date-summary-card, .link-preview-card, .chat-search-result, .preview-area.has-files) {
+body[data-theme="light"] :is(.date-summary-card, .link-preview-card, .chat-search-result, .sidebar-search-item, .preview-area.has-files) {
   background: var(--surface);
   border-color: var(--border);
   box-shadow: var(--glass-shadow);
 }
 
-body[data-theme="light"] :is(.link-preview-card, .chat-search-result):hover {
+body[data-theme="light"] :is(.link-preview-card, .chat-search-result, .sidebar-search-item):hover {
   background: var(--surface3);
+}
+body[data-theme="light"] .sidebar-search-scope.active {
+  background: linear-gradient(140deg, rgba(255,255,255,.86), rgba(244,229,235,.68));
+  border-color: rgba(153,99,123,.36);
+  color: var(--accent2);
+}
+body[data-theme="light"] .sidebar-search-item mark {
+  background: rgba(212, 146, 168, 0.26);
+  color: var(--accent2);
 }
 
 @media (hover: hover) {
@@ -227,7 +237,7 @@ body[data-theme="light"] :is(.link-preview-card, .chat-search-result):hover {
 body[data-theme="light"] .date-summary-text { color: var(--text2); }
 body[data-theme="light"] .toast { background: var(--glass-popup); color: var(--text); }
 
-body[data-theme="light"] :is(.modal-overlay, .settings-overlay, .memory-overlay, .overlay, .sidebar-backdrop),
+body[data-theme="light"] :is(.modal-overlay, .settings-overlay, .memory-overlay, .overlay, .sidebar-backdrop, .sidebar-search-overlay),
 body[data-theme="light"] :is(.chat-quota-dialog, .xhs-share-dialog, .aion-modal-dialog)::backdrop {
   background: rgba(74, 46, 61, 0.22);
 }
