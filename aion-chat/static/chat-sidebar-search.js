@@ -20,9 +20,9 @@
     const lower = text.toLocaleLowerCase();
     const needle = String(keyword || '').toLocaleLowerCase();
     const idx = needle ? lower.indexOf(needle) : -1;
-    if (idx < 0) return text.length > 96 ? text.slice(0, 96) + '…' : text;
-    const start = Math.max(0, idx - 26);
-    const end = Math.min(text.length, idx + needle.length + 62);
+    if (idx < 0) return text.length > 160 ? text.slice(0, 160) + '…' : text;
+    const start = Math.max(0, idx - 42);
+    const end = Math.min(text.length, idx + needle.length + 110);
     return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
   }
 

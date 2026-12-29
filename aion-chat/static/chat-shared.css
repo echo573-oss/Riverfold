@@ -409,7 +409,7 @@ body[data-theme="light"] .lounge-report-card { background: var(--surface); }
 .voice-record-overlay .vr-timer { color:#fff; background:rgba(0,0,0,0.55); border-radius:20px; padding:4px 14px; margin-bottom:8px; font-size:14px; font-variant-numeric:tabular-nums; pointer-events:none; }
 .voice-record-overlay .vr-bg { position:absolute; inset:0; background:rgba(0,0,0,0.25); }
 
-/* ── 侧栏共享搜索弹窗（私聊与聊天室共用） ── */
+/* ── 侧栏共享搜索弹窗（私聊与聊天室共用；历史记录检索采用宽敞大弹窗，按真实三屏视口适配） ── */
 .sidebar-search-overlay {
   position: fixed;
   inset: 0;
@@ -417,19 +417,21 @@ body[data-theme="light"] .lounge-report-card { background: var(--surface); }
   display: none;
   align-items: flex-start;
   justify-content: center;
-  padding: calc(max(18px, env(safe-area-inset-top, 0px)) + 34px) 12px calc(18px + env(safe-area-inset-bottom, 0px));
+  padding: 18px 24px;
   background: var(--dialog-backdrop, rgba(6, 10, 28, 0.56));
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
+  box-sizing: border-box;
 }
 .sidebar-search-overlay.show { display: flex; }
 .sidebar-search-panel {
-  width: min(580px, 100%);
-  max-height: min(76dvh, 600px);
+  width: var(--modal-w-reader, min(840px, calc(100vw - 48px)));
+  min-height: min(320px, calc(100dvh - 36px));
+  max-height: calc(100dvh - 36px);
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px;
+  padding: 16px 18px;
   border-radius: 16px;
   border: 1px solid var(--border);
   background: var(--glass-popup, var(--surface));
@@ -665,13 +667,58 @@ body[data-theme="light"] .lounge-report-card { background: var(--surface); }
   color: var(--text3);
   font-size: 13.5px;
 }
-@media (max-width: 768px) {
+/* 外接大屏竖屏（1080×1785 / 1080×1920）：充分利用充裕纵深，不锁低矮高度上限 */
+@media (orientation: portrait) and (min-width: 769px) and (min-height: 1000px) {
   .sidebar-search-overlay {
-    padding: calc(max(12px, env(safe-area-inset-top, 0px)) + 16px) 10px calc(12px + env(safe-area-inset-bottom, 0px));
+    padding: 36px 28px;
   }
   .sidebar-search-panel {
-    max-height: min(72dvh, 520px);
+    width: min(880px, calc(100vw - 56px));
+    min-height: min(520px, 46dvh);
+    max-height: calc(100dvh - 72px);
+    padding: 20px 22px;
+    gap: 12px;
+  }
+  .sidebar-search-item {
+    padding: 13px 16px;
+    gap: 6px;
+  }
+  .ssi-head {
+    font-size: 12.5px;
+  }
+  .ssi-snippet {
+    font-size: 14.5px;
+    line-height: 1.62;
+  }
+}
+/* 手机外屏（343×764）与折叠屏展开态（698×751）均命中 max-width: 768px：近全屏铺开，联动 visualViewport 避开软键盘 */
+@media (max-width: 768px) {
+  .sidebar-search-overlay {
+    --search-safe-top: max(12px, env(safe-area-inset-top, 0px));
+    --search-safe-bottom: max(14px, env(safe-area-inset-bottom, 0px));
+    top: var(--ember-app-top, 0px);
+    left: 0;
+    right: 0;
+    bottom: auto;
+    height: var(--ember-app-height, 100dvh);
+    padding: calc(var(--search-safe-top) + 6px) 8px calc(var(--search-safe-bottom) + 6px);
+  }
+  html.aion-app:not(.aion-iframe) .sidebar-search-overlay {
+    --search-safe-top: max(39px, env(safe-area-inset-top, 0px));
+  }
+  html.aion-app.aion-iframe .sidebar-search-overlay {
+    --search-safe-top: 6px;
+  }
+  body.ember-keyboard-open .sidebar-search-overlay {
+    --search-safe-bottom: 6px;
+  }
+  .sidebar-search-panel {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    max-height: 100%;
     padding: 12px;
+    border-radius: 16px;
   }
   .sidebar-search-close,
   .sidebar-search-clear {
@@ -680,6 +727,17 @@ body[data-theme="light"] .lounge-report-card { background: var(--surface); }
   }
   .sidebar-search-scope {
     min-height: 36px;
+  }
+}
+/* 折叠屏展开内屏（Find N3 698×751 / 键盘 698×443）：舒展居中并保留完整可用高度 */
+@media (min-width: 560px) and (max-width: 768px) {
+  .sidebar-search-overlay {
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+  .sidebar-search-panel {
+    width: min(658px, 100%);
+    padding: 16px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

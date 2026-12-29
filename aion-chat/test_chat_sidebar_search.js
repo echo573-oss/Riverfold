@@ -53,7 +53,7 @@ test('matchTargets 与 highlightFirst 忽略大小写并安全转义 HTML', () =
   const highlighted = SidebarSearch.highlightFirst('<script>Astra</script>', 'astra');
   assert.equal(highlighted, '&lt;script&gt;<mark>Astra</mark>&lt;/script&gt;');
 
-  const longText = '甲'.repeat(40) + '关键词' + '乙'.repeat(80);
+  const longText = '甲'.repeat(60) + '关键词' + '乙'.repeat(130);
   const snippet = SidebarSearch.buildSnippet(longText, '关键词');
   assert.ok(snippet.startsWith('…') && snippet.endsWith('…'));
   assert.ok(snippet.includes('关键词'));

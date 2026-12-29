@@ -29,9 +29,21 @@
 - **已有共享组件与交互参考**：
   - 子页骨架与基础控件（`common.css` / `common.js`）：`.sub-page`、`.top-bar`（含 `.back-btn`，iframe 中自动接管 `navigateSubPageBack()`）、`.page-content`、`.list-container`、`.list-empty`、`.form-label`、`.form-input`、`.form-hint`、`.toggle-switch`、`.btn-row` / `.btn-save` / `.btn-cancel`。
   - 轻量提示：`showToast(msg)`（`.toast-msg`）。
-  - 统一确认/提示/输入弹窗：`aion-dialog.js` + `aion-dialog.css` 提供的 `aionAlert` / `aionConfirm` / `aionPrompt`（`<dialog class="aion-modal-dialog">`），**禁止**新增浏览器原生 `alert()` / `confirm()` / `prompt()`。与阅读/编辑类详情弹窗用途不同，不必强行合并，但详情弹窗同样应克制分隔线与边框，并使用 `--dialog-bg` / `--dialog-backdrop` / `--dialog-shadow` 与弹窗尺寸变量。
-  - 弹窗分层尺寸变量（`common.css` `:root`）：按用途选用 `--modal-w-confirm`（简单确认保持紧凑）、`--modal-w-form`（普通设置表单）、`--modal-w-editor`（长文本编辑）、`--modal-w-reader` / `--modal-w-showcase`（图文阅读与沉浸展示），并用 `--modal-max-h`、`--modal-measure`（约 `44rem` 中文舒适行宽，与弹窗/图片宽度分离控制）与 `--modal-close-size`（桌面 `40px` / 手机 `44px`）统一响应横屏笔记本、外接大屏竖屏（`@media (orientation: portrait) and (min-width: 769px) and (min-height: 1000px)`）与手机窄屏；原生 `<dialog>` 须声明 `max-width: none` 防窄屏白白缩宽，单图展示与多图网格须区分，长内容优先单层内容区滚动且避免低矮的固定像素高度上限。
+  - 统一确认/提示/输入弹窗：`aion-dialog.js` + `aion-dialog.css` 提供的 `aionAlert` / `aionConfirm` / `aionPrompt`（`<dialog class="aion-modal-dialog">`），**禁止**新增浏览器原生 `alert()` / `confirm()` / `prompt()`。与阅读/编辑类详情弹窗用途不同，不必强行合并，但详情弹窗同样应克制分隔线与边框，并使用 `--dialog-bg` / `--dialog-backdrop` / `--dialog-shadow`。
   - 聊天交互参考样本：消息更多菜单 `.msg-menu`、语音长按/右键浮层 `voice-favorite-action.js`（`.voice-favorite-menu`）、底部操作表 `.image-save-menu-overlay` / `.image-save-menu`、底部抽屉 `.toy-edit-sheet`、输入区加号菜单 `.plus-menu`。
+
+### 弹窗与浮层尺寸
+
+弹窗尺寸应根据内容量、阅读需求、操作复杂度和实际可用视口（见[真实设备与显示环境档案](device-display-profile.md)）主动设计，不应机械沿用通用弹窗的默认尺寸。
+
+- 简单确认、短提示及少量选项使用紧凑弹窗。
+- 普通设置及表单使用适中的弹窗。
+- 涉及长文阅读、内容编辑、历史记录、记忆管理等场景时，默认采用宽敞的大型弹窗，必要时使用近全屏布局。
+- 充分利用可用屏幕空间，避免因过于保守的宽高限制（如低矮的固定像素高度上限）导致文字频繁换行、内容拥挤、编辑区域狭小及不必要的内部滚动；长内容优先单层内容区滚动，原生 `<dialog>` 须声明 `max-width: none` 防窄屏白白缩宽，单图展示与多图网格须区分。
+- 兼顾手机外屏、折叠屏展开状态和桌面端（含横屏矮视口与外接大屏竖屏），根据实际视口及内容特征调整布局，同时考虑软键盘弹出后的操作体验（手机 WebView 弹键盘时 `100dvh` 不会缩小，须联动 `visualViewport` / `--ember-app-height` 防遮挡）。
+- 验收时使用具有代表性的真实内容，检查阅读舒适度、编辑空间及操作便利性，不仅检查弹窗能否正常打开。
+
+优先复用现有弹窗组件及 `common.css` `:root` 已有的分层尺寸变量（`--modal-w-confirm`、`--modal-w-form`、`--modal-w-editor`、`--modal-w-reader` / `--modal-w-showcase`、`--modal-max-h`、`--modal-measure`、`--modal-close-size`，已覆盖横屏笔记本、外接大屏竖屏 `(orientation: portrait) and (min-width: 769px) and (min-height: 1000px)` 与手机窄屏）。以上为设计判断原则，不要求为此新建复杂的组件体系或尺寸配置系统。
 
 ---
 
