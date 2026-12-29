@@ -287,6 +287,8 @@ class LifeDiaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await self.service.maybe_run_batch(force=True))
         self.assertIn('上午去打网球了', captured['prompt'])
         self.assertIn('晚上煮了番茄汤', captured['prompt'])
+        self.assertIn('未说地点的记 diet_note', captured['prompt'])
+        self.assertIn('不等于实际装修', captured['prompt'])
 
     async def test_snapshot_reports_path_and_pending_count(self):
         await self.service.enqueue_event(await self.message('a'))
