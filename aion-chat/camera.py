@@ -1826,8 +1826,10 @@ class CameraMonitor:
         inject_app_supervision_context(messages)
 
         _resolve_connor_model = _load_connor_model_resolver()
+        from chatroom import resolve_room_member_model
         cfg = load_chatroom_config()
-        model_key = _resolve_connor_model(cfg.get("connor_model"))
+        room_connor_model = await resolve_room_member_model(room_id, residents.COMPANION)
+        model_key = _resolve_connor_model(room_connor_model or cfg.get("connor_model"))
         core_msg_id = f"cm_{int(time.time() * 1000)}_cr"
         usage_meta = _new_background_meta()
         core_tts = None
@@ -1987,8 +1989,11 @@ class CameraMonitor:
             async with get_db() as db:
                 await scenes.check_room(db, target_room_id, residents.PRIMARY)
             try:
-                from chatroom import load_chatroom_config
-                chatroom_model = (load_chatroom_config().get("aion_model") or "").strip()
+                from chatroom import load_chatroom_config, resolve_room_member_model
+                chatroom_model = (
+                    await resolve_room_member_model(target_room_id, residents.PRIMARY)
+                    or (load_chatroom_config().get("aion_model") or "").strip()
+                )
                 if chatroom_model:
                     model_key = chatroom_model
             except Exception:

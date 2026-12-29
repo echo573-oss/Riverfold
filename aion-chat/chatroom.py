@@ -128,6 +128,20 @@ def save_chatroom_config(data: dict):
         os.replace(temp_path, CHATROOM_CONFIG_PATH)
 
 
+async def resolve_room_member_model(room_id: str | None, member: str) -> str:
+    """读取聊天室成员当前生效的模型覆盖；房间不存在或未单独设置时返回空串。"""
+    rid = (room_id or "").strip()
+    if not rid:
+        return ""
+    try:
+        async with get_db() as db:
+            current = await scenes.roster(db, rid)
+        stint = next((s for s in current.current if s.member == member), None)
+        return (stint.model or "").strip() if stint else ""
+    except Exception:
+        return ""
+
+
 def get_chatroom_names() -> tuple[str, str, str]:
     wb = load_worldbook()
     cfg = load_chatroom_config()

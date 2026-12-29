@@ -656,10 +656,13 @@ class ScheduleManager:
             conv_id = conv["id"]
             model_key = conv["model"] or DEFAULT_MODEL
 
-        # 聊天室来源的闹铃，优先用聊天室配置的 Aion 模型
+        # 聊天室来源的闹铃，优先用当前房间保存的 Aion 模型，再回退全局配置
         if is_chatroom and origin != "connor":
-            from chatroom import load_chatroom_config as _lcc
-            _cr_model = _lcc().get("aion_model", "").strip()
+            from chatroom import load_chatroom_config as _lcc, resolve_room_member_model
+            _cr_model = (
+                await resolve_room_member_model(target_room_id, residents.PRIMARY)
+                or _lcc().get("aion_model", "").strip()
+            )
             if _cr_model:
                 model_key = _cr_model
 
@@ -816,11 +819,15 @@ class ScheduleManager:
         has_error = False
         error_text = None
 
-        # Connor 来源时根据配置的模型调用
+        # Connor 来源时优先用当前房间保存的模型，再回退全局配置
         if origin == "connor":
             _resolve_connor_model, _stream_connor_model, _lcc_cr = _load_connor_stream_runtime()
-
-            _connor_model = _resolve_connor_model(_lcc_cr().get("connor_model"))
+            from chatroom import resolve_room_member_model
+            _room_connor_model = (
+                await resolve_room_member_model(target_room_id, residents.COMPANION)
+                if is_chatroom else ""
+            )
+            _connor_model = _resolve_connor_model(_room_connor_model or _lcc_cr().get("connor_model"))
             debug_model_key = _connor_model
 
             alarm_tts = None
@@ -1005,10 +1012,13 @@ class ScheduleManager:
             conv_id = conv["id"]
             model_key = conv["model"] or DEFAULT_MODEL
 
-        # 聊天室来源的监控，优先用聊天室配置的 Aion 模型
+        # 聊天室来源的监控，优先用当前房间保存的 Aion 模型，再回退全局配置
         if is_chatroom and origin != "connor":
-            from chatroom import load_chatroom_config as _lcc
-            _cr_model = _lcc().get("aion_model", "").strip()
+            from chatroom import load_chatroom_config as _lcc, resolve_room_member_model
+            _cr_model = (
+                await resolve_room_member_model(target_room_id, residents.PRIMARY)
+                or _lcc().get("aion_model", "").strip()
+            )
             if _cr_model:
                 model_key = _cr_model
 
@@ -1169,11 +1179,15 @@ class ScheduleManager:
         has_error = False
         error_text = None
 
-        # Connor 来源时根据配置的模型调用
+        # Connor 来源时优先用当前房间保存的模型，再回退全局配置
         if origin == "connor":
             _resolve_connor_model, _stream_connor_model, _lcc_cr = _load_connor_stream_runtime()
-
-            _connor_model = _resolve_connor_model(_lcc_cr().get("connor_model"))
+            from chatroom import resolve_room_member_model
+            _room_connor_model = (
+                await resolve_room_member_model(target_room_id, residents.COMPANION)
+                if is_chatroom else ""
+            )
+            _connor_model = _resolve_connor_model(_room_connor_model or _lcc_cr().get("connor_model"))
             debug_model_key = _connor_model
 
             monitor_tts = None

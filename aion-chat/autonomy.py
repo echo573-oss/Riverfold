@@ -429,11 +429,18 @@ async def _latest_conversation() -> tuple[str, str] | tuple[None, str]:
     return None, DEFAULT_MODEL
 
 
-async def _aion_model() -> str:
-    target = manager.get_aion_last_active()
-    if target and target.startswith("chatroom:"):
+async def _aion_model(room_id: str | None = None) -> str:
+    active_room_id = (room_id or "").strip()
+    if not active_room_id:
+        target = (manager.get_aion_last_active() or "").strip()
+        if target.startswith("chatroom:"):
+            active_room_id = target.split(":", 1)[1].strip()
+    if active_room_id:
         try:
-            from chatroom import load_chatroom_config
+            from chatroom import load_chatroom_config, resolve_room_member_model
+            model = await resolve_room_member_model(active_room_id, residents.PRIMARY)
+            if model:
+                return model
             model = (load_chatroom_config().get("aion_model") or "").strip()
             if model:
                 return model
@@ -451,6 +458,21 @@ def _connor_model() -> str:
         return "Codex"
 
 
+async def _active_connor_model(room_id: str | None = None) -> str:
+    active_room_id = (room_id or "").strip()
+    if not active_room_id:
+        active_room_id = (manager.get_connor_last_active() or "").strip() or (await _latest_connor_room_id() or "")
+    if active_room_id:
+        try:
+            from chatroom import resolve_room_member_model
+            model = await resolve_room_member_model(active_room_id, residents.COMPANION)
+            if model:
+                return model
+        except Exception:
+            pass
+    return _connor_model()
+
+
 async def _collect(aiter) -> str:
     full = ""
     async for chunk in aiter:
@@ -465,7 +487,7 @@ async def resolve_actor_model(actor: str) -> str:
     residents.require_actor(actor)
     if actor == residents.COMPANION:
         from routes.chatroom import _resolve_connor_model
-        return _resolve_connor_model(_connor_model())
+        return _resolve_connor_model(await _active_connor_model())
     return resolve_model_key(await _aion_model())
 
 
@@ -475,7 +497,7 @@ async def _call_actor(actor: str, messages: list[dict], *, model_key: str | None
     meta = {"_source": f"autonomy:{actor}", "_ephemeral_session": True}
     if actor == "connor":
         from routes.chatroom import _stream_connor_model
-        return await _collect(_stream_connor_model(messages, model_key or _connor_model(), meta))
+        return await _collect(_stream_connor_model(messages, model_key or await _active_connor_model(), meta))
     return await _collect(stream_ai(messages, model_key or await _aion_model(), meta))
 
 
@@ -1590,9 +1612,9 @@ async def _send_autonomy_group_message(
         queue: asyncio.Queue = asyncio.Queue()
         context_limit = room.get("context_minutes", 30) if room else 30
         if target == "aion":
-            await _reply_aion(room_id, msgs, context_limit, message, await _aion_model(), queue)
+            await _reply_aion(room_id, msgs, context_limit, message, await _aion_model(room_id), queue)
         else:
-            await _reply_connor(room_id, msgs, context_limit, message, queue, connor_model_key=_connor_model())
+            await _reply_connor(room_id, msgs, context_limit, message, queue, connor_model_key=await _active_connor_model(room_id))
     except WakeDeliverySkipped:
         # 第一条已经发出，不把整个行动误报为未执行。
         reply_interrupted = True

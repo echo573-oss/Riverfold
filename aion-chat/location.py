@@ -1449,8 +1449,11 @@ async def _call_core_location(
     target_room_id = (target.get("room_id") or None) if is_chatroom else None
     if is_chatroom:
         try:
-            from chatroom import load_chatroom_config
-            chatroom_model = (load_chatroom_config().get("aion_model") or "").strip()
+            from chatroom import load_chatroom_config, resolve_room_member_model
+            chatroom_model = (
+                await resolve_room_member_model(target_room_id, residents.PRIMARY)
+                or (load_chatroom_config().get("aion_model") or "").strip()
+            )
             if chatroom_model:
                 model_key = chatroom_model
         except Exception:
