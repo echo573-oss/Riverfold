@@ -35,6 +35,36 @@
     node(el,'h2',title);
     return el;
   }
+  // 五页只改强调墨色，正文、纸色和运动图例独立。
+  const inkKey='riverfold_daybook_ink';
+  const inks=[
+    ['赭红','#915340','#e3a890'], ['松绿','#426453','#a5ceb5'], ['黛蓝','#425d7c','#aac6e6'],
+    ['梅紫','#735475','#d5b4d7'], ['秋茶','#80602e','#dfc18a'], ['青碧','#32686b','#92ccca']
+  ];
+  function applyInk(name) {
+    const selected=inks.find(row=>row[0]===name)||inks[0];
+    document.documentElement.style.setProperty('--ink-light',selected[1]);
+    document.documentElement.style.setProperty('--ink-dark',selected[2]);
+    for (const b of $('#inks').children) b.setAttribute('aria-pressed',String(b.textContent===selected[0]));
+  }
+  for (const [name,light,dark] of inks) {
+    const b=button($('#inks'),name,()=>{
+      applyInk(name);
+      try { localStorage.setItem(inkKey,name); }
+      catch { showToast('墨色仅在本次打开时生效'); }
+    });
+    b.style.setProperty('--ink-light',light);
+    b.style.setProperty('--ink-dark',dark);
+  }
+  let savedInk;
+  try { savedInk=localStorage.getItem(inkKey); } catch { savedInk=null; }
+  applyInk(savedInk);
+  $('#ink').onclick=()=>{
+    const palette=$('#inks');
+    palette.hidden=!palette.hidden;
+    $('#ink').setAttribute('aria-expanded',String(!palette.hidden));
+    if (!palette.hidden) palette.scrollIntoView({block:'nearest'});
+  };
   const records = key => days[key]?.fields || {};
   const open = key => navigate('day',dateOf(key));
   const showPicker = visible => {

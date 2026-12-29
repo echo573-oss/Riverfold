@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="/static/common.css?v=20261228-fe87c0">
 <link rel="stylesheet" href="/static/aion-dialog.css?v=20261228-a0920d">
 <script src="/static/theme.js?v=20261228-69faf6"></script>
-<link rel="stylesheet" href="/static/daybook.css?v=20261229-ed7f74">
+<link rel="stylesheet" href="/static/daybook.css?v=20261229-d9b1a4">
 </head>
 <body>
 <main>
@@ -26,10 +26,14 @@
     <button id="today">今天</button>
   </div>
   <article></article>
-  <footer><button id="back">返回</button></footer>
+  <footer>
+    <button id="ink" aria-controls="inks" aria-expanded="false">墨色</button>
+    <button id="back">返回</button>
+  </footer>
+  <div id="inks" role="group" aria-label="手账强调色" hidden></div>
 </main>
 <script src="/static/common.js?v=20261228-6a48c5"></script>
 <script src="/static/aion-dialog.js?v=20261203-ce9f07"></script>
-<script src="/static/daybook.js?v=20261229-0d7008"></script>
+<script src="/static/daybook.js?v=20261229-7ed18b"></script>
 </body>
 </html>

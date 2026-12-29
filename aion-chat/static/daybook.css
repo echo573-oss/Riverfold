@@ -1,7 +1,7 @@
 @font-face{font-family:Zhuque;src:url(snow/zhuque-regular.woff2) format("woff2");font-display:swap}
 @font-face{font-family:Numerals;src:url(letter/song.woff2) format("woff2");font-display:swap}
-:root{--sheet:#fcfaf5;--print:#392f28;--rubric:#915340;font-size:clamp(18px,4.7vw,20px)}
-:root[data-theme="dark"]{--sheet:#231f1c;--print:#f0e7da;--rubric:#e3a890;color-scheme:dark}
+:root{--sheet:#fcfaf5;--print:#392f28;--rubric:var(--ink-light,#915340);font-size:clamp(18px,4.7vw,20px)}
+:root[data-theme="dark"]{--sheet:#231f1c;--print:#f0e7da;--rubric:var(--ink-dark,#e3a890);color-scheme:dark}
 html,body{height:auto;min-height:100%;background:var(--sheet)}
 /* 外壳安全区取叠加纸纹后的主色，不取纸纹下方的底墨。 */
 body{--aion-safe-bg:#f6f4ef}
@@ -107,3 +107,9 @@ form .tools:not(:last-child){position:static;color:var(--print)}
 form button[aria-pressed="true"]::before{content:"✓ "}
 .grid .selected small{font-weight:400}
 @media(max-width:400px){.grid small{font-size:.73rem}}
+
+#inks{display:grid;grid-template-columns:repeat(3,1fr);max-width:19rem;margin:.25rem auto 0;scroll-margin-bottom:max(24px,env(safe-area-inset-bottom))}
+#inks button{display:flex;align-items:center;justify-content:center;gap:.5em;font-size:.88rem;color:var(--print)}
+#inks button::before{content:"";width:.86em;height:.86em;border-radius:50%;background:var(--ink-light)}
+:root[data-theme="dark"] #inks button::before{background:var(--ink-dark)}
+#inks [aria-pressed="true"]::before{outline:1px solid var(--rubric);outline-offset:3px}

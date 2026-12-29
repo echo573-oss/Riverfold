@@ -44,6 +44,21 @@ const url='http://127.0.0.1:18746';
         assert.equal(await control.evaluate(e=>getComputedStyle(e).opacity),'0');
         await page.evaluate(()=>window.scrollTo(0,document.body.scrollHeight));
         await shot('controls');
+        const inkColors=()=>page.evaluate(()=>['article h2','article p'].map(s=>getComputedStyle(document.querySelector(s)).color));
+        const original=await inkColors();
+        await click('墨色');
+        await click('松绿');
+        const chosen=await inkColors();
+        assert.notEqual(chosen[0],original[0]);
+        assert.equal(chosen[1],original[1]);
+        await shot('ink');
+        await page.reload();
+        await page.waitForSelector('.status .toggle-slider');
+        assert.deepEqual(await inkColors(),chosen);
+        await click('墨色');
+        await click('赭红');
+        assert.deepEqual(await inkColors(),original);
+        await click('墨色');
         if (name==='phone' && theme==='light') {
           const initial=await control.isChecked();
           for (const enabled of [!initial,initial]) {
