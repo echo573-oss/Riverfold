@@ -7,8 +7,31 @@ import life_diary_format as fmt
 
 SPORTS = ('普拉提', '瑜伽', '力量训练', '综合体能', '网球', '其他')
 FIELDS = (*fmt.ALLOWED_FIELDS, *fmt.WRITABLE_BLOCKS)
+SINGLE_LINE_FIELDS = (*fmt.ALLOWED_FIELDS, '完成')
+PERIOD_MAX_SPAN_DAYS = 14
 PERIOD = re.compile(r' <!-- period:(start|end):(\d{4}-\d\d-\d\d) -->')
 SOURCE = re.compile(r' <!-- source:[^<>\r\n]+ -->$')
+
+
+def normalize_items(key, items):
+    out = []
+    single = key in SINGLE_LINE_FIELDS
+    for raw in items:
+        if single:
+            for line in raw.splitlines():
+                if line.strip():
+                    out.append(line.strip())
+        else:
+            para = []
+            for line in raw.splitlines():
+                if line.strip():
+                    para.append(line)
+                elif para:
+                    out.append('\n'.join(para))
+                    para = []
+            if para:
+                out.append('\n'.join(para))
+    return out
 
 
 def revision(text):
@@ -72,10 +95,13 @@ def update(text, day, changes):
     lines = (text or fmt.new_document(day, {}, [])).lstrip('\ufeff').splitlines()
     if not lines or lines[0] != '---':
         lines = ['---', 'date: ' + day, '---', '', *lines]
+    normalized = {}
     for key, items in changes.items():
         if key not in FIELDS or not isinstance(items, list) or not all(
                 isinstance(i, str) and i.strip() and len(i) <= 50000 and '\x00' not in i for i in items):
             raise ValueError('栏目内容不正确')
+        items = normalize_items(key, items)
+        normalized[key] = items
         if original[key] == items:
             continue
         if key in fmt.ALLOWED_FIELDS or key == '外出就餐':
@@ -104,7 +130,7 @@ def update(text, day, changes):
                 fmt._append_item(block, style, item)
             lines[insert:insert] = ([''] if insert and lines[insert-1] else []) + fmt.render_callout(block)
     result = '\n'.join(lines).rstrip('\n') + '\n'
-    if parse(result, day)['fields'] != {**original, **changes}:
+    if parse(result, day)['fields'] != {**original, **normalized}:
         raise ValueError('无法无损保存，请检查换行或原文件格式')
     return result
 
@@ -114,7 +140,7 @@ def append(text, day, fields, blocks):
     changes = {}
     for key, values in [*fields.items(), *((b['kind'], [b['text']]) for b in blocks)]:
         merged = changes.setdefault(key, current[key].copy())
-        for item in values:
+        for item in normalize_items(key, values):
             if item not in merged:
                 merged.append(item)
     return update(text, day, changes)
@@ -178,6 +204,8 @@ def read_range(start, end, root, steward_root, *, calendar=True):
     for day, event in sorted(events, key=lambda pair: (pair[0], pair[1] == 'end')):
         if event == 'start':
             opened = day
+        elif opened and (date.fromisoformat(day) - date.fromisoformat(opened)).days > PERIOD_MAX_SPAN_DAYS:
+            opened = None
         cursor = date.fromisoformat(max(start, opened or day))
         while cursor.isoformat() <= min(end, day):
             result.setdefault(cursor.isoformat(), {})['period'] = 'steward'

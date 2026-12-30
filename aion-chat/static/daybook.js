@@ -201,7 +201,7 @@
       input.value=original.join(lines?'\n':'\n\n');
       if (lines) input.placeholder='每行一项';
       const before=input.value;
-      readers[name]=()=>input.value===before?original:input.value.split(lines?/\n/:/\n{2,}/).map(x=>x.trim()).filter(Boolean);
+      readers[name]=()=>input.value===before?original:input.value.split(lines?/\r?\n/:/\r?\n(?:\s*\r?\n)+/).map(x=>x.trim()).filter(Boolean);
     }
     form.oninput=()=>{dirty=true;};
     const notice=node(form,'div',null,'status');

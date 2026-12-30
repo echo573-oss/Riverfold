@@ -549,6 +549,209 @@ class LifeDiaryTests(unittest.IsolatedAsyncioTestCase):
             stage(self.root, self.root.parent/'broken')
         self.assertFalse((self.root.parent/'broken/verified.json').exists())
 
+    async def test_multiline_blocks_normalize_across_extraction_cached_replay_and_edit(self):
+        import json
+        from routes.life_diary import edit, Edit
+        import daybook
+
+        today = datetime.now().date()
+        yesterday = today - timedelta(days=1)
+        hist = self.diary_path(str(yesterday))
+        hist.parent.mkdir(parents=True, exist_ok=True)
+        hist.write_text(
+            '---\n'
+            f'date: {yesterday}\n'
+            'mood: 8\n'
+            'lunar: 冬月十一\n'
+            'period_phase: 经期\n'
+            '---\n\n'
+            '> [!success] ✅ 完成\n>\n> 1. 收拾厨房\n\n'
+            '> [!note] 🔄 自由记录\n>\n> 原有手记\n\n'
+            '## 📷 今日图片\n\n'
+            '![[winter.jpg]]\n\n'
+            '这是一段手写正文。\n',
+            'utf8',
+        )
+
+        # 1) 旧缓存重放：预置未分段的多行 model_output，且第 2 天首次落盘中断后再续跑，不重调模型、不丢内容、不重复写入。
+        await self.service.enqueue_event(await self.message('legacy_plan', text='昨天收拾了厨房也洗了衣服，今天散步看书'))
+        legacy_cached = json.dumps({
+            'sources': {'U1': 'private:legacy_plan'},
+            'days': [
+                {
+                    'date': str(yesterday),
+                    'date_inferred': True,
+                    'fields': {'today_keywords': ['冬阳\n红茶']},
+                    'blocks': [
+                        {'kind': '完成', 'text': '收拾厨房\r\n洗衣服'},
+                        {'kind': '自由记录', 'text': '上午去公园散步。\r\n   \r\n下午在家看书。'},
+                    ],
+                    'sources': ['U1'],
+                },
+                {
+                    'date': str(today),
+                    'date_inferred': False,
+                    'fields': {},
+                    'blocks': [{'kind': '小开心', 'text': '晒到了太阳\n\n喝了热可可'}],
+                    'sources': ['U1'],
+                },
+            ],
+        }, ensure_ascii=False)
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE life_diary_jobs SET status='failed', attempts=2, next_attempt_at=0, model_output=? "
+                "WHERE source_id='private:legacy_plan'",
+                (legacy_cached,),
+            )
+            await db.commit()
+
+        real_write = self.service._write_diary
+        fail_second = True
+
+        async def interrupt_once(day, *args, **kwargs):
+            nonlocal fail_second
+            if fail_second and day['date'] == str(today):
+                fail_second = False
+                raise OSError('模拟跨日写盘中断')
+            return await real_write(day, *args, **kwargs)
+
+        with patch.object(self.service, '_write_diary', interrupt_once):
+            await self.service.run_batch()
+        async with self.connect() as db:
+            await db.execute("UPDATE life_diary_jobs SET next_attempt_at=0 WHERE source_id='private:legacy_plan'")
+            await db.commit()
+        await self.service.run_batch()
+        self.assertEqual(self.model_mock.await_count, 0)
+
+        async with self.connect() as db:
+            status, mo = await (await db.execute(
+                "SELECT status, model_output FROM life_diary_jobs WHERE source_id='private:legacy_plan'"
+            )).fetchone()
+            frag_rows = await (await db.execute(
+                "SELECT diary_date, field_key, value FROM life_diary_fragments ORDER BY id"
+            )).fetchall()
+        self.assertEqual((status, mo), ('done', ''))
+        self.assertIn((str(yesterday), 'block:完成', '洗衣服'), frag_rows)
+        self.assertIn((str(yesterday), 'block:自由记录', '上午去公园散步。'), frag_rows)
+        self.assertIn((str(yesterday), 'block:自由记录', '下午在家看书。'), frag_rows)
+        self.assertIn((str(today), 'block:小开心', '晒到了太阳'), frag_rows)
+        self.assertIn((str(today), 'block:小开心', '喝了热可可'), frag_rows)
+
+        y_raw = hist.read_text('utf8')
+        for preserved in ('mood: 8', 'lunar: 冬月十一', 'period_phase: 经期', '![[winter.jpg]]', '这是一段手写正文。'):
+            self.assertIn(preserved, y_raw)
+        self.assertEqual(y_raw.count('收拾厨房'), 1)
+        y_parsed = daybook.parse(y_raw, str(yesterday))
+        self.assertEqual(y_parsed['fields']['today_keywords'], ['冬阳', '红茶'])
+        self.assertEqual(y_parsed['fields']['完成'], ['收拾厨房', '洗衣服'])
+        self.assertEqual(y_parsed['fields']['自由记录'], ['原有手记', '上午去公园散步。', '下午在家看书。'])
+        self.assertEqual(y_parsed['period'], 'legacy')
+
+        # 2) 新提炼结果与手动编辑走同一分段语义，且保留无损校验。
+        await self.service.enqueue_event(await self.message('fresh_ml', text='今天整理了书架并浇了花'))
+        self.set_model({'days': [{
+            'date': str(today),
+            'fields': {'diet_note': ['番茄汤\n烤红薯']},
+            'blocks': [{'kind': '完成', 'text': '整理书架\n给植物浇水'},
+                       {'kind': 'lesson', 'text': '早点休息\n \n少刷手机'}],
+            'sources': ['U1'],
+        }]})
+        self.assertTrue(await self.service.maybe_run_batch(force=True))
+        t_parsed = daybook.parse(self.diary_path(str(today)).read_text('utf8'), str(today))
+        self.assertEqual(t_parsed['fields']['diet_note'], ['番茄汤', '烤红薯'])
+        self.assertEqual(t_parsed['fields']['完成'], ['整理书架', '给植物浇水'])
+        self.assertEqual(t_parsed['fields']['lesson'], ['早点休息', '少刷手机'])
+        self.assertEqual(t_parsed['fields']['小开心'], ['晒到了太阳', '喝了热可可'])
+
+        await edit(today, Edit(
+            revision=t_parsed['revision'],
+            changes={
+                '完成': ['整理书架\r\n给植物浇水\r\n擦桌子'],
+                '自由记录': ['第一段第一行\n第一段第二行\r\n   \r\n第二段内容'],
+            },
+        ))
+        edited = daybook.parse(self.diary_path(str(today)).read_text('utf8'), str(today))
+        self.assertEqual(edited['fields']['完成'], ['整理书架', '给植物浇水', '擦桌子'])
+        self.assertEqual(edited['fields']['自由记录'], ['第一段第一行\n第一段第二行', '第二段内容'])
+        # 注入伪造 Callout 头仍必须被无损回读校验拦截。
+        with self.assertRaisesRegex(ValueError, '无法无损保存'):
+            daybook.update('', str(today), {'自由记录': ['[!note] 🔄 自由记录']})
+
+    async def test_period_pairing_caps_at_14_days_without_guessing(self):
+        import steward
+        import daybook
+
+        with patch.object(steward, 'actor', return_value='helper'):
+            async def record(day, content):
+                job = dict(message_id=day, source_id=day, content=content,
+                           result={}, source_ts=datetime.fromisoformat(day).timestamp())
+                self.assertEqual(await steward.write_fact(job, content), 'written')
+
+            # 1 月只记开始漏记结束，2 月漏记开始只记结束（相隔 33 天 > 14 天）：只标各自明确记录的那一天。
+            await record('2026-01-05', '今天月经开始了')
+            await record('2026-02-07', '今天月经结束了')
+            # 3 月相隔 14 天以内（含 14 天边界 03-01..03-15）正常闭合配对。
+            await record('2026-03-01', '今天月经开始了')
+            await record('2026-03-15', '今天月经结束了')
+
+            annual = daybook.read_range('2026-01-01', '2026-12-31', self.root, steward.transaction_root())
+            marked = sorted(d for d, info in annual.items() if info.get('period') == 'steward')
+            expected_march = [f'2026-03-{d:02d}' for d in range(1, 16)]
+            self.assertEqual(marked, ['2026-01-05', '2026-02-07', *expected_march])
+
+    async def test_due_retries_run_before_daily_moment_while_fresh_messages_wait(self):
+        morning = datetime(2026, 12, 30, 10, 0).timestamp()
+        evening = datetime(2026, 12, 30, 21, 0).timestamp()
+        today = '2026-12-30'
+
+        for mid in ('fresh', 'short_due', 'short_future', 'failed_due'):
+            await self.service.enqueue_event(await self.message(mid, text='消息_' + mid, ts=morning - 600))
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE life_diary_jobs SET attempts=1, next_attempt_at=? WHERE message_id='short_due'",
+                (morning - 10,),
+            )
+            await db.execute(
+                "UPDATE life_diary_jobs SET attempts=1, next_attempt_at=? WHERE message_id='short_future'",
+                (morning + 3600,),
+            )
+            await db.execute(
+                "UPDATE life_diary_jobs SET status='failed', attempts=3, next_attempt_at=? WHERE message_id='failed_due'",
+                (morning - 3600,),
+            )
+            await db.commit()
+
+        seen_prompts = []
+
+        async def fake_model(prompt):
+            seen_prompts.append(prompt.split('【本次消息】')[-1])
+            return {'days': []}
+
+        with patch.object(self.service, '_call_model', fake_model), \
+             patch.object(self.service.time, 'time', return_value=morning):
+            self.assertTrue(await self.service.maybe_run_batch())
+            self.assertTrue(await self.service.maybe_run_batch())
+            self.assertFalse(await self.service.maybe_run_batch())
+
+        self.assertEqual(len(seen_prompts), 2)
+        self.assertIn('消息_short_due', seen_prompts[0])
+        self.assertNotIn('消息_fresh', seen_prompts[0])
+        self.assertNotIn('消息_short_future', seen_prompts[0])
+        self.assertIn('消息_failed_due', seen_prompts[1])
+        self.assertEqual(await self.service._get_state('last_daily_run'), '')
+
+        # 到达 21:00 后，新消息与到期的重试照常在每日窗口执行。
+        with patch.object(self.service, '_call_model', fake_model), \
+             patch.object(self.service.time, 'time', return_value=evening):
+            self.assertTrue(await self.service.maybe_run_batch())
+            self.assertTrue(await self.service.maybe_run_batch())
+            self.assertFalse(await self.service.maybe_run_batch())
+
+        self.assertEqual(len(seen_prompts), 4)
+        self.assertIn('消息_fresh', seen_prompts[2])
+        self.assertIn('消息_short_future', seen_prompts[3])
+        self.assertEqual(await self.service._get_state('last_daily_run'), today)
+
 
 if __name__ == '__main__':
     unittest.main()

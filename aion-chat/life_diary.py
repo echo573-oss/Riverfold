@@ -209,7 +209,7 @@ async def _pending_jobs(*, retries_only=False) -> list[dict]:
         rows = await (await db.execute(
             "SELECT * FROM life_diary_jobs WHERE scope IN ('private','chatroom') "
             "AND status IN ('pending','failed') AND attempts<? AND next_attempt_at<=? "
-            "AND (?=0 OR attempts>0 OR status='failed') "
+            "AND (?=0 OR attempts>0 OR status='failed' OR model_output!='') "
             "ORDER BY status='failed',attempts>0,source_ts,source_id LIMIT ?",
             (MAX_ATTEMPTS, time.time(), int(retries_only), BATCH_LIMIT))).fetchall()
     if not rows:
@@ -247,9 +247,6 @@ async def maybe_run_batch(*, force: bool = False) -> bool:
         return False
     async with _processing:
         now = time.time()
-        local = datetime.fromtimestamp(now)
-        if not force and (local.hour, local.minute) < _daily_moment():
-            return False
         return await _run_batch(retries_only=not force and not await _daily_due(now))
 
 
@@ -378,6 +375,36 @@ def _coerce_field(spec: str, value):
     return text[:120] or None
 
 
+def _normalize_day_content(raw_fields, raw_blocks, *, check_block_limit: bool) -> tuple[dict, list[dict]]:
+    fields: dict = {}
+    if isinstance(raw_fields, dict):
+        for key, value in raw_fields.items():
+            spec = ALLOWED_FIELDS.get(key)
+            if not spec:
+                continue
+            coerced = _coerce_field(spec, value)
+            if coerced is not None and spec == 'list':
+                coerced = daybook.normalize_items(key, coerced)[:8] or None
+            if key == 'exercise_type' and coerced:
+                coerced = list(dict.fromkeys(v if v in daybook.SPORTS else '其他' for v in coerced))
+            if coerced is not None:
+                fields[key] = coerced
+    blocks: list[dict] = []
+    if isinstance(raw_blocks, list):
+        for block in raw_blocks:
+            if not isinstance(block, dict):
+                continue
+            kind = str(block.get('kind') or '').strip()
+            raw_text = str(block.get('text') or '').strip()
+            if kind not in WRITABLE_BLOCKS or not raw_text:
+                continue
+            if check_block_limit and len(raw_text) > MAX_BLOCK_CHARS:
+                continue
+            for text in daybook.normalize_items(kind, [raw_text]):
+                blocks.append({'kind': kind, 'text': text})
+    return fields, blocks
+
+
 def _normalize_days(parsed: dict, sources: dict) -> list[dict]:
     days: list[dict] = []
     raw_days = parsed.get('days')
@@ -396,29 +423,7 @@ def _normalize_days(parsed: dict, sources: dict) -> list[dict]:
             continue
         if day > today or day < today - timedelta(days=730):
             continue
-        fields: dict = {}
-        raw_fields = item.get('fields')
-        if isinstance(raw_fields, dict):
-            for key, value in raw_fields.items():
-                spec = ALLOWED_FIELDS.get(key)
-                if not spec:
-                    continue
-                coerced = _coerce_field(spec, value)
-                if key == 'exercise_type' and coerced:
-                    coerced = list(dict.fromkeys(v if v in daybook.SPORTS else '其他' for v in coerced))
-                if coerced is not None:
-                    fields[key] = coerced
-        blocks: list[dict] = []
-        raw_blocks = item.get('blocks')
-        if isinstance(raw_blocks, list):
-            for block in raw_blocks:
-                if not isinstance(block, dict):
-                    continue
-                kind = str(block.get('kind') or '').strip()
-                text = str(block.get('text') or '').strip()
-                if kind not in WRITABLE_BLOCKS or not text or len(text) > MAX_BLOCK_CHARS:
-                    continue
-                blocks.append({'kind': kind, 'text': text})
+        fields, blocks = _normalize_day_content(item.get('fields'), item.get('blocks'), check_block_limit=True)
         refs = [ref for ref in (item.get('sources') or []) if isinstance(ref, str) and ref in sources]
         if not refs or (not fields and not blocks):
             continue
@@ -559,6 +564,12 @@ async def _run_batch(*, retries_only=False) -> bool:
                                          [(j['source_id'],) for j in jobs])
                     await db.commit()
                 return False
+            replayed = []
+            for d in days:
+                fields, blocks = _normalize_day_content(d.get('fields'), d.get('blocks'), check_block_limit=False)
+                if fields or blocks:
+                    replayed.append({**d, 'fields': fields, 'blocks': blocks})
+            days = replayed
         else:
             prompt = extraction_prompt(_user_name(), messages, context, _existing_diary(dates))
             try:
