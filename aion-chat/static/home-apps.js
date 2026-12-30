@@ -37,6 +37,7 @@ window.AION_HOME_APPS = [
   { id: 'health',   name: '健康',     icon: '/public/home-icons-v4/health.svg', url: '/health' },
   { id: 'kitchen', name: '小厨房', icon: '/public/kitchen-icon.svg?v=20261102-3', url: '/kitchen' },
   { id: 'reading',  name: '书房',     icon: '/public/home-icons-v4/reading.svg',   url: '/study' },
+  { id: 'cellar',   name: '不知归',   icon: '/cellar-assets/cellar-icon.svg',      url: '/cellar' },
   { id: 'gift', name: '爱的印记', icon: '/public/home-icons-v4/gift.svg', url: '/gift' },
   { id: 'fund', name: '奥罗斯财团', icon: '/public/home-icons-v4/fund.svg', url: '/fund' },
   { id: 'playground', name: '娱乐室', icon: '/public/home-icons-v4/playground.svg', url: '/playground' },

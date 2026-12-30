@@ -53,16 +53,32 @@ async def source_audiences(db, source_ids, *, user_only=True):
     # 成员表还没建的旧库：每个房间都是默认名单（原两人在场、没有别人）。
     presence = (f'{scenes.present_sql(residents.PRIMARY)},{scenes.present_sql(residents.COMPANION)},'
                 f'{scenes.outsider_present_sql()}' if await scenes.has_members(db) else '1,1,0')
+    msg_has_att = "attachments" in {
+        r[1] for r in await (await db.execute("PRAGMA table_info(messages)")).fetchall()
+    }
+    cr_has_att = "attachments" in {
+        r[1] for r in await (await db.execute("PRAGMA table_info(chatroom_messages)")).fetchall()
+    }
     for scope, values in ids.items():
         mids = sorted(values)
         for start in range(0, len(mids), 400):
             chunk = mids[start:start+400]
             placeholders = ','.join('?' for _ in chunk)
             if scope == 'private':
-                clause = " AND role='user'" if user_only else " AND role IN ('user','assistant')"
+                if user_only:
+                    clause = " AND role='user'"
+                elif msg_has_att:
+                    clause = " AND (role IN ('user','assistant') OR (role='system' AND (attachments LIKE '%\"cellar_session_open\"%' OR attachments LIKE '%\"cellar_session_close\"%')))"
+                else:
+                    clause = " AND role IN ('user','assistant')"
                 sql = f'SELECT id FROM messages WHERE id IN ({placeholders})' + clause
             else:
-                clause = " AND m.sender='user'" if user_only else " AND m.sender IN ('user','aion','connor')"
+                if user_only:
+                    clause = " AND m.sender='user'"
+                elif cr_has_att:
+                    clause = " AND (m.sender IN ('user','aion','connor') OR (m.sender='system' AND (m.attachments LIKE '%\"cellar_session_open\"%' OR m.attachments LIKE '%\"cellar_session_close\"%')))"
+                else:
+                    clause = " AND m.sender IN ('user','aion','connor')"
                 sql = (f'SELECT m.id,r.type,{presence} '
                        'FROM chatroom_messages m JOIN chatroom_rooms r ON r.id=m.room_id '
                        f'WHERE m.id IN ({placeholders})' + clause)

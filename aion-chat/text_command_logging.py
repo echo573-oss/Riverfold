@@ -47,6 +47,8 @@ _GAME_CMD_RE = re.compile(r"\[小游戏[：:]\s*([^\]]+)\]")
 _TOY_CMD_RE = re.compile(r"\[TOY[：:]\s*([^\]]+)\]", re.IGNORECASE)
 _PET_CMD_RE = re.compile(r"\[PET[：:]\s*([^\]]+)\]", re.IGNORECASE)
 _WHISPER_CMD_RE = re.compile(r"\[私聊[：:]\s*([\s\S]*?)\]")
+_CELLAR_ACTION_CMD_RE = re.compile(r"\[\s*CELLAR\s*[：:]\s*([^\]]+)\]", re.IGNORECASE)
+_CELLAR_PROFILE_CMD_RE = re.compile(r"\[\s*CELLAR_PROFILE_UPDATE\s*\]([\s\S]*?)\[\s*/\s*CELLAR_PROFILE_UPDATE\s*\]", re.IGNORECASE)
 _VIDEO_CALL_RE = re.compile(re.escape("[视频电话]"))
 
 _ASYNC_TOOLS = frozenset({
@@ -104,6 +106,8 @@ def _spec_entries() -> list[tuple[str, str, re.Pattern, Any]]:
         ("pet", "pet_command", _PET_CMD_RE, lambda m: {"action": m.group(1).strip()}),
         ("transfer", "wallet_transfer", _TRANSFER_CMD_RE, lambda m: {"recipient": m.group(1) or "user", "amount": m.group(2)}),
         ("private_whisper", "private_whisper", _WHISPER_CMD_RE, lambda m: {"content": m.group(1).strip()}),
+        ("cellar_action", "cellar_action", _CELLAR_ACTION_CMD_RE, lambda m: {"spec": m.group(1).strip()}),
+        ("cellar_profile_update", "cellar_profile_update", _CELLAR_PROFILE_CMD_RE, lambda m: {"payload_len": len(m.group(1).strip())}),
     ]
 
 
@@ -196,6 +200,7 @@ def finalize_text_command_records(
     lounge_visits: list[dict] | None = None,
     saved_memories: list[dict] | None = None,
     supervision_command: dict | None = None,
+    cellar_results: list[dict] | None = None,
     has_error: bool = False,
     finished_at: float | None = None,
 ) -> list[dict]:
@@ -205,6 +210,16 @@ def finalize_text_command_records(
     luckin_idx = 0
     memory_idx = 0
     lounge_idx = 0
+    cellar_action_results = [
+        r for r in (cellar_results or [])
+        if isinstance(r, dict) and r.get("tool_name") != "cellar_profile_update"
+    ]
+    cellar_profile_results = [
+        r for r in (cellar_results or [])
+        if isinstance(r, dict) and r.get("tool_name") == "cellar_profile_update"
+    ]
+    cellar_action_idx = 0
+    cellar_profile_idx = 0
 
     for item in records:
         rec = dict(item)
@@ -258,6 +273,28 @@ def finalize_text_command_records(
                 else:
                     rec["status"] = "skipped"
                     rec["result"] = "未产生监督指令"
+            elif tool_name == "cellar_action":
+                entry = cellar_action_results[cellar_action_idx] if cellar_action_idx < len(cellar_action_results) else None
+                cellar_action_idx += 1
+                if isinstance(entry, dict):
+                    rec["status"] = "success" if entry.get("ok") else "error"
+                    rec["result"] = entry
+                    if not entry.get("ok"):
+                        rec["error"] = str(entry.get("error") or "酒窖动作未执行")
+                else:
+                    rec["status"] = "skipped"
+                    rec["result"] = "酒窖未启用或未执行"
+            elif tool_name == "cellar_profile_update":
+                entry = cellar_profile_results[cellar_profile_idx] if cellar_profile_idx < len(cellar_profile_results) else None
+                cellar_profile_idx += 1
+                if isinstance(entry, dict):
+                    rec["status"] = "success" if entry.get("ok") else "error"
+                    rec["result"] = entry
+                    if not entry.get("ok"):
+                        rec["error"] = str(entry.get("error") or "酒窖醉态设定未保存")
+                else:
+                    rec["status"] = "skipped"
+                    rec["result"] = "酒窖未启用或未执行"
             else:
                 rec["status"] = "error" if has_error else "success"
                 if rec.get("result") is None:

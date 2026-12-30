@@ -434,28 +434,35 @@ async def _fetch_source_rows_by_ids(source_ids: list[str], user_name: str, ai_na
             prefix, raw_id = source_id.split(":", 1)
             if prefix == "private":
                 cur = await db.execute(
-                    "SELECT id, role, content, created_at FROM messages WHERE id=? AND role IN ('user','assistant')",
+                    "SELECT id, role, content, created_at FROM messages WHERE id=? "
+                    "AND role IN ('user','assistant','system')",
                     (raw_id,),
                 )
                 row = await cur.fetchone()
-                if row:
+                if row and (row["role"] != "system" or source_id in await memory_store.cellar_event_source_ids(db, [source_id])):
                     rows.append({
                         "id": f"private:{row['id']}",
-                        "name": user_name if row["role"] == "user" else ai_name,
+                        "name": (
+                            memory_store.CELLAR_EVENT_SOURCE_NAME if row["role"] == "system"
+                            else user_name if row["role"] == "user" else ai_name
+                        ),
                         "content": row["content"],
                         "created_at": row["created_at"],
                     })
             elif prefix == "chatroom":
                 cur = await db.execute(
-                    "SELECT id, sender, content, created_at FROM chatroom_messages m WHERE id=? AND sender != 'system' "
+                    "SELECT id, sender, content, created_at FROM chatroom_messages m WHERE id=? "
                     f"AND {scenes.source_filter(residents.PRIMARY)}",
                     (raw_id,),
                 )
                 row = await cur.fetchone()
-                if row:
+                if row and (row["sender"] != "system" or source_id in await memory_store.cellar_event_source_ids(db, [source_id])):
                     rows.append({
                         "id": f"chatroom:{row['id']}",
-                        "name": residents.display_name(row["sender"], chat_name_map),
+                        "name": (
+                            memory_store.CELLAR_EVENT_SOURCE_NAME if row["sender"] == "system"
+                            else residents.display_name(row["sender"], chat_name_map)
+                        ),
                         "content": row["content"],
                         "created_at": row["created_at"],
                     })
@@ -2073,35 +2080,71 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False, force
         covered_ids = set()
         digest_window_last_ts = anchor_ts
 
+        try:
+            from cellar import is_memory_eligible_cellar_message
+        except Exception:
+            def is_memory_eligible_cellar_message(_raw) -> bool:
+                return False
+
         async with get_db() as db:
             db.row_factory = aiosqlite.Row
+            cr_cols = {
+                r[1] for r in await (await db.execute("PRAGMA table_info(chatroom_messages)")).fetchall()
+            }
+            cr_has_att = "attachments" in cr_cols
 
-            # ── 私聊消息 ──
+            # ── 私聊消息（含公开酒局的成对开席/散场小结，不放开其他系统消息） ──
             cur = await db.execute(
                 "SELECT id, conv_id, role, content, attachments, created_at FROM messages "
-                "WHERE role IN ('user','assistant') AND created_at > ? "
+                "WHERE ("
+                "  role IN ('user','assistant')"
+                "  OR (role = 'system' AND (attachments LIKE '%\"cellar_session_open\"%' OR attachments LIKE '%\"cellar_session_close\"%'))"
+                ") AND created_at > ? "
                 "ORDER BY created_at ASC",
                 (anchor_ts,)
             )
-            new_msgs = [dict(r) for r in await cur.fetchall()]
-            for m in new_msgs:
+            new_msgs = []
+            for r in await cur.fetchall():
+                m = dict(r)
+                if m["role"] == "system" and not is_memory_eligible_cellar_message(m.get("attachments")):
+                    continue
                 m["_source_id"] = f"private:{m['id']}"
                 m["_source"] = "private"
+                new_msgs.append(m)
 
             # ── 所有群聊窗口中主记忆锚点之后的消息 ──
+            cr_select = (
+                "SELECT m.id, m.room_id, m.sender, m.content, m.attachments, m.created_at "
+                if cr_has_att
+                else "SELECT m.id, m.room_id, m.sender, m.content, m.created_at "
+            )
+            cr_sys_clause = (
+                "("
+                "  m.sender != 'system'"
+                "  OR (m.sender = 'system' AND (m.attachments LIKE '%\"cellar_session_open\"%' OR m.attachments LIKE '%\"cellar_session_close\"%'))"
+                ")"
+                if cr_has_att
+                else "m.sender != 'system'"
+            )
             cur = await db.execute(
-                "SELECT m.id, m.room_id, m.sender, m.content, m.created_at FROM chatroom_messages m "
+                f"{cr_select}FROM chatroom_messages m "
                 "JOIN chatroom_rooms r ON r.id = m.room_id "
                 f"WHERE {scenes.history_filter(residents.PRIMARY, scenes.GROUP)} "
-                "AND m.created_at > ? AND m.sender != 'system' "
+                f"AND m.created_at > ? AND {cr_sys_clause} "
                 "ORDER BY m.created_at ASC",
                 (anchor_ts,),
             )
             for r in await cur.fetchall():
                 d = dict(r)
-                scenes.require_known_author(d["sender"])
-                # 映射 sender → role（主 AI 视角）
-                d["role"] = "assistant" if d["sender"] == "aion" else "user"
+                att_raw = d.get("attachments")
+                if d["sender"] == "system":
+                    if not is_memory_eligible_cellar_message(att_raw):
+                        continue
+                    d["role"] = "system"
+                else:
+                    scenes.require_known_author(d["sender"])
+                    # 映射 sender → role（主 AI 视角）
+                    d["role"] = "assistant" if d["sender"] == "aion" else "user"
                 d["_source"] = "group"
                 d["_source_id"] = f"chatroom:{d['id']}"
                 d["attachments"] = None
@@ -2196,7 +2239,9 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False, force
             ts = datetime.fromtimestamp(m["created_at"]).strftime("%m-%d %H:%M")
             src = m.get("_source", "private")
             sender = m.get("sender", "")
-            if src == "group":
+            if m.get("role") == "system" or sender == "system":
+                name = "不知归酒窖"
+            elif src == "group":
                 name = residents.display_name(sender, {"user": user_name, "aion": ai_name, "connor": connor_name})
             else:
                 name = user_name if m["role"] == "user" else ai_name
@@ -2399,6 +2444,14 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False, force
 
             today_rooms_ctx = await build_today_room_digest_context("aion")
             today_rooms_block = f"{today_rooms_ctx}\n\n" if today_rooms_ctx else ""
+            cellar_intox_block = ""
+            try:
+                from cellar import build_actor_intoxication_prompt
+                cellar_intox = await build_actor_intoxication_prompt("aion")
+                if cellar_intox:
+                    cellar_intox_block = f"{cellar_intox}\n\n"
+            except Exception:
+                pass
             future_letter_prompt_section = ""
             future_letter_json_field = ""
             try:
@@ -2416,6 +2469,7 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False, force
                 f"你是{ai_name}。你刚刚整理了和{user_name}今天的聊天记忆，以下是你整理出的摘要：\n"
                 f"{summaries_text}\n\n"
                 f"{today_rooms_block}"
+                f"{cellar_intox_block}"
                 f"【最近上下文】\n{context_text}\n\n"
                 f"你拥有自己的独立房间「岚的房间」。整理完记忆后，你可以决定要不要在房间里写 0 到 3 篇笔记"
                 f"（放入 room_notes 数组；可以同时写多篇，比如一篇写成给{user_name}看的 diary，另一篇放在 private 私人页留给自己；都不想写则 room_notes 留空数组 []）。\n"

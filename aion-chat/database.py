@@ -1230,6 +1230,11 @@ async def init_db():
         await ensure_memory_topics_schema(db)
         from persona_lab_core import ensure_persona_lab_schema
         await ensure_persona_lab_schema(db)
+        try:
+            from cellar import ensure_cellar_tables
+            await ensure_cellar_tables(db)
+        except Exception as exc:
+            print(f"[cellar] schema init skipped: {type(exc).__name__}", flush=True)
         await db.commit()
         import scene_migration
         result = await scene_migration.migrate(db)

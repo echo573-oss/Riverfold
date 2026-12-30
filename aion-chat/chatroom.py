@@ -946,14 +946,17 @@ async def _fetch_chatroom_source_rows(source_ids: list[str], name_map: dict[str,
             prefix, raw_id = source_id.split(":", 1)
             if prefix == "chatroom":
                 cur = await db.execute(
-                    "SELECT sender, content, created_at FROM chatroom_messages m WHERE id=? AND sender != 'system' "
+                    "SELECT sender, content, created_at FROM chatroom_messages m WHERE id=? "
                     f"AND {scenes.source_filter(residents.COMPANION)}",
                     (raw_id,),
                 )
                 row = await cur.fetchone()
-                if row:
+                if row and (row["sender"] != "system" or source_id in await memory_store.cellar_event_source_ids(db, [source_id])):
                     rows.append({
-                        "name": residents.display_name(row["sender"], name_map),
+                        "name": (
+                            memory_store.CELLAR_EVENT_SOURCE_NAME if row["sender"] == "system"
+                            else residents.display_name(row["sender"], name_map)
+                        ),
                         "content": row["content"],
                         "created_at": row["created_at"],
                     })
@@ -1142,6 +1145,30 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
             anchor_ts = row["anchor_ts"] if row else 0
 
             # 最新房间仅用于保存记忆的归属，不限定总结的数据源；只认原第二槽自己的单聊。
+            try:
+                from cellar import is_memory_eligible_cellar_message
+            except Exception:
+                def is_memory_eligible_cellar_message(_raw) -> bool:
+                    return False
+
+            cr_cols = {
+                r[1] for r in await (await db.execute("PRAGMA table_info(chatroom_messages)")).fetchall()
+            }
+            cr_has_att = "attachments" in cr_cols
+            cr_select = (
+                "SELECT m.id, m.room_id, m.sender, m.content, m.attachments, m.created_at "
+                if cr_has_att
+                else "SELECT m.id, m.room_id, m.sender, m.content, m.created_at "
+            )
+            cr_sys_clause = (
+                "("
+                "  m.sender != 'system'"
+                "  OR (m.sender = 'system' AND (m.attachments LIKE '%\"cellar_session_open\"%' OR m.attachments LIKE '%\"cellar_session_close\"%'))"
+                ")"
+                if cr_has_att
+                else "m.sender != 'system'"
+            )
+
             mine = await scenes.direct_room_filter(db, residents.COMPANION)
             cur = await db.execute(
                 f"SELECT r.id FROM chatroom_rooms r WHERE {mine} ORDER BY r.updated_at DESC LIMIT 1"
@@ -1150,16 +1177,21 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
             msgs = []
             if connor_room:
                 cur = await db.execute(
-                    "SELECT m.id, m.room_id, m.sender, m.content, m.created_at FROM chatroom_messages m "
+                    f"{cr_select}FROM chatroom_messages m "
                     "JOIN chatroom_rooms r ON r.id = m.room_id "
                     f"WHERE {scenes.history_filter(residents.COMPANION, scenes.DIRECT)} "
-                    "AND m.created_at > ? AND m.sender != 'system' "
+                    f"AND m.created_at > ? AND {cr_sys_clause} "
                     "ORDER BY m.created_at ASC",
                     (anchor_ts,),
                 )
                 for r in await cur.fetchall():
                     d = dict(r)
-                    scenes.require_known_author(d["sender"])
+                    att_raw = d.pop("attachments", None)
+                    if d["sender"] == "system":
+                        if not is_memory_eligible_cellar_message(att_raw):
+                            continue
+                    else:
+                        scenes.require_known_author(d["sender"])
                     d["_source"] = "private"
                     d["_source_id"] = f"chatroom:{d['id']}"
                     msgs.append(d)
@@ -1171,16 +1203,21 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
             group_room = await cur.fetchone()
             if group_room:
                 cur = await db.execute(
-                    "SELECT m.id, m.room_id, m.sender, m.content, m.created_at FROM chatroom_messages m "
+                    f"{cr_select}FROM chatroom_messages m "
                     "JOIN chatroom_rooms r ON r.id = m.room_id "
                     f"WHERE {scenes.history_filter(residents.COMPANION, scenes.GROUP)} "
-                    "AND m.created_at > ? AND m.sender != 'system' "
+                    f"AND m.created_at > ? AND {cr_sys_clause} "
                     "ORDER BY m.created_at ASC",
                     (anchor_ts,),
                 )
                 for r in await cur.fetchall():
                     d = dict(r)
-                    scenes.require_known_author(d["sender"])
+                    att_raw = d.pop("attachments", None)
+                    if d["sender"] == "system":
+                        if not is_memory_eligible_cellar_message(att_raw):
+                            continue
+                    else:
+                        scenes.require_known_author(d["sender"])
                     d["_source"] = "group"
                     d["_source_id"] = f"chatroom:{d['id']}"
                     msgs.append(d)
@@ -1258,7 +1295,11 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
         formatted = []
         for m in group:
             ts = time.strftime("%m-%d %H:%M", time.localtime(m["created_at"]))
-            name = residents.display_name(m["sender"], {"user": user_name, "aion": ai_name, "connor": connor_name})
+            name = (
+                "不知归酒窖"
+                if m["sender"] == "system"
+                else residents.display_name(m["sender"], {"user": user_name, "aion": ai_name, "connor": connor_name})
+            )
             tag = f"[{'群聊' if m.get('_source') == 'group' else '私聊'}]" if has_mixed else ""
             formatted.append(f"[{ts}][id={m.get('_source_id', '')}]{tag} {name}: {m['content']}")
         messages_text = date_header + "\n".join(formatted)
@@ -1422,6 +1463,14 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
 
             today_rooms_ctx = await build_today_room_digest_context("connor")
             today_rooms_block = f"{today_rooms_ctx}\n\n" if today_rooms_ctx else ""
+            cellar_intox_block = ""
+            try:
+                from cellar import build_actor_intoxication_prompt
+                cellar_intox = await build_actor_intoxication_prompt("connor")
+                if cellar_intox:
+                    cellar_intox_block = f"{cellar_intox}\n\n"
+            except Exception:
+                pass
             future_letter_prompt_section = ""
             future_letter_json_field = ""
             try:
@@ -1439,6 +1488,7 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
                 f"你是{connor_name}。你刚刚整理了和{user_name}今天的聊天记忆，以下是你整理出的摘要：\n"
                 f"{summaries_text}\n\n"
                 f"{today_rooms_block}"
+                f"{cellar_intox_block}"
                 f"【最近上下文】\n{context_text}\n\n"
                 f"你拥有自己的独立房间「{connor_name} 的房间」。整理完记忆后，你可以决定要不要写 0 到 3 篇房间笔记"
                 f"（放入 room_notes 数组；可以同时写不同状态的多篇，例如一篇给{user_name}看的 diary，和一篇只给自己看的 private；都不写则留空数组 []）。\n"
@@ -2213,7 +2263,17 @@ async def scene_group_context(
     transcript_note = render_transcript_note()
     if transcript_note is not None:
         timeline_history.insert(0, transcript_note)
-    return instructions + memory_blocks + data + timeline_history, {}
+    state_blocks = []
+    if actor in residents.LEGACY_IDS:
+        try:
+            from cellar import build_actor_intoxication_prompt
+            intox_text = await build_actor_intoxication_prompt(actor)
+            intox_msg = context_message(CTX_RUNTIME, intox_text) if intox_text else None
+            if intox_msg is not None:
+                state_blocks.append(intox_msg)
+        except Exception:
+            pass
+    return instructions + state_blocks + memory_blocks + data + timeline_history, {}
 
 
 @timed("aion_context")

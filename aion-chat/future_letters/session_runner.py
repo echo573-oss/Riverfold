@@ -925,6 +925,14 @@ async def run_writing_opportunity(
             ),
         })
 
+        try:
+            from cellar import build_actor_intoxication_prompt
+            cellar_intox = await build_actor_intoxication_prompt(actor_id)
+            if cellar_intox:
+                context_blocks.append(cellar_intox)
+        except Exception:
+            pass
+
         opening_parts = [f"现在是你的「{WRITING_MODE_LABELS.get(mode, mode)}」写信时间。"]
         if context_blocks:
             opening_parts.append("\n\n".join(context_blocks))

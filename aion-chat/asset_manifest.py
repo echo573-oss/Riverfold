@@ -17,6 +17,7 @@ _BILLIARDS_ENABLED = False
 _SPICY_BOARD_ENABLED = False
 _COREAD_DOOR_ENABLED = False
 _STUDY_ENABLED = False
+_CELLAR_ENABLED = False
 
 # 保留在清单中供首次访问时校验，但不阻塞 Android 缓存版本激活。
 _ON_DEMAND_SCRIPTS = frozenset({
@@ -47,6 +48,12 @@ def enable_study_assets():
     """Advertise the study room only after its HTTP routes were installed."""
     global _STUDY_ENABLED
     _STUDY_ENABLED = True
+
+
+def enable_cellar_assets():
+    """Advertise the private cellar only after its HTTP routes were installed."""
+    global _CELLAR_ENABLED
+    _CELLAR_ENABLED = True
 
 _DOCUMENT_ROUTES = {
     "/": "home.html",
@@ -127,6 +134,9 @@ def _iter_client_assets():
     study = BASE_DIR / "study" / "static"
     if _STUDY_ENABLED and (study / "index.html").is_file():
         yield "/study", study / "index.html", "document"
+    cellar = BASE_DIR / "cellar" / "static"
+    if _CELLAR_ENABLED and (cellar / "index.html").is_file():
+        yield "/cellar", cellar / "index.html", "document"
     for route, filename in _DOCUMENT_ROUTES.items():
         path = static_dir / filename
         if path.is_file():
@@ -148,7 +158,8 @@ def _iter_client_assets():
                               (pool, "/billiards-assets/"),
                               (velvet, "/spicy-board-assets/"),
                               (door, "/coread-door-assets/"),
-                              (BASE_DIR / "study" / "static", "/study-assets/")):
+                              (BASE_DIR / "study" / "static", "/study-assets/"),
+                              (BASE_DIR / "cellar" / "static", "/cellar-assets/")):
         if directory == pool and not _BILLIARDS_ENABLED:
             continue
         if directory == velvet and not _SPICY_BOARD_ENABLED:
@@ -156,6 +167,8 @@ def _iter_client_assets():
         if directory == door and not _COREAD_DOOR_ENABLED:
             continue
         if directory.parent.name == "study" and not _STUDY_ENABLED:
+            continue
+        if directory.parent.name == "cellar" and not _CELLAR_ENABLED:
             continue
         for path in directory.rglob("*"):
             if not path.is_file():

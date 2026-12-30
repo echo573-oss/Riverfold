@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 import residents
 import resident_scenes as scenes
-from memory_store import legacy_source_selection, source_rows
+from memory_store import CELLAR_EVENT_SOURCE_NAME, cellar_event_source_ids, legacy_source_selection, source_rows
 from active_memory_search import DELETED_SUPERSEDE_SENTINEL
 from config import load_digest_anchor, load_worldbook, save_digest_anchor
 from database import get_db
@@ -625,17 +625,24 @@ async def get_memory_source(mem_id: str):
         db.row_factory = aiosqlite.Row
         rows = await source_rows(db, "main", ids=list(selected_ids) if selected_ids else None,
                                  start=mem["source_start_ts"], end=mem["source_end_ts"])
+        cellar_ids = await cellar_event_source_ids(db, [r["id"] for r in rows if r["role"] == "system"])
     all_msgs = []
     for row in rows:
         sender = row["role"]
-        if sender == "system":
+        if sender == "system" and row["id"] not in cellar_ids:
             continue
         source = row["id"].split(":", 1)[0]
         private = source == "private"
+        if sender == "system":
+            name = CELLAR_EVENT_SOURCE_NAME
+        elif private:
+            name = user_name if sender == "user" else ai_name
+        else:
+            name = _chatroom_sender_name(sender, user_name, ai_name)
         all_msgs.append({
             "id": row["id"],
-            "role": sender if private else ("user" if sender == "user" else "assistant"),
-            "name": (user_name if sender == "user" else ai_name) if private else _chatroom_sender_name(sender, user_name, ai_name),
+            "role": "system" if sender == "system" else (sender if private else ("user" if sender == "user" else "assistant")),
+            "name": name,
             "content": row["content"], "created_at": row["created_at"], "source": source,
         })
 

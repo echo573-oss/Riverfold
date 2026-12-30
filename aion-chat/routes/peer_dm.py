@@ -1,8 +1,11 @@
-"""双人对话的邀请和只读窗口。"""
+"""双人对话的邀请和只读窗口。
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+正式允许桌面与手机端发起岚与 Lumi 双人交流（与不知归酒窖对饮入口保持一致），
+统一沿用全站访问认证中间件及原有的开门/闭门隐私与并发防重约束。
+"""
 
-from local_http import require_local_request
+from fastapi import APIRouter, HTTPException, Query, Response
+
 from peer_dm import list_exchanges, start_exchange
 
 router = APIRouter(prefix="/peer-dm")
@@ -14,7 +17,7 @@ async def list_peer_dm(response: Response, before: float | None = Query(None, gt
     return await list_exchanges(before)
 
 
-@router.post("", status_code=202, dependencies=[Depends(require_local_request)])
+@router.post("", status_code=202)
 async def invite_peer_dm():
     exchange_id = await start_exchange()
     if exchange_id is None:

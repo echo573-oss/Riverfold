@@ -9,7 +9,9 @@ import group_turns
 import group_room_options
 import group_anonymous
 import memory_store
-from memory_store import ROOM_TABLE, ROOM_SCOPE, legacy_source_selection, source_rows
+from memory_store import (
+    CELLAR_EVENT_SOURCE_NAME, ROOM_TABLE, ROOM_SCOPE, cellar_event_source_ids, legacy_source_selection, source_rows,
+)
 from toy_profiles import allow_legacy as allow_legacy_toy, state as toy_selection_state
 """
 聊天室 API 路由：房间 CRUD、发消息(SSE)、AI 互聊、记忆接口
@@ -1287,6 +1289,27 @@ async def _process_chatroom_commands(
             auto_run=True,
         )
     except ImportError:
+        pass
+    try:
+        from cellar import format_cellar_failure_notices, process_reply_commands
+        _cellar_space_type = "chatroom_direct" if await _get_room_type(room_id) == scenes.DIRECT else "chatroom_group"
+        full_text, _cellar_results = await process_reply_commands(
+            full_text,
+            actor_id=who_identity,
+            space_type=_cellar_space_type,
+            space_id=str(room_id or ""),
+            source_msg_id=str(msg_id or ""),
+        )
+        if _cellar_results:
+            triggered["cellar"] = _cellar_results
+            _cellar_errs = format_cellar_failure_notices(_cellar_results)
+            if _cellar_errs:
+                if rejected_actions is not None:
+                    rejected_actions.extend(_cellar_errs)
+                else:
+                    for _ce in _cellar_errs:
+                        await _chatroom_sys_msg(room_id, f"🍷 {_ce}", _q, after_msg_id=msg_id)
+    except Exception:
         pass
 
     # ── MOMENT (朋友圈) ──
@@ -3290,6 +3313,7 @@ async def _finalize_chatroom_turn_tools(
         lounge_visits=trig.get("lounge_visits"),
         saved_memories=trig.get("saved_memories"),
         supervision_command=trig.get("app_supervision_command"),
+        cellar_results=trig.get("cellar"),
         has_error=has_error,
     )
     trig["_tool_log"] = {
@@ -6644,6 +6668,24 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
             allow_pass=allow_pass, anonymous_session=anon if anon_active else None, room_options=room_opt,
             steward_turn=managed and steward_recall, toc_refresh_out=toc_meta,
         )
+    if full and not anon_active and not independent_mode:
+        try:
+            from cellar import build_space_context_blocks
+            from context_blocks import CTX_ABILITY, CTX_RUNTIME, insert_context_message, instruction_insert_index
+
+            _cellar_space_type = "chatroom_direct" if scene == scenes.DIRECT else "chatroom_group"
+            _cellar_ability, _cellar_runtime = await build_space_context_blocks(
+                actor,
+                space_type=_cellar_space_type,
+                space_id=str(room_id or ""),
+                query_text=query_text,
+            )
+            if _cellar_ability:
+                insert_context_message(history, instruction_insert_index(history), CTX_ABILITY, _cellar_ability)
+            if _cellar_runtime:
+                insert_context_message(history, instruction_insert_index(history), CTX_RUNTIME, _cellar_runtime)
+        except Exception:
+            pass
     if ambient_context:
         history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
     write_note = None
@@ -7352,12 +7394,13 @@ async def get_memory_source(mem_id: str):
         db.row_factory = aiosqlite.Row
         rows = await source_rows(db, "chatroom", ids=list(selected_ids) if selected_ids else None,
                                  start=mem["source_start_ts"], end=mem["source_end_ts"])
+        cellar_ids = await cellar_event_source_ids(db, [r["id"] for r in rows if r["role"] == "system"])
     messages = [{
         "id": row["id"],
-        "role": "user" if row["role"] == "user" else "assistant",
-        "name": residents.display_name(row["role"], name_map),
+        "role": "system" if row["role"] == "system" else ("user" if row["role"] == "user" else "assistant"),
+        "name": CELLAR_EVENT_SOURCE_NAME if row["role"] == "system" else residents.display_name(row["role"], name_map),
         "content": row["content"], "created_at": row["created_at"],
-    } for row in rows if row["role"] != "system"]
+    } for row in rows if row["role"] != "system" or row["id"] in cellar_ids]
 
     exact_mode = bool(selected_ids)
     keywords = _chatroom_keyword_list(mem["keywords"])

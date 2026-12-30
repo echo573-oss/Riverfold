@@ -161,6 +161,7 @@
       <div class="preview-area" id="previewArea"></div>
       <form class="composer proactive-orbit-host" id="composer" style="display:none">
         <div id="rpsComposer" aria-live="polite"></div>
+        <div id="cellarBarHost" aria-live="polite"></div>
         <div class="proactive-orbit" aria-hidden="true">
           <span class="proactive-orb proactive-orb-aion" data-proactive-orb="aion" hidden>
             <svg class="proactive-flow-svg" aria-hidden="true" focusable="false">
@@ -198,6 +199,7 @@
             <div class="plus-menu-item" onclick="crClosePlusMenu();document.getElementById('fileInput').click()"><span class="pm-icon">📎</span>上传附件</div>
             <div class="plus-menu-item" onclick="crClosePlusMenu();crOpenCamera()"><span class="pm-icon">📷</span>拍照</div>
             <div class="plus-menu-item" data-full-access-only onclick="crClosePlusMenu();window.AionRps?.start()"><span class="pm-icon">✊</span>猜拳</div>
+            <div class="plus-menu-item" data-full-access-only onclick="crClosePlusMenu();window.AionCellarBar?.openOrStart()"><span class="pm-icon">🍷</span>不知归酒窖</div>
             <div class="plus-menu-item" data-full-access-only onclick="crClosePlusMenu();if(window.VoiceCall)VoiceCall.openChatroom()"><span class="pm-icon">◉</span>语音通话</div>
             <div class="plus-menu-item" onclick="crClosePlusMenu();crToggleVoiceMode()"><span class="pm-icon">🎤</span>语音消息</div>
             <div class="plus-menu-item" id="gcReflectPlusMenuItem" onclick="crClosePlusMenu();window.GroupChatUpgrade?.openReflectModal()"><span class="pm-icon">🧠</span>各自整理记忆</div>
@@ -683,6 +685,8 @@
   <script src="/static/pat.js?v=20261129-33c216"></script>
   <link rel="stylesheet" href="/static/rps.css?v=20261021-a48b96">
   <script src="/static/rps.js?v=20261021-ed08a0"></script>
+  <link rel="stylesheet" href="/cellar-assets/cellar-bar.css">
+  <script src="/cellar-assets/cellar-bar.js"></script>
   <script src="/static/generation-control.js?v=20261224-23eefb"></script>
   <script src="/static/chat-font-size.js?v=20260914-68f2ae"></script>
 <script src="/static/ai-message-editor.js?v=20260920-970117"></script>
@@ -780,7 +784,7 @@
 
   <script src="/static/group-chat-upgrade.js?v=20261227-41fe15"></script>
   <script src="/static/chat-sidebar-search.js?v=20261229-fa3fe2"></script>
-  <script src="/static/chatroom.js?v=20261230-fde3f8"></script>
+  <script src="/static/chatroom.js?v=20261230-c0b921"></script>
 <link rel="stylesheet" href="/static/mcp-approval.css?v=20261108-15602e">
 <script src="/static/mcp-approval.js?v=20261108-e40ead"></script>
 <script>window.McpApprovalUI.start(() => ({scope_type:'chatroom', scope_id:currentRoom?.id || ''}));</script>

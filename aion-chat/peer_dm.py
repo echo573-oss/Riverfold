@@ -169,10 +169,20 @@ async def _turn(actor, room, names, transcript, *, id_, mode, opener_context="")
             messages.append(context_message(
                 CTX_EXTERNAL, "[你刚刚完成的行动，仅供你决定要聊什么]\n" + opener_context,
             ))
+        cellar_prompt = ""
+        try:
+            from cellar import build_peer_dm_cellar_prompt
+            cellar_prompt = await build_peer_dm_cellar_prompt(actor, id_)
+            if cellar_prompt:
+                from context_blocks import CTX_RUNTIME
+                messages.append(context_message(CTX_RUNTIME, cellar_prompt))
+        except Exception:
+            pass
         instruction = (
             f"你是{names[actor]}，正在单独和{names[_other(actor)]}说话，知没有参与。"
             + SHARING_HINT
-            + "只输出 JSON，不要发工具指令。message 是你要直接对对方说的话。"
+            + ("只输出 JSON，message 是你要直接对对方说的话（如需喝酒或点酒请用 cellar_actions 字段）。"
+               if cellar_prompt else "只输出 JSON，不要发工具指令。message 是你要直接对对方说的话。")
         )
         if not transcript:
             instruction += (
@@ -249,10 +259,29 @@ async def _run(id_, opener, room, opener_context):
                     mode, state = "pending", "failed"
                     break
                 sign = (_line(result.get("sign"), 36) or "私人谈话") if mode == "closed" else ""
+                try:
+                    from cellar import set_session_privacy_for_space
+                    await set_session_privacy_for_space("peer_dm", id_, "public" if mode == "open" else "closed")
+                except Exception:
+                    pass
             body = result.get("message")
             if not isinstance(body, str):
                 state = "failed"
                 break
+            extra_cellar = result.get("cellar_actions") if isinstance(result.get("cellar_actions"), list) else None
+            try:
+                from cellar import process_reply_commands
+                body, _ = await process_reply_commands(
+                    body,
+                    actor_id=actor,
+                    space_type="peer_dm",
+                    space_id=id_,
+                    source_msg_id=f"{id_}_{pos:02d}",
+                    extra_actions=extra_cellar,
+                    redact_note=(mode == "closed"),
+                )
+            except Exception:
+                pass
             if body.strip():
                 transcript.append({
                     "id": f"{id_}_{pos:02d}", "sender": actor,
@@ -273,10 +302,15 @@ async def _run(id_, opener, room, opener_context):
         state = "failed"
         log.warning("双人对话停止：%s", type(exc).__name__)
     finally:
+        try:
+            from cellar import end_session_for_space
+            await end_session_for_space("peer_dm", id_, ended_by="system")
+        except Exception:
+            pass
         await _save(id_, mode, sign, state, transcript)
 
 
-async def start_exchange(*, opener=None, opener_context=""):
+async def start_exchange(*, opener=None, opener_context="", before_start=None):
     """邀请入口轮换开场；自主行动由选中该行动的角色自己开场。"""
     global _running
     if opener is not None and opener not in ("aion", "connor"):
@@ -309,6 +343,8 @@ async def start_exchange(*, opener=None, opener_context=""):
                 "INSERT INTO peer_dm_exchanges(id,opener,created_at,updated_at) VALUES (?,?,?,?)",
                 (id_, opener, now, now),
             )
+            if before_start is not None:
+                await before_start(db, id_)
             await db.commit()
         clean = contextvars.Context()
         if autonomous:
@@ -321,7 +357,7 @@ async def start_exchange(*, opener=None, opener_context=""):
 
             _running = clean.run(start_background)
         else:
-            _running = asyncio.create_task(_run(id_, opener, room, ""), context=clean)
+            _running = asyncio.create_task(_run(id_, opener, room, opener_context), context=clean)
         return id_
 
 

@@ -62,8 +62,15 @@ async def compose(actor: str, *, book_title: str, paragraph: str, quote: str,
     messages = [
         {"role": "system", "content": _rules(names[actor], names)},
         {"role": "user", "content": persona_block},
-        {"role": "user", "content": material},
     ]
+    try:
+        from cellar import build_actor_intoxication_prompt
+        intox_text = await build_actor_intoxication_prompt(actor)
+        if intox_text:
+            messages.append({"role": "user", "content": intox_text})
+    except Exception:
+        pass
+    messages.append({"role": "user", "content": material})
     chunks = []
     async for chunk in stream_ai(messages, model, {}, max_tokens=800, include_device_context=False, request_timeout=160):
         if isinstance(chunk, str) and not chunk.startswith(CLI_STATUS_PREFIX):
