@@ -153,8 +153,10 @@ function privateServer({ count = 3 } = {}) {
     created_at: 1000 + i, attachments: [],
   }));
   const sync = syncQueue();
+  const failing = new Set();
   const handle = (method, pathname, query) => {
     if (pathname === '/api/sync/changes') return sync.handle(query);
+    if (failing.has(pathname)) return new Error('offline');
     if (method !== 'GET') return { ok: true };
     if (pathname === '/api/models') return [{ key: 'test-model', provider: 'openai' }];
     if (pathname === '/api/conversations') return [conv];
@@ -170,7 +172,7 @@ function privateServer({ count = 3 } = {}) {
     if (['/api/worldbook', '/api/chatroom/config'].includes(pathname)) return {};
     return undefined;
   };
-  return { conv, store, sync, handle };
+  return { conv, store, sync, failing, handle };
 }
 
 async function openPrivate(server, seq) {
@@ -484,3 +486,103 @@ test('聊天室：补读后重读失败不前移游标，重连时正在进行�
     room.assertNoErrors();
   } finally { await room.close(); }
 });
+
+// ── 补读完成条件：没真正补完，就不算缺口已补上 ──
+
+const probe = seq => ({ type: 'test_probe', sync_seq: seq });
+const privateSeq = page => page.evaluate(() => localStorage.getItem('aion_sync_seq_v1:chat'));
+// 实时事件能否推进游标，是“缺口是否已补上”的外部表现。
+async function liveSeq(chat, seq) {
+  chat.broadcast(probe(seq));
+  await sleep(150);
+  return privateSeq(chat.page);
+}
+
+test('私聊：整体重读失败、补读批次用完仍有更多，都不算补完，游标不被实时事件带过', async () => {
+  const server = privateServer();
+  const chat = await openPrivate(server, 10);
+  const { page } = chat;
+  try {
+    assert.equal(await liveSeq(chat, 11), '11', '补完后实时事件照常推进游标');
+
+    // 断线太久要求整体重读，但重读当前会话失败。
+    await chat.drop(chat.sockets[0]);
+    await page.evaluate(script => eval(script), RESUME);
+    await chat.waitSockets(2);
+    server.failing.add('/api/conversations/c1/messages');
+    (await server.sync.next(2)).reply.resolve({ events: [], latest_seq: 50, has_more: false, reset_required: true });
+    await sleep(500); // 安卓前台刷新（300ms）也跑完
+    assert.equal(await privateSeq(page), '11', '整体重读失败不能把游标推到最新');
+    assert.equal(await liveSeq(chat, 51), '11', '没补完前实时事件不推进游标');
+
+    // 下次恢复从 11 接着补；20 批补完服务端仍说还有。
+    server.failing.clear();
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    for (let i = 0; i < 20; i++) {
+      const request = await server.sync.next(3 + i);
+      assert.equal(request.after, 11 + i);
+      request.reply.resolve({ events: [probe(12 + i)], latest_seq: 61, has_more: true, reset_required: false });
+    }
+    await sleep(200);
+    assert.equal(server.sync.requests.length, 22, '每次补读批次有上限，不无限追');
+    assert.equal(await privateSeq(page), '31', '已补上的部分照常记下');
+    assert.equal(await liveSeq(chat, 61), '31', '还有没补的事件时实时事件不推进游标');
+
+    // 再一次恢复把剩下的补完，之后实时事件恢复推进。
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const rest = await server.sync.next(23);
+    assert.equal(rest.after, 31);
+    rest.reply.resolve(syncReply([probe(32)], 61));
+    await page.waitForFunction(() => localStorage.getItem('aion_sync_seq_v1:chat') === '32');
+    await sleep(100);
+    assert.equal(await liveSeq(chat, 62), '62');
+    chat.assertNoErrors();
+  } finally { await chat.close(); }
+});
+
+test('私聊：旧连接还在关闭中就换上新连接，同样按断线缺口处理', async () => {
+  const server = privateServer();
+  const chat = await openPrivate(server, 10);
+  const { page } = chat;
+  try {
+    assert.equal(await liveSeq(chat, 11), '11');
+    // 旧连接关闭中（关闭回调还没到）就回前台换新连接；新连接先到一条实时事件，补读随后失败。
+    await page.evaluate(script => { ws.close(); eval(script); }, RESUME);
+    await chat.waitSockets(2);
+    const replay = await server.sync.next(2);
+    assert.equal(replay.after, 11);
+    assert.equal(await liveSeq(chat, 15), '11', '新连接的缺口补上前实时事件不推进游标');
+    replay.reply.resolve(new Error('offline'));
+    await sleep(100);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const retry = await server.sync.next(3);
+    assert.equal(retry.after, 11, '旧连接关闭到新连接之间的事件不能丢');
+    retry.reply.resolve(syncReply([probe(12), probe(15)]));
+    await page.waitForFunction(() => localStorage.getItem('aion_sync_seq_v1:chat') === '15');
+    chat.assertNoErrors();
+  } finally { await chat.close(); }
+});
+
+for (const kind of ['私聊', '聊天室']) {
+  test(`${kind}：补读进行中又重连，原请求失败时登记的再补一次照样执行`, async () => {
+    const isRoom = kind === '聊天室';
+    const server = isRoom ? roomServer() : privateServer();
+    const view = isRoom ? await openRoom(server, 10) : await openPrivate(server, 10);
+    const { page } = view;
+    try {
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      const early = await server.sync.next(2);
+      await view.drop(view.sockets[0]);
+      await page.waitForFunction(room => (room ? crWs : ws) === null, isRoom);
+      await page.evaluate(script => eval(script), RESUME);
+      await view.waitSockets(2);
+      early.reply.resolve(new Error('offline'));
+      const again = await server.sync.next(3);
+      assert.equal(again.after, 10, '原请求失败后仍要再补一次');
+      again.reply.resolve(syncReply([], 10));
+      await sleep(200);
+      assert.equal(server.sync.requests.length, 3, '只补登记过的那一次，不无限重试');
+      view.assertNoErrors();
+    } finally { await view.close(); }
+  });
+}

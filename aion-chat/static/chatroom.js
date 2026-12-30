@@ -7788,10 +7788,11 @@ async function crReconcileSyncEvents() {
   crSyncReplayPromise = (async () => {
     do {
       crSyncReplayAgain = false;
-      await crReplaySyncOnce();
+      // 这一轮失败只结束这一轮（游标不动）；期间登记过的再补一次照样执行。
+      try { await crReplaySyncOnce(); }
+      catch (e) { console.warn('[chatroom sync] reconcile failed:', e); }
     } while (crSyncReplayAgain);
-  })().catch(e => console.warn('[chatroom sync] reconcile failed:', e))
-    .finally(() => { crSyncReplayPromise = null; });
+  })().finally(() => { crSyncReplayPromise = null; });
   return crSyncReplayPromise;
 }
 

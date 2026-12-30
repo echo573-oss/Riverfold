@@ -1879,7 +1879,8 @@ function setCurrentMessages(messages) {
 }
 
 // ── WebSocket 同步 ──
-// 断线留下的缺口补上之前，实时事件不能把游标带过还没补的事件；补读成功后才恢复跟随实时事件。
+// 每条新连接都从“有缺口”开始：缺口真正补完（服务端说没有更多、需要整体重读时已重读成功）之前，
+// 实时事件不能把游标带过还没补的事件。
 let privateSyncLiveCursor = false;
 let privateSyncGapGeneration = 0;
 let privateSyncReplayAgain = false;
@@ -1897,15 +1898,17 @@ function markPrivateSyncGap() {
   privateSyncGapGeneration++;
 }
 
+// 补一轮；返回 true 表示缺口已补完。已补上的事件照常记进游标，没补完的留给下次恢复。
 async function replayPrivateSyncOnce() {
   let after = Number(localStorage.getItem(PRIVATE_SYNC_SEQ_KEY) || 0);
   for (let batch = 0; batch < 20; batch++) {
     const result = await api('GET', `/api/sync/changes?after=${after}&limit=200`, null, { timeoutMs: 10000 });
     if (result?.reset_required) {
-      await refreshCurrentConversationFromServer();
+      // 没打开会话时无需重读；打开了就必须重读成功才算补完。
+      if (currentConvId && !await refreshCurrentConversationFromServer()) return false;
       const latest = Number(result.latest_seq || 0);
       localStorage.setItem(PRIVATE_SYNC_SEQ_KEY, String(latest));
-      return;
+      return true;
     }
     const events = Array.isArray(result?.events) ? result.events : [];
     events.forEach(event => {
@@ -1914,8 +1917,9 @@ async function replayPrivateSyncOnce() {
       rememberPrivateSyncSeq(event);
       after = Math.max(after, Number(event.sync_seq || 0));
     });
-    if (!result?.has_more || !events.length) return;
+    if (!result?.has_more || !events.length) return true;
   }
+  return false;
 }
 
 async function reconcilePrivateSync() {
@@ -1928,11 +1932,15 @@ async function reconcilePrivateSync() {
     do {
       privateSyncReplayAgain = false;
       const generation = privateSyncGapGeneration;
-      await replayPrivateSyncOnce();
-      if (generation === privateSyncGapGeneration && ws?.readyState === WebSocket.OPEN) privateSyncLiveCursor = true;
+      let complete = false;
+      // 这一轮失败只结束这一轮；期间登记过的再补一次照样执行。
+      try { complete = await replayPrivateSyncOnce(); }
+      catch (e) { console.warn('[chat sync] reconcile failed:', e); }
+      if (complete && generation === privateSyncGapGeneration && ws?.readyState === WebSocket.OPEN) {
+        privateSyncLiveCursor = true;
+      }
     } while (privateSyncReplayAgain);
-  })().catch(e => console.warn('[chat sync] reconcile failed:', e))
-    .finally(() => { privateSyncReplayPromise = null; });
+  })().finally(() => { privateSyncReplayPromise = null; });
   return privateSyncReplayPromise;
 }
 
@@ -1946,6 +1954,8 @@ function connectWS() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const socket = new WebSocket(`${proto}//${location.host}/ws`);
   ws = socket;
+  // 换上新连接就意味着旧连接收不到的事件可能漏了（含旧连接还在关闭中、关闭回调被忽略的情况）。
+  markPrivateSyncGap();
   socket.onopen = () => {
     if (ws !== socket) return;
     window.AionMessageNotifications?.initBaseline();
@@ -1968,7 +1978,6 @@ function connectWS() {
   socket.onclose = () => {
     if (ws !== socket) return;
     ws = null;
-    markPrivateSyncGap();
     finishPendingTTS();
     wsReconnectTimer = setTimeout(connectWS, 2000);
   };
