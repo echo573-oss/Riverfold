@@ -200,5 +200,35 @@ class LifespanShutdownTests(unittest.IsolatedAsyncioTestCase):
             http_pool.reopen_http_pool()
 
 
+class AutoBackupStartTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_instance_starts_backup_loop_but_isolated_instance_does_not(self):
+        from unittest.mock import patch
+
+        import config
+        import main
+
+        started = asyncio.Event()
+
+        async def fake_loop():
+            started.set()
+            await asyncio.Future()
+
+        for isolated, expected in ((False, True), (True, False)):
+            started.clear()
+            mgr = LifespanShutdownManager(logger=logging.getLogger("test_auto_backup"))
+            with self.subTest(isolated=isolated), \
+                 patch.object(config, "_IS_ISOLATED_DATA_DIR", isolated), \
+                 patch.object(main.backup_service, "backup_loop", side_effect=fake_loop) as loop:
+                self.assertEqual(main._start_auto_backup(mgr), expected)
+                tasks = [task for name, task in mgr._tasks if name == "backup_task"]
+                self.assertEqual(len(tasks), 1 if expected else 0)
+                if expected:
+                    await asyncio.wait_for(started.wait(), timeout=2)
+                self.assertEqual(loop.call_count, 1 if expected else 0)
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+
 if __name__ == "__main__":
     unittest.main()

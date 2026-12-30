@@ -416,6 +416,17 @@ class LifespanShutdownManager:
         return failed
 
 
+def _start_auto_backup(shutdown: LifespanShutdownManager) -> bool:
+    """隔离数据目录的实例不跑自动备份，免得把隔离数据同步到 NAS 并触发远端清理。"""
+    import config
+
+    if config._IS_ISOLATED_DATA_DIR:
+        print("[backup] 隔离数据目录，不启动自动备份", flush=True)
+        return False
+    shutdown.register_task("backup_task", asyncio.create_task(backup_service.backup_loop()))
+    return True
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     import functools
@@ -571,7 +582,7 @@ async def lifespan(app: FastAPI):
         shutdown.register_task("persona_evolution_task", asyncio.create_task(main_ai_persona_evolution_loop()))
         shutdown.register_task("connor_persona_evolution_task", asyncio.create_task(connor_persona_evolution_loop()))
         # 聊天数据每日自动备份（时间见 backup_service；NAS 同步失败不影响服务）
-        shutdown.register_task("backup_task", asyncio.create_task(backup_service.backup_loop()))
+        _start_auto_backup(shutdown)
         from memory_fts import warmup_fts_background
 
         async def _periodic_vector_backfill():
