@@ -1,0 +1,301 @@
+{
+  "title": "不知归酒窖 V1 独立复审",
+  "audit_date": "2026-12-30",
+  "mode": "audit",
+  "before_commit": "82959bf89e5bad45934df2c19de5203cafd4e013",
+  "after_commit": "aea3a8fc4085697ad95a42b0ac6563afd4f75b92",
+  "review_range": "82959bf..aea3a8f（origin/feat/cellar-v1）",
+  "review_source": "独立 worktree kiro/cellar-v1-review（aea3a8f）与基线 worktree kiro/cellar-v1-review-base（82959bf）；未改动施工分支。",
+  "validation_notes": [
+    "状态 open 且 verification=reproduced 表示已在隔离临时库独立复现问题，不表示已修。",
+    "复现脚本 D:\\Temp\\cellar-review\\repro_cellar.py（按协议放仓库外），输出存 reviews/2026-12-30-cellar-v1-review-evidence/repro_output.txt；脚本开头断言 config.DATA_DIR/DB_PATH/database.DB_PATH 均在临时目录，模型调用全部替身。",
+    "本轮实跑：test_cellar 7/7 通过；test_peer_dm 外层 1 通过 8 跳过，直接运行其隔离子进程 8/8 通过 1 跳过（跳过为设计）；test_cli_prompt_channels 12/12；test_codex_cli_minimal_mode 在 aea3a8f 与基线 82959bf 均为 30 通过 1 失败 1 跳过，失败项相同（基线问题）；test_cellar_ui.js 3/3；test_asset_manifest（pytest）8/8；guard-check --paths 37 个文件 0 处新增违规。",
+    "未运行：全量测试、真实模型、Android 真机（Find N3）、现役服务。"
+  ],
+  "issues": [
+    {
+      "id": "AH-20261230-01",
+      "title": "修改代谢速度或醉意上限会回溯重算已过去的代谢",
+      "severity": "medium",
+      "status": "open",
+      "file": "aion-chat/cellar/state.py",
+      "line": 211,
+      "trigger": "居民 3 小时前喝下 3 杯威士忌（代谢 1.0/小时，此刻已清醒），知在酒窖页或居民自己用 [CELLAR_PROFILE_UPDATE] 把代谢改为 0.2；或醉意 8.0 时把上限改为 4.0。",
+      "impact": "代谢改动后同一时刻读数从 0.0（清醒）变为 2.4（微醺），已醒的居民在所有聊天窗口重新带上醉态，最长持续十余小时；上限改为 4.0 后读数仍为 8.0 / 4.0。原因是懒代谢用 stored_level + updated_at + 当前代谢重新算整段经过时间，改参数时未先结算。",
+      "fix_hint": "在 update_actor_profile 的同一事务里，若 decay_per_hour 或 max_level 有变化，先按旧参数算出此刻醉意，写回 cellar_intoxication（stored_level=min(此刻值, 新上限)，updated_at=now，保留 last_drink_*），再写新参数。补两条回归：已醒后改代谢仍清醒；降上限后读数不超过新上限。",
+      "found_by": "独立复审",
+      "evidence": {
+        "verification": "reproduced",
+        "cmd": "$env:TEMP='D:\\Temp'; $env:TMP='D:\\Temp'; $env:PYTHONIOENCODING='utf-8'; & .\\.venv\\Scripts\\python.exe D:\\Temp\\cellar-review\\repro_cellar.py",
+        "result": "R2a：改代谢前 level=0.0(清醒)，改为 0.2 后 level=2.4(微醺)；R2b：上限改为 4.0 后 level=8.0 / max=4.0。"
+      },
+      "locked_digest": "8516cbea082790e0"
+    },
+    {
+      "id": "AH-20261230-02",
+      "title": "闭门对饮的点酒、婉拒、碰杯明细对知可见并全局广播",
+      "severity": "medium",
+      "status": "open",
+      "file": "aion-chat/cellar/service.py",
+      "line": 510,
+      "trigger": "从酒窖页发起「岚 + Lumi 对饮」，首轮模型选择闭门，随后通过 cellar_actions 互相点酒、婉拒、碰杯。",
+      "impact": "闭门约定是知只看到门牌。实测正文与婉拒理由已脱敏，但 cellar_events 仍记录并经 get_session/overview/list_sessions 与 6 次 cellar_updated 广播完整给出「岚给 Lumi 点了白兰地、Lumi 婉拒、Lumi 喝了清酒、岚与 Lumi 碰杯」及时间，酒窖页直接展示。这属于闭门内的互动内容；可延续的是各自醉意，不是互动明细。",
+      "fix_hint": "以 peer_dm_exchanges.mode 为准：闭门酒局在读出与广播时只给出门牌与每位居民的醉意状态（可含各自饮品计数），不返回 events、offered_by 与 target；居民跨场景状态块保持现状。补一条经正式开局入口的闭门回归，断言接口与广播不含 offer/decline/toast 明细。",
+      "found_by": "独立复审",
+      "evidence": {
+        "verification": "reproduced",
+        "cmd": "同 AH-20261230-01 的复现命令（R5）",
+        "result": "R5：交流门=closed；正文/理由泄漏=False；酒窖可见事件含 offer:aion->connor:白兰地、decline:connor->aion:白兰地、drink:connor:清酒、toast:aion->connor；带快照广播 6 次。"
+      },
+      "locked_digest": "8b34d21006945b81"
+    },
+    {
+      "id": "AH-20261230-03",
+      "title": "聊到“喝酒/醉意”等字眼就增减能力块，打断 CLI 热会话",
+      "severity": "medium",
+      "status": "open",
+      "file": "aion-chat/cellar/protocol.py",
+      "line": 211,
+      "trigger": "未开酒局时，在 Codex/AGY 热会话的私聊或群聊里，知的一条消息含“喝酒”“醉意”“酒量”“微醺”“小酌”等词，下一条不含。",
+      "impact": "个人醉态能力块按当前消息关键词出现或消失，且走 CTX_ABILITY（计入 instructions_sig）。实测含关键词的下一轮热会话复用=False，原因 instructions_changed；每次出现、消失各触发一次整段上下文重发与新线程，日常聊到喝酒就反复付全量成本。",
+      "fix_hint": "关键词提示不要放进指令通道：改为只在活跃酒局或知从酒窖页发起邀写时注入，或把未开局时的提示放进状态通道（CTX_RUNTIME，不进签名）。补一条用真实解析器的回归：普通消息→含关键词消息仍复用热会话。",
+      "found_by": "独立复审",
+      "evidence": {
+        "verification": "reproduced",
+        "cmd": "同 AH-20261230-01 的复现命令（R4）",
+        "result": "R4：普通消息能力块=False，含“喝酒”能力块=True，热会话复用=False，原因=instructions_changed。"
+      },
+      "locked_digest": "673327cf3a4196a8"
+    },
+    {
+      "id": "AH-20261230-04",
+      "title": "实际饮酒事件不留在关联窗口，也进不了记忆整理",
+      "severity": "medium",
+      "status": "open",
+      "file": "aion-chat/cellar/service.py",
+      "line": 1337,
+      "trigger": "在私聊或群聊开局，知从酒桌组件给岚点酒、自己喝桃汁、碰杯，岚用 [CELLAR:drink|清酒] 喝下，随后散场；第二天整理记忆或继续聊天。",
+      "impact": "居民的动作标签在落库前被剥离，知的组件操作从不写入聊天记录；酒桌现况只在酒局进行中以运行时块出现，散场即消失。记忆整理只读 user/assistant 消息，所以只有居民口头描述能间接留下，知点了什么、谁真的喝了什么都不会被记住，与「关联原窗口、参与现有记忆整理」的要求不一致。现有猜拳、拍一拍、牌局结算都用 system_model_context 系统提示留在原窗口，酒窖没有复用。",
+      "fix_hint": "复用现有系统提示机制：散场时（必要时含知的点酒）向关联私聊/群聊写一条带 system_model_context 的简短小结（谁喝了什么、几杯），闭门双人交流不写。记忆整理目前一律不读系统提示，是否让这类小结进入整理需用户拍板，属跨模块改动，不在酒窖内另建记忆。",
+      "found_by": "独立复审",
+      "evidence": {
+        "verification": "static-only",
+        "cmd": "源码核对：aion-chat/routes/chat.py:2733（标签剥离后落库）、aion-chat/memory.py:2082（只取 role IN ('user','assistant')）、aion-chat/tabletop_reports.py:60 与 rps.py:124（既有 system_model_context 小结做法）",
+        "result": "静态确认：cellar 无任何写入 messages / chatroom_messages 的路径；digest 查询排除 system 消息。"
+      },
+      "locked_digest": "af5fe2f4bf6cbd7b"
+    },
+    {
+      "id": "AH-20261230-05",
+      "title": "双人酒局先起交流后建酒局，首轮可见性靠调度顺序；早退会留下永久进行中的酒局",
+      "severity": "low",
+      "status": "open",
+      "file": "aion-chat/cellar/service.py",
+      "line": 790,
+      "trigger": "酒窖页发起「岚 + Lumi 对饮」：start_exchange 已 create_task 启动 _run，之后才写 cellar_sessions。若首轮在组装前就失败（例如上下文组装抛错），_run 的收尾先于建局执行。",
+      "impact": "正常路径实测首轮提示能看到酒桌（真实 _turn 组装耗时远大于建局），写锁竞争下也成立，但这是顺序碰巧，不是设计保证。首轮秒退时收尾找不到酒局，随后建出的酒局永远 active，酒窖页一直显示，需要手动散场。另：非自主路径 start_exchange 丢弃 opener_context，service 传入的开场说明不生效。",
+      "fix_hint": "让建局在交流任务启动前完成：给 peer_dm.start_exchange 加一个在插入交流记录后、create_task 前调用的回调（或拆成“建记录”和“启动”两步），在回调里写 cellar_sessions；同时删去无效的 opener_context 传参或接通它。补经正式开局入口（不预建酒局）的首轮可见与秒退不残留两条回归。",
+      "found_by": "独立复审",
+      "evidence": {
+        "verification": "reproduced",
+        "cmd": "同 AH-20261230-01 的复现命令（R1a–R1d）",
+        "result": "R1a 正式入口+真实组装：首轮含酒桌=True；R1c 写锁竞争：首轮含酒桌=True；R1d 真实组装后模型秒失败：无残留；R1b 首轮立即失败（_turn 替身）：交流 failed，酒局仍 active=True。"
+      },
+      "locked_digest": "ffa13c629feec92c"
+    },
+    {
+      "id": "AH-20261230-06",
+      "title": "常规读取每次重复建表与种子检查，读路径还会写档案行",
+      "severity": "low",
+      "status": "open",
+      "file": "aion-chat/cellar/state.py",
+      "line": 351,
+      "trigger": "任意普通私聊/群聊/自主/书房/写信回合构建上下文。",
+      "impact": "init_db 已调用 ensure_cellar_tables，但 get_actor_intoxication、get_active_session_for_space、list_drinks、get_actor_profile 等每次新开连接后再跑 6 张表与索引的 IF NOT EXISTS 和 COUNT 检查并 commit。实测普通私聊一轮触发 2 次（含关键词 3 次），单次读取约多 2ms；_ensure_profile_row 在读路径 INSERT OR IGNORE。绝对开销小，但与“读取纯只读”的注释不符，也是每轮常驻负担。",
+      "fix_hint": "建表与种子只留在 database.init_db（保留其异常打印即可），删去各读写函数里的 ensure_cellar_tables；读取时无档案行直接返回默认值，不在读路径插入。测试已经过 init_db 建表，不需额外兜底。",
+      "found_by": "独立复审",
+      "evidence": {
+        "verification": "reproduced",
+        "cmd": "同 AH-20261230-01 的复现命令（R3）",
+        "result": "R3：普通私聊一轮 ensure 调用 2 次（含关键词 3 次）；单次读取 6.0–10.9ms，去掉 ensure 4.2–8.5ms（随机器负载浮动，差值约 1.8–2.5ms）。"
+      },
+      "locked_digest": "623ad765be3ccf8f"
+    },
+    {
+      "id": "AH-20261230-07",
+      "title": "酒窖动作失败时静默丢弃，系统日志统一记成成功",
+      "severity": "low",
+      "status": "open",
+      "file": "aion-chat/routes/chat.py",
+      "line": 2733,
+      "trigger": "居民回复 [CELLAR:drink|酒柜没有的酒]，或在没有进行中酒局的窗口里写动作标签。",
+      "impact": "私聊丢弃 process_reply_commands 的结果，群聊放进 triggered['cellar'] 后无人使用；正文照常显示“我喝了一杯”，状态未变。text_command_logging 对 cellar_action 走默认分支，记为 success/“后端已解析并执行”，排查时会被误导。群聊已有 rejected_actions → 系统提示的机制未复用。",
+      "fix_hint": "把执行结果交给 finalize_text_command_records 按 ok 标成功或失败；失败时复用 rejected_actions 或私聊系统提示给出一句简短说明。",
+      "found_by": "独立复审",
+      "evidence": {
+        "verification": "static-only",
+        "cmd": "源码核对：aion-chat/routes/chat.py:2733、aion-chat/routes/chatroom.py:1292、aion-chat/text_command_logging.py:266",
+        "result": "静态确认结果未被消费；默认分支 status=success。"
+      },
+      "locked_digest": "0543f70d32297848"
+    },
+    {
+      "id": "AH-20261230-08",
+      "title": "酒窖开局绕过双人交流邀请的本机限制",
+      "severity": "low",
+      "status": "needs-human",
+      "file": "aion-chat/cellar/routes.py",
+      "line": 311,
+      "trigger": "已验证的手机或局域网设备在酒窖页发起「岚 + Lumi 对饮」。",
+      "impact": "原双人交流邀请 POST /api/chatroom/peer-dm 只允许本机（require_local_request，测试锁定远端 403）；POST /api/cellar/sessions 的 peer_dm 分支直接调用 start_exchange，没有同样限制，等于新增了一个远端可用的双人交流入口。",
+      "fix_hint": "请用户二选一：保持本机限制（该分支加 require_local_request，手机上不提供 AI 对饮开局）；或明确放开，让原邀请入口与酒窖入口采用同一规则并更新对应测试。",
+      "found_by": "独立复审",
+      "evidence": {
+        "verification": "static-only",
+        "cmd": "源码核对：aion-chat/routes/peer_dm.py（dependencies=[Depends(require_local_request)]）与 aion-chat/cellar/routes.py api_start_session",
+        "result": "静态确认两入口校验不一致。"
+      },
+      "fix_note": "需用户决定手机等已验证设备是否可以发起岚与 Lumi 的双人交流；两种做法成本都很低，复审不替用户选。",
+      "locked_digest": "8ea5de7d6137e061"
+    },
+    {
+      "id": "AH-20261230-09",
+      "title": "页面可替居民“喝下醒酒饮品”，与点酒不等于饮酒的原则不一致",
+      "severity": "low",
+      "status": "needs-human",
+      "file": "aion-chat/cellar/routes.py",
+      "line": 265,
+      "trigger": "知在酒窖页点居民卡上的“喝醒酒饮品”或在酒局中带 session_id 调 /residents/{id}/sober。",
+      "impact": "/drink 接口禁止替居民喝酒，但 /sober 带 drink_id 时以居民身份记一条喝下蜂蜜醒酒茶的事件（有 session_id 时直接走 consume_drink）。效果只会降低醉意，风险小，但事件记录与居民自主权表述不符。",
+      "fix_hint": "请用户决定：保留为主人管理操作（记录为“知帮忙醒酒/重置”，不记作居民饮用）；或改为把醒酒饮品点到居民面前，由居民决定是否喝。",
+      "found_by": "独立复审",
+      "evidence": {
+        "verification": "static-only",
+        "cmd": "源码核对：aion-chat/cellar/service.py sober_resident_action 与 aion-chat/cellar/static/cellar.js 的 data-sober-actor 按钮",
+        "result": "静态确认。"
+      },
+      "fix_note": "属于产品口径：主人管理式醒酒是否允许、如何记录，需用户决定。",
+      "locked_digest": "1e53940d244cd51a"
+    },
+    {
+      "id": "AH-20261230-10",
+      "title": "酒桌小校验缺口：可给自己点酒，换杯不计入近期饮品",
+      "severity": "low",
+      "status": "open",
+      "file": "aion-chat/cellar/service.py",
+      "line": 925,
+      "trigger": "居民写 [CELLAR:offer|自己的名字|威士忌]；或用 [CELLAR:swap|清酒] 换杯。",
+      "impact": "offer_drink 未拒绝 from_actor == target_actor，碰杯同理；swap 会涨醉意，但 get_actor_intoxication 的近期饮品只取 drink/refill/sober，跨场景状态块里看不到换过的酒。影响仅限描述准确性。",
+      "fix_hint": "offer/toast 拒绝对象为自己；近期饮品与汇总把 swap 计入。",
+      "found_by": "独立复审",
+      "evidence": {
+        "verification": "reproduced",
+        "cmd": "同 AH-20261230-01 的复现命令（R6b、R6c）",
+        "result": "R6b：居民可给自己点酒=True；R6c：换杯后醉意=0.7，跨场景状态块含“清酒”=False。"
+      },
+      "locked_digest": "b192dea5bbafc4cb"
+    }
+  ],
+  "_locked_snapshot": {
+    "AH-20261230-01": {
+      "title": "修改代谢速度或醉意上限会回溯重算已过去的代谢",
+      "severity": "medium",
+      "file": "aion-chat/cellar/state.py",
+      "line": 211,
+      "trigger": "居民 3 小时前喝下 3 杯威士忌（代谢 1.0/小时，此刻已清醒），知在酒窖页或居民自己用 [CELLAR_PROFILE_UPDATE] 把代谢改为 0.2；或醉意 8.0 时把上限改为 4.0。",
+      "impact": "代谢改动后同一时刻读数从 0.0（清醒）变为 2.4（微醺），已醒的居民在所有聊天窗口重新带上醉态，最长持续十余小时；上限改为 4.0 后读数仍为 8.0 / 4.0。原因是懒代谢用 stored_level + updated_at + 当前代谢重新算整段经过时间，改参数时未先结算。",
+      "found_by": "独立复审",
+      "fix_hint": "在 update_actor_profile 的同一事务里，若 decay_per_hour 或 max_level 有变化，先按旧参数算出此刻醉意，写回 cellar_intoxication（stored_level=min(此刻值, 新上限)，updated_at=now，保留 last_drink_*），再写新参数。补两条回归：已醒后改代谢仍清醒；降上限后读数不超过新上限。"
+    },
+    "AH-20261230-02": {
+      "title": "闭门对饮的点酒、婉拒、碰杯明细对知可见并全局广播",
+      "severity": "medium",
+      "file": "aion-chat/cellar/service.py",
+      "line": 510,
+      "trigger": "从酒窖页发起「岚 + Lumi 对饮」，首轮模型选择闭门，随后通过 cellar_actions 互相点酒、婉拒、碰杯。",
+      "impact": "闭门约定是知只看到门牌。实测正文与婉拒理由已脱敏，但 cellar_events 仍记录并经 get_session/overview/list_sessions 与 6 次 cellar_updated 广播完整给出「岚给 Lumi 点了白兰地、Lumi 婉拒、Lumi 喝了清酒、岚与 Lumi 碰杯」及时间，酒窖页直接展示。这属于闭门内的互动内容；可延续的是各自醉意，不是互动明细。",
+      "found_by": "独立复审",
+      "fix_hint": "以 peer_dm_exchanges.mode 为准：闭门酒局在读出与广播时只给出门牌与每位居民的醉意状态（可含各自饮品计数），不返回 events、offered_by 与 target；居民跨场景状态块保持现状。补一条经正式开局入口的闭门回归，断言接口与广播不含 offer/decline/toast 明细。"
+    },
+    "AH-20261230-03": {
+      "title": "聊到“喝酒/醉意”等字眼就增减能力块，打断 CLI 热会话",
+      "severity": "medium",
+      "file": "aion-chat/cellar/protocol.py",
+      "line": 211,
+      "trigger": "未开酒局时，在 Codex/AGY 热会话的私聊或群聊里，知的一条消息含“喝酒”“醉意”“酒量”“微醺”“小酌”等词，下一条不含。",
+      "impact": "个人醉态能力块按当前消息关键词出现或消失，且走 CTX_ABILITY（计入 instructions_sig）。实测含关键词的下一轮热会话复用=False，原因 instructions_changed；每次出现、消失各触发一次整段上下文重发与新线程，日常聊到喝酒就反复付全量成本。",
+      "found_by": "独立复审",
+      "fix_hint": "关键词提示不要放进指令通道：改为只在活跃酒局或知从酒窖页发起邀写时注入，或把未开局时的提示放进状态通道（CTX_RUNTIME，不进签名）。补一条用真实解析器的回归：普通消息→含关键词消息仍复用热会话。"
+    },
+    "AH-20261230-04": {
+      "title": "实际饮酒事件不留在关联窗口，也进不了记忆整理",
+      "severity": "medium",
+      "file": "aion-chat/cellar/service.py",
+      "line": 1337,
+      "trigger": "在私聊或群聊开局，知从酒桌组件给岚点酒、自己喝桃汁、碰杯，岚用 [CELLAR:drink|清酒] 喝下，随后散场；第二天整理记忆或继续聊天。",
+      "impact": "居民的动作标签在落库前被剥离，知的组件操作从不写入聊天记录；酒桌现况只在酒局进行中以运行时块出现，散场即消失。记忆整理只读 user/assistant 消息，所以只有居民口头描述能间接留下，知点了什么、谁真的喝了什么都不会被记住，与「关联原窗口、参与现有记忆整理」的要求不一致。现有猜拳、拍一拍、牌局结算都用 system_model_context 系统提示留在原窗口，酒窖没有复用。",
+      "found_by": "独立复审",
+      "fix_hint": "复用现有系统提示机制：散场时（必要时含知的点酒）向关联私聊/群聊写一条带 system_model_context 的简短小结（谁喝了什么、几杯），闭门双人交流不写。记忆整理目前一律不读系统提示，是否让这类小结进入整理需用户拍板，属跨模块改动，不在酒窖内另建记忆。"
+    },
+    "AH-20261230-05": {
+      "title": "双人酒局先起交流后建酒局，首轮可见性靠调度顺序；早退会留下永久进行中的酒局",
+      "severity": "low",
+      "file": "aion-chat/cellar/service.py",
+      "line": 790,
+      "trigger": "酒窖页发起「岚 + Lumi 对饮」：start_exchange 已 create_task 启动 _run，之后才写 cellar_sessions。若首轮在组装前就失败（例如上下文组装抛错），_run 的收尾先于建局执行。",
+      "impact": "正常路径实测首轮提示能看到酒桌（真实 _turn 组装耗时远大于建局），写锁竞争下也成立，但这是顺序碰巧，不是设计保证。首轮秒退时收尾找不到酒局，随后建出的酒局永远 active，酒窖页一直显示，需要手动散场。另：非自主路径 start_exchange 丢弃 opener_context，service 传入的开场说明不生效。",
+      "found_by": "独立复审",
+      "fix_hint": "让建局在交流任务启动前完成：给 peer_dm.start_exchange 加一个在插入交流记录后、create_task 前调用的回调（或拆成“建记录”和“启动”两步），在回调里写 cellar_sessions；同时删去无效的 opener_context 传参或接通它。补经正式开局入口（不预建酒局）的首轮可见与秒退不残留两条回归。"
+    },
+    "AH-20261230-06": {
+      "title": "常规读取每次重复建表与种子检查，读路径还会写档案行",
+      "severity": "low",
+      "file": "aion-chat/cellar/state.py",
+      "line": 351,
+      "trigger": "任意普通私聊/群聊/自主/书房/写信回合构建上下文。",
+      "impact": "init_db 已调用 ensure_cellar_tables，但 get_actor_intoxication、get_active_session_for_space、list_drinks、get_actor_profile 等每次新开连接后再跑 6 张表与索引的 IF NOT EXISTS 和 COUNT 检查并 commit。实测普通私聊一轮触发 2 次（含关键词 3 次），单次读取约多 2ms；_ensure_profile_row 在读路径 INSERT OR IGNORE。绝对开销小，但与“读取纯只读”的注释不符，也是每轮常驻负担。",
+      "found_by": "独立复审",
+      "fix_hint": "建表与种子只留在 database.init_db（保留其异常打印即可），删去各读写函数里的 ensure_cellar_tables；读取时无档案行直接返回默认值，不在读路径插入。测试已经过 init_db 建表，不需额外兜底。"
+    },
+    "AH-20261230-07": {
+      "title": "酒窖动作失败时静默丢弃，系统日志统一记成成功",
+      "severity": "low",
+      "file": "aion-chat/routes/chat.py",
+      "line": 2733,
+      "trigger": "居民回复 [CELLAR:drink|酒柜没有的酒]，或在没有进行中酒局的窗口里写动作标签。",
+      "impact": "私聊丢弃 process_reply_commands 的结果，群聊放进 triggered['cellar'] 后无人使用；正文照常显示“我喝了一杯”，状态未变。text_command_logging 对 cellar_action 走默认分支，记为 success/“后端已解析并执行”，排查时会被误导。群聊已有 rejected_actions → 系统提示的机制未复用。",
+      "found_by": "独立复审",
+      "fix_hint": "把执行结果交给 finalize_text_command_records 按 ok 标成功或失败；失败时复用 rejected_actions 或私聊系统提示给出一句简短说明。"
+    },
+    "AH-20261230-08": {
+      "title": "酒窖开局绕过双人交流邀请的本机限制",
+      "severity": "low",
+      "file": "aion-chat/cellar/routes.py",
+      "line": 311,
+      "trigger": "已验证的手机或局域网设备在酒窖页发起「岚 + Lumi 对饮」。",
+      "impact": "原双人交流邀请 POST /api/chatroom/peer-dm 只允许本机（require_local_request，测试锁定远端 403）；POST /api/cellar/sessions 的 peer_dm 分支直接调用 start_exchange，没有同样限制，等于新增了一个远端可用的双人交流入口。",
+      "found_by": "独立复审",
+      "fix_hint": "请用户二选一：保持本机限制（该分支加 require_local_request，手机上不提供 AI 对饮开局）；或明确放开，让原邀请入口与酒窖入口采用同一规则并更新对应测试。"
+    },
+    "AH-20261230-09": {
+      "title": "页面可替居民“喝下醒酒饮品”，与点酒不等于饮酒的原则不一致",
+      "severity": "low",
+      "file": "aion-chat/cellar/routes.py",
+      "line": 265,
+      "trigger": "知在酒窖页点居民卡上的“喝醒酒饮品”或在酒局中带 session_id 调 /residents/{id}/sober。",
+      "impact": "/drink 接口禁止替居民喝酒，但 /sober 带 drink_id 时以居民身份记一条喝下蜂蜜醒酒茶的事件（有 session_id 时直接走 consume_drink）。效果只会降低醉意，风险小，但事件记录与居民自主权表述不符。",
+      "found_by": "独立复审",
+      "fix_hint": "请用户决定：保留为主人管理操作（记录为“知帮忙醒酒/重置”，不记作居民饮用）；或改为把醒酒饮品点到居民面前，由居民决定是否喝。"
+    },
+    "AH-20261230-10": {
+      "title": "酒桌小校验缺口：可给自己点酒，换杯不计入近期饮品",
+      "severity": "low",
+      "file": "aion-chat/cellar/service.py",
+      "line": 925,
+      "trigger": "居民写 [CELLAR:offer|自己的名字|威士忌]；或用 [CELLAR:swap|清酒] 换杯。",
+      "impact": "offer_drink 未拒绝 from_actor == target_actor，碰杯同理；swap 会涨醉意，但 get_actor_intoxication 的近期饮品只取 drink/refill/sober，跨场景状态块里看不到换过的酒。影响仅限描述准确性。",
+      "found_by": "独立复审",
+      "fix_hint": "offer/toast 拒绝对象为自己；近期饮品与汇总把 swap 计入。"
+    }
+  }
+}

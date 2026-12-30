@@ -1,0 +1,13 @@
+﻿[REPRO] R6a_cross_window_action_blocked: 群聊开局时私聊动作结果={'ok': False, 'action': 'drink', 'error': '当前聊天没有进行中的酒局'}, 岚醉意=0.0（预期不执行=隔离正常）
+[REPRO] R6b_self_offer_allowed: 居民可给自己点酒=True
+[REPRO] R6c_swap_missing_from_recent_summary: 换杯后醉意=0.7, 跨场景状态块含“清酒”=False
+[NO-REPRO] R1a_first_turn_sees_table: 首轮提示含酒桌=True, 共 2 次模型调用, session=csess_654e6efe4ce041
+[REPRO] R1b_fast_fail_orphan_active_session: 交流状态=failed, 酒局仍 active=True
+[NO-REPRO] R1d_real_turn_model_fail_orphan: 真实组装+模型秒失败后酒局仍 active=False
+[NO-REPRO] R1c_first_turn_without_table_under_lock: 写锁竞争下首轮提示含酒桌=True, session=csess_5f14a611782d41
+[REPRO] R2a_decay_change_resurrects_drunk: 改代谢前 level=0.0(清醒), 改为0.2后 level=2.4(微醺)
+[REPRO] R2b_max_level_not_applied_to_current: 上限改为 4.0 后 level=8.0 / max=4.0
+[REPRO] R3_read_path_ensure: 普通私聊一轮 ensure 调用 2 次（含关键词 3 次）；单次读取 10.93ms vs 去掉 ensure 8.46ms
+[REPRO] R4_keyword_ability_breaks_hot_session: 普通消息能力块=False, 含“喝酒”能力块=True, 热会话复用=False, 原因=instructions_changed
+[REPRO] R5_closed_interactions_visible_to_owner: 交流门=closed; 正文/理由泄漏=False; 酒窖可见事件=['start:user->::AI · 第二AI 的酒局', 'offer:aion->connor:白兰地:', 'decline:connor->aion:白兰地:', 'drink:connor->:清酒:', 'toast:aion->connor::', 'end:system->::']; 带快照广播 6 次
+isolated data dir: D:\Temp\ah_verify_cellar_9chx8sy6
