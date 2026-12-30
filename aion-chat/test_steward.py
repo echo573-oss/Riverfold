@@ -687,3 +687,65 @@ class StewardTests(_DirectCase):
         finally:
             config.SETTINGS.clear()
             config.SETTINGS.update(orig_settings)
+
+    async def test_multi_round_clarification_preserves_origin_and_supplements(self):
+        at = (datetime.now() + timedelta(days=9)).strftime("%Y-%m-%d 14:00")
+
+        # 第 1 轮：原始模糊请求 -> 触发首次追问
+        await self.send(self.man, "到时候记得叫我一下", record_only=True)
+        await self.batch([dict(i=0, action="ask", task="", ask="请问要提醒什么事项以及具体时间？")])
+        async with self.connect() as db:
+            p1 = await steward._open_clarifications(db, self.man)
+        self.assertEqual(len(p1), 1)
+        self.assertEqual(p1[0]["original_text"], "到时候记得叫我一下")
+        orig_time = p1[0]["original_time"]
+        id1 = p1[0]["id"]
+
+        # 第 2 轮：用户只补充事项 -> 触发二次追问，应继承第 1 轮原始请求并记录本轮补充
+        await self.send(self.man, "去医院拿复查报告", record_only=True)
+        await self.batch([dict(i=0, action="ask", task="去医院拿复查报告", ask="请问哪一天几点提醒？", resolves=id1)])
+        async with self.connect() as db:
+            p2 = await steward._open_clarifications(db, self.man)
+        self.assertEqual(len(p2), 1)
+        self.assertNotEqual(p2[0]["id"], id1)
+        self.assertEqual(p2[0]["original_text"], "到时候记得叫我一下")
+        self.assertEqual(p2[0]["original_time"], orig_time)
+        self.assertEqual(p2[0]["task"], "去医院拿复查报告")
+        self.assertEqual([s["text"] for s in p2[0]["supplements"]], ["去医院拿复查报告"])
+        id2 = p2[0]["id"]
+
+        # 第 3 轮：用户只补充时段（且模型未重复填 task）-> 触发三次追问，保留前两轮全部信息并继承 task
+        await self.send(self.man, "下周下午两点", record_only=True)
+        await self.batch([dict(i=0, action="ask", task="", ask="请问是下周星期几？", resolves=id2)])
+        async with self.connect() as db:
+            p3 = await steward._open_clarifications(db, self.man)
+        self.assertEqual(len(p3), 1)
+        self.assertEqual(p3[0]["original_text"], "到时候记得叫我一下")
+        self.assertEqual(p3[0]["original_time"], orig_time)
+        self.assertEqual(p3[0]["task"], "去医院拿复查报告")
+        self.assertEqual([s["text"] for s in p3[0]["supplements"]], ["去医院拿复查报告", "下周下午两点"])
+        id3 = p3[0]["id"]
+
+        # 第 4 轮：用户补齐星期几 -> 模型收到完整继承链，成功落库并关闭 pending
+        await self.send(self.man, "周三", record_only=True)
+        captured = []
+
+        async def model_r4(p):
+            captured.append(p)
+            return dict(items=[dict(i=0, action="add", task="去医院拿复查报告", at=at, resolves=id3)])
+
+        await life_diary._set_state("steward:" + MAN, "")
+        with patch.object(life_diary, "_call_model", side_effect=model_r4):
+            await steward.daily()
+
+        self.assertEqual(len(captured), 1)
+        self.assertIn("保留信息归属", captured[0])
+        self.assertIn("到时候记得叫我一下", captured[0])
+        self.assertIn("去医院拿复查报告", captured[0])
+        self.assertIn("下周下午两点", captured[0])
+        self.assertEqual(
+            [tuple(r) for r in await self.rows("SELECT content,trigger_at FROM schedules WHERE status='active'")],
+            [("去医院拿复查报告", at)],
+        )
+        async with self.connect() as db:
+            self.assertEqual(await steward._open_clarifications(db, self.man), [])
