@@ -10,11 +10,22 @@ from .protocol import (
     CELLAR_PROFILE_UPDATE_RE,
     build_peer_dm_cellar_prompt,
     build_space_context_blocks,
+    format_cellar_failure_notices,
     process_reply_commands,
     strip_cellar_commands,
 )
-from .schema import ensure_cellar_tables
-from .service import end_session_for_space, get_active_session_for_space
+from .schema import (
+    CELLAR_CLOSE_ATTACHMENT_TYPE,
+    CELLAR_MEMORY_EVENT_TYPES,
+    CELLAR_OPEN_ATTACHMENT_TYPE,
+    ensure_cellar_tables,
+    is_memory_eligible_cellar_message,
+)
+from .service import (
+    end_session_for_space,
+    get_active_session_for_space,
+    set_session_privacy_for_space,
+)
 from .state import (
     INTOXICATION_BLOCK_HEADER,
     SOBER_REVOCATION_NOTICE,
@@ -24,6 +35,9 @@ from .state import (
 
 __all__ = [
     "CELLAR_ACTION_RE",
+    "CELLAR_CLOSE_ATTACHMENT_TYPE",
+    "CELLAR_MEMORY_EVENT_TYPES",
+    "CELLAR_OPEN_ATTACHMENT_TYPE",
     "CELLAR_PROFILE_READ_RE",
     "CELLAR_PROFILE_UPDATE_RE",
     "INTOXICATION_BLOCK_HEADER",
@@ -33,8 +47,11 @@ __all__ = [
     "build_space_context_blocks",
     "end_session_for_space",
     "ensure_cellar_tables",
+    "format_cellar_failure_notices",
     "get_active_session_for_space",
     "is_cellar_enabled",
+    "is_memory_eligible_cellar_message",
     "process_reply_commands",
+    "set_session_privacy_for_space",
     "strip_cellar_commands",
 ]

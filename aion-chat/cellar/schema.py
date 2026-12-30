@@ -1,4 +1,4 @@
-"""不知归酒窖独立数据表定义与原创基础酒单种子。
+"""不知归酒窖独立数据表定义、轻量初始化标记与原创基础酒单种子。
 
 所有表均集中在 `cellar_*` 命名空间内，存于现有 SQLite `chat.db`，
 不修改任何既有业务表结构；停用酒窖模块时保留历史数据。
@@ -8,6 +8,21 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
+from typing import Any
+
+import config
+
+# 成对酒局聊天事件附件类型：仅有这两类明确事件纳入原有记忆整理，不放开其他系统消息。
+CELLAR_OPEN_ATTACHMENT_TYPE = "cellar_session_open"
+CELLAR_CLOSE_ATTACHMENT_TYPE = "cellar_session_close"
+CELLAR_MEMORY_EVENT_TYPES = frozenset({
+    CELLAR_OPEN_ATTACHMENT_TYPE,
+    CELLAR_CLOSE_ATTACHMENT_TYPE,
+})
+
+# 记录已在当前进程完成建表与迁移的 DB 路径，避免普通聊天每轮重复建表检查。
+_INITIALIZED_DB_KEYS: set[str] = set()
 
 # 居民默认档位骨架：仅提供分级与阈值，不代写任何台词、性格或表现描述。
 DEFAULT_TIERS: tuple[dict, ...] = (
@@ -44,6 +59,8 @@ VALID_SESSION_MODES = frozenset({
     "trio",
     "custom",
 })
+
+VALID_PRIVACY_MODES = frozenset({"public", "pending", "closed"})
 
 # 原创基础酒单（Riverfold 专属，不含外部参考项目文案与图片）。
 DEFAULT_DRINKS: tuple[dict, ...] = (
@@ -241,7 +258,6 @@ def recommend_std_units(abv: float, serving_ml: int, *, is_alcoholic: bool) -> f
     """按酒精度与单杯容量给出易预测的默认虚拟标准杯数。"""
     if not is_alcoholic or abv <= 0 or serving_ml <= 0:
         return 0.0
-    # 约以 17ml 纯酒精（如 40% × 45ml 威士忌 ≈ 18ml）为 1.0 虚拟标准杯。
     return round(max(0.1, min(5.0, (float(abv) * int(serving_ml)) / 1700.0)), 1)
 
 
@@ -249,8 +265,48 @@ def default_tiers_json() -> str:
     return json.dumps([dict(t) for t in DEFAULT_TIERS], ensure_ascii=False)
 
 
+def is_memory_eligible_cellar_message(attachments_raw: Any) -> bool:
+    """仅当系统消息携带明确的开席事件或散场小结附件时返回 True。"""
+    if not attachments_raw:
+        return False
+    if isinstance(attachments_raw, str):
+        if (
+            CELLAR_OPEN_ATTACHMENT_TYPE not in attachments_raw
+            and CELLAR_CLOSE_ATTACHMENT_TYPE not in attachments_raw
+        ):
+            return False
+        try:
+            atts = json.loads(attachments_raw)
+        except (TypeError, ValueError):
+            return False
+    elif isinstance(attachments_raw, list):
+        atts = attachments_raw
+    else:
+        return False
+    if not isinstance(atts, list):
+        return False
+    return any(
+        isinstance(item, dict) and item.get("type") in CELLAR_MEMORY_EVENT_TYPES
+        for item in atts
+    )
+
+
+def _current_db_key() -> str:
+    try:
+        return str(Path(config.DB_PATH).resolve())
+    except Exception:
+        return str(config.DB_PATH)
+
+
+def reset_schema_init_cache() -> None:
+    _INITIALIZED_DB_KEYS.clear()
+
+
 async def ensure_cellar_tables(db) -> None:
-    """幂等创建不知归酒窖 6 张独立表，并仅在空酒柜时写入原创基础酒单。"""
+    """幂等创建不知归酒窖 6 张独立表，并在空酒柜时写入原创基础酒单。
+
+    常规入口为 database.init_db()；调用完成后记入当前 DB 路径缓存。
+    """
     await db.execute("""
         CREATE TABLE IF NOT EXISTS cellar_drinks (
             id TEXT PRIMARY KEY,
@@ -311,6 +367,7 @@ async def ensure_cellar_tables(db) -> None:
             status TEXT NOT NULL DEFAULT 'active',
             space_type TEXT NOT NULL DEFAULT 'solo',
             space_id TEXT NOT NULL DEFAULT '',
+            privacy_mode TEXT NOT NULL DEFAULT 'public',
             host_present INTEGER NOT NULL DEFAULT 1,
             started_by TEXT NOT NULL DEFAULT 'user',
             started_at REAL NOT NULL,
@@ -318,6 +375,14 @@ async def ensure_cellar_tables(db) -> None:
             summary_note TEXT NOT NULL DEFAULT ''
         )
     """)
+    sess_cols = {
+        r[1]
+        for r in await (await db.execute("PRAGMA table_info(cellar_sessions)")).fetchall()
+    }
+    if sess_cols and "privacy_mode" not in sess_cols:
+        await db.execute(
+            "ALTER TABLE cellar_sessions ADD COLUMN privacy_mode TEXT NOT NULL DEFAULT 'public'"
+        )
     await db.execute(
         "CREATE INDEX IF NOT EXISTS idx_cellar_sessions_space "
         "ON cellar_sessions(space_type, space_id, status)"
@@ -362,10 +427,19 @@ async def ensure_cellar_tables(db) -> None:
             level_after REAL,
             note TEXT NOT NULL DEFAULT '',
             source_msg_id TEXT NOT NULL DEFAULT '',
+            is_private INTEGER NOT NULL DEFAULT 0,
             idempotency_key TEXT UNIQUE,
             created_at REAL NOT NULL
         )
     """)
+    ev_cols = {
+        r[1]
+        for r in await (await db.execute("PRAGMA table_info(cellar_events)")).fetchall()
+    }
+    if ev_cols and "is_private" not in ev_cols:
+        await db.execute(
+            "ALTER TABLE cellar_events ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0"
+        )
     await db.execute(
         "CREATE INDEX IF NOT EXISTS idx_cellar_events_actor "
         "ON cellar_events(actor_id, created_at DESC)"
@@ -375,7 +449,6 @@ async def ensure_cellar_tables(db) -> None:
         "ON cellar_events(session_id, created_at ASC)"
     )
 
-    # 仅在首次初始化（空表）时注入基础酒单；用户后续删改不强制写回。
     row = await (await db.execute("SELECT COUNT(*) FROM cellar_drinks")).fetchone()
     if row and int(row[0]) == 0:
         now = time.time()
@@ -402,3 +475,12 @@ async def ensure_cellar_tables(db) -> None:
                     now,
                 ),
             )
+    _INITIALIZED_DB_KEYS.add(_current_db_key())
+
+
+async def ensure_cellar_tables_if_needed(db) -> None:
+    """仅在当前 DB 路径尚未由 init_db 初始化时兜底建表（仅写入口按需使用）。"""
+    key = _current_db_key()
+    if key in _INITIALIZED_DB_KEYS:
+        return
+    await ensure_cellar_tables(db)

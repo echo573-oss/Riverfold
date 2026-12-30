@@ -101,6 +101,7 @@
       case 'decline': return `${t} · ${who} 婉拒了 ${drink || '递来的酒'}${ev.note ? `（${ev.note}）` : ''}`;
       case 'toast': return `${t} · ${who} 与 ${target || '大家'} 碰杯`;
       case 'sober': return `${t} · ${who} 喝了 ${drink || '醒酒饮品'} 醒酒`;
+      case 'admin_sober': return `${t} · ${ev.note || '主人调整虚拟状态为清醒'}`;
       case 'join': return `${t} · ${who} 入席`;
       case 'leave': return `${t} · ${who} 提前离席`;
       case 'end': return `${t} · 散场`;
@@ -123,15 +124,18 @@
     }
 
     host.innerHTML = state.active_sessions.map(session => {
+      const isPrivate = session.privacy_mode && session.privacy_mode !== 'public';
       const cupsHtml = session.cups.map(cup => {
         const intox = cup.intoxication;
         const badge = intox
           ? `<span class="cellar-badge">${esc(intox.tier_label)} · ${intox.level.toFixed(1)}</span>`
           : `<span class="cellar-badge cellar-badge-muted">${cup.in_seat ? '在席' : '已离席'}</span>`;
-        const currentLine = cup.current_drink_name
-          ? `当前杯中：${esc(cup.current_drink_name)}（共 ${cup.drinks_count} 杯）`
-          : '当前空杯';
-        const offeredLine = cup.offered_drink_name
+        const currentLine = isPrivate
+          ? '闭门对饮中，细节保密'
+          : (cup.current_drink_name
+            ? `当前杯中：${esc(cup.current_drink_name)}（共 ${cup.drinks_count} 杯）`
+            : '当前空杯');
+        const offeredLine = (!isPrivate && cup.offered_drink_name)
           ? `<div class="cellar-offer-note">${esc(cup.offered_by_name)} 递来一杯「${esc(cup.offered_drink_name)}」，等待回应</div>`
           : '';
         const seatAction = cup.actor_id === 'user'
@@ -272,8 +276,7 @@
           <div class="cellar-actions-row">
             <button type="button" class="cellar-btn" data-edit-profile="${esc(item.actor_id)}" ${!state.enabled ? 'disabled' : ''}>查看 / 调整醉态</button>
             <button type="button" class="cellar-btn" data-copy-invite="${esc(item.actor_id)}">复制邀写提示语</button>
-            ${!info.is_sober ? `<button type="button" class="cellar-btn" data-sober-actor="${esc(item.actor_id)}" data-sober-mode="partial" ${!state.enabled ? 'disabled' : ''}>来杯醒酒茶</button>` : ''}
-            ${!info.is_sober ? `<button type="button" class="cellar-btn cellar-btn-danger" data-sober-actor="${esc(item.actor_id)}" data-sober-mode="full" ${!state.enabled ? 'disabled' : ''}>彻底醒酒</button>` : ''}
+            ${!info.is_sober ? `<button type="button" class="cellar-btn cellar-btn-danger" data-sober-actor="${esc(item.actor_id)}" ${!state.enabled ? 'disabled' : ''}>调整为清醒（管理）</button>` : ''}
           </div>
         </article>`;
     }).join('');
@@ -286,8 +289,11 @@
       return;
     }
     host.innerHTML = state.recent_sessions.map(session => {
-      const summaryCups = session.cups.map(c => `${c.name}（${c.drinks_count}杯${c.current_drink_name ? ` · ${c.current_drink_name}` : ''}）`).join('、');
-      const eventsHtml = (session.events || []).slice(-10).map(ev => `<li>${esc(formatEventLine(ev))}</li>`).join('');
+      const isPrivate = session.privacy_mode && session.privacy_mode !== 'public';
+      const summaryCups = isPrivate
+        ? '闭门对饮（饮品与互动细节已按闭门约定隐藏）'
+        : session.cups.map(c => `${c.name}（${c.drinks_count}杯${c.current_drink_name ? ` · ${c.current_drink_name}` : ''}）`).join('、');
+      const eventsHtml = isPrivate ? '' : (session.events || []).slice(-10).map(ev => `<li>${esc(formatEventLine(ev))}</li>`).join('');
       return `
         <article class="cellar-card">
           <div class="cellar-card-head">
@@ -563,7 +569,7 @@
       const copyBtn = event.target.closest('[data-copy-invite]');
       if (copyBtn) {
         const r = state.residents.find(x => x.actor_id === copyBtn.dataset.copyInvite);
-        const promptText = `我们楼下的「不知归」酒窖准备好了。你可以亲自写一下你在微醺、酒意渐浓、醉酒、沉醉这几个档位下各自的状态体会，还有你觉得自己的酒量（耐受度）和醒酒快慢吗？写好直接更新进你的酒窖醉态档案就行。`;
+        const promptText = `我们楼下的「不知归」酒窖准备好了。你可以亲自写一下你在微醺、酒意渐浓、醉酒、沉醉这几个档位下各自的状态体会，还有你的耐受度与每小时代谢速度吗？写好后在回复末尾附上：\n[CELLAR_PROFILE_UPDATE]{"tolerance":1.0,"decay_per_hour":1.0,"tier_updates":{"微醺":"...","酒意渐浓":"...","醉酒":"...","沉醉":"..."}}[/CELLAR_PROFILE_UPDATE]`;
         try {
           await navigator.clipboard.writeText(promptText);
           toast(`已复制给 ${r?.name || ''} 的邀写提示语`);
@@ -575,14 +581,16 @@
       const soberBtn = event.target.closest('[data-sober-actor]');
       if (soberBtn) {
         const actor = soberBtn.dataset.soberActor;
-        const mode = soberBtn.dataset.soberMode;
-        const soberDrink = state.drinks.find(d => d.std_units < 0);
+        const ok = typeof window.aionConfirm === 'function'
+          ? await window.aionConfirm('确定通过主人管理操作将其虚拟状态直接调整为清醒吗？（如需递醒酒茶由居民自主决定，请在酒桌使用点酒功能。）')
+          : true;
+        if (!ok) return;
         try {
           await api(`/residents/${encodeURIComponent(actor)}/sober`, {
             method: 'POST',
-            body: JSON.stringify(mode === 'partial' && soberDrink ? { drink_id: soberDrink.id } : {}),
+            body: JSON.stringify({ note: '主人调整虚拟状态为清醒' }),
           });
-          toast(mode === 'partial' ? '已喝下醒酒饮品' : '已彻底醒酒');
+          toast('已将虚拟状态调整为清醒');
           await loadAll();
         } catch (err) {
           toast(err.message);

@@ -2,10 +2,9 @@
 
 设计约束：
 - 严格按 actor_id 隔离读写；绝不为 user 计算或存储任何虚拟醉意值。
-- 采用读取时懒计算代谢，不新增后台定时醒酒任务。
-- 清醒时渲染结果为空串；热会话中从醉意消退至清醒的状态刷新交给
-  ai_providers._REVOCABLE_STATE_SLOTS 统一处理，随后恢复零注入。
-- 停用 cellar 能力时，对外返回空串并拒绝写入，但不删除历史数据。
+- 全部只读入口零建表检查、零写库，建表统一收口在 database.init_db()。
+- 修改耐受度/代谢速度/上限前先按旧参数结算当前醉意并钳制至新上限，避免旧酒复活或越界。
+- 闭门饮酒延续居民自身醉意状态，但绝不写入公开酒名或暴露闭门饮酒明细。
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ import aiosqlite
 
 import residents
 from database import get_db
-from .schema import DEFAULT_TIERS, default_tiers_json, ensure_cellar_tables
+from .schema import DEFAULT_TIERS, default_tiers_json, ensure_cellar_tables_if_needed
 
 # 与 ai_providers._classify_slow_context_slot 保持精确前缀约定。
 INTOXICATION_BLOCK_HEADER = "【此刻酒意状态】"
@@ -153,26 +152,19 @@ def is_sober_level(level: float, tiers: list[dict[str, Any]]) -> bool:
     return value < first_tipsy
 
 
-async def _ensure_profile_row(db, actor_id: str) -> dict[str, Any]:
-    actor = _validate_resident_actor(actor_id)
-    db.row_factory = aiosqlite.Row
-    cur = await db.execute("SELECT * FROM cellar_profiles WHERE actor_id = ?", (actor,))
-    row = await cur.fetchone()
-    if row is None:
-        now = time.time()
-        tiers_str = default_tiers_json()
-        await db.execute(
-            """
-            INSERT OR IGNORE INTO cellar_profiles (
-                actor_id, tolerance, decay_per_hour, max_level,
-                tiers_json, prev_tiers_json, self_authored, version, updated_by, updated_at
-            ) VALUES (?, 1.0, 1.0, 10.0, ?, '[]', 0, 1, 'system', ?)
-            """,
-            (actor, tiers_str, now),
-        )
-        cur = await db.execute("SELECT * FROM cellar_profiles WHERE actor_id = ?", (actor,))
-        row = await cur.fetchone()
-    return _row_to_profile(dict(row))
+def _default_profile(actor_id: str) -> dict[str, Any]:
+    return {
+        "actor_id": actor_id,
+        "tolerance": 1.0,
+        "decay_per_hour": 1.0,
+        "max_level": 10.0,
+        "tiers": [dict(t) for t in DEFAULT_TIERS],
+        "has_previous_version": False,
+        "self_authored": False,
+        "version": 1,
+        "updated_by": "",
+        "updated_at": 0.0,
+    }
 
 
 def _row_to_profile(row: dict[str, Any]) -> dict[str, Any]:
@@ -196,16 +188,52 @@ def _row_to_profile(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+async def _read_profile_readonly(db, actor_id: str) -> dict[str, Any]:
+    """纯只读查询居民醉态档案，缺行时内存返回默认骨架，绝不写库。"""
+    actor = _validate_resident_actor(actor_id)
+    db.row_factory = aiosqlite.Row
+    try:
+        row = await (
+            await db.execute("SELECT * FROM cellar_profiles WHERE actor_id = ?", (actor,))
+        ).fetchone()
+    except aiosqlite.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return _default_profile(actor)
+        raise
+    return _row_to_profile(dict(row)) if row is not None else _default_profile(actor)
+
+
+async def _ensure_profile_row_for_write(db, actor_id: str) -> dict[str, Any]:
+    """仅在写事务内确保目标居民存在可更新的档案行。"""
+    actor = _validate_resident_actor(actor_id)
+    db.row_factory = aiosqlite.Row
+    row = await (
+        await db.execute("SELECT * FROM cellar_profiles WHERE actor_id = ?", (actor,))
+    ).fetchone()
+    if row is None:
+        now = time.time()
+        await db.execute(
+            """
+            INSERT OR IGNORE INTO cellar_profiles (
+                actor_id, tolerance, decay_per_hour, max_level,
+                tiers_json, prev_tiers_json, self_authored, version, updated_by, updated_at
+            ) VALUES (?, 1.0, 1.0, 10.0, ?, '[]', 0, 1, 'system', ?)
+            """,
+            (actor, default_tiers_json(), now),
+        )
+        row = await (
+            await db.execute("SELECT * FROM cellar_profiles WHERE actor_id = ?", (actor,))
+        ).fetchone()
+    return _row_to_profile(dict(row))
+
+
 async def get_actor_profile(actor_id: str, *, db=None) -> dict[str, Any]:
-    """读取居民醉态设定与耐受/代谢参数。"""
+    """纯只读读取居民醉态设定与耐受/代谢参数。"""
     actor = _validate_resident_actor(actor_id)
     if db is not None:
-        return await _ensure_profile_row(db, actor)
+        return await _read_profile_readonly(db, actor)
     async with get_db() as conn:
-        await ensure_cellar_tables(conn)
-        profile = await _ensure_profile_row(conn, actor)
-        await conn.commit()
-        return profile
+        return await _read_profile_readonly(conn, actor)
 
 
 async def update_actor_profile(
@@ -218,19 +246,18 @@ async def update_actor_profile(
     tiers: list[dict[str, Any]] | None = None,
     tier_updates: dict[str, str] | None = None,
     self_authored: bool | None = None,
+    now: float | None = None,
     db=None,
 ) -> dict[str, Any]:
-    """更新居民醉态设定，自动保留上一版本快照防误覆盖。
-
-    权限守卫：居民只能修改自己的档案；仅 'user' 或居民本人可写。
-    """
+    """更新居民醉态设定，先按旧参数结算当前醉意并钳制至新上限，再保存新参数与历史快照。"""
     actor = _validate_resident_actor(actor_id)
     editor = str(updated_by or "").strip()
     if editor not in ("user", actor):
         raise CellarStateError("居民只能修改自己的醉态设定，不能代改他人", 403)
+    ts = time.time() if now is None else float(now)
 
     async def _apply(conn) -> dict[str, Any]:
-        current = await _ensure_profile_row(conn, actor)
+        current = await _ensure_profile_row_for_write(conn, actor)
         new_tol = current["tolerance"]
         if tolerance is not None:
             val = float(tolerance)
@@ -265,6 +292,28 @@ async def update_actor_profile(
                 if target is not None:
                     target["description"] = str(desc or "").strip()[:1200]
 
+        # 参数生效前先按旧代谢速度把当前醉意结算到 ts，并钳制到新的上限，
+        # 防止调低代谢速度让已经醒掉的旧酒“复活”，或调低上限后出现 level > max_level。
+        if new_decay != current["decay_per_hour"] or new_max != current["max_level"]:
+            intox_row = await (
+                await conn.execute(
+                    "SELECT stored_level, updated_at FROM cellar_intoxication WHERE actor_id = ?",
+                    (actor,),
+                )
+            ).fetchone()
+            if intox_row is not None:
+                settled = compute_decayed_level(
+                    float(intox_row["stored_level"] or 0.0),
+                    float(intox_row["updated_at"] or 0.0),
+                    current["decay_per_hour"],
+                    now=ts,
+                )
+                clamped = round(max(0.0, min(new_max, settled)), 3)
+                await conn.execute(
+                    "UPDATE cellar_intoxication SET stored_level = ?, updated_at = ? WHERE actor_id = ?",
+                    (clamped, ts, actor),
+                )
+
         has_any_desc = any(
             str(t.get("description") or "").strip()
             for t in new_tiers
@@ -275,7 +324,6 @@ async def update_actor_profile(
             if self_authored is not None
             else (current["self_authored"] or (editor == actor and has_any_desc))
         )
-        now = time.time()
         await conn.execute(
             """
             UPDATE cellar_profiles
@@ -292,16 +340,16 @@ async def update_actor_profile(
                 json.dumps(new_tiers, ensure_ascii=False),
                 1 if authored else 0,
                 editor,
-                now,
+                ts,
                 actor,
             ),
         )
-        return await _ensure_profile_row(conn, actor)
+        return await _read_profile_readonly(conn, actor)
 
     if db is not None:
         return await _apply(db)
     async with get_db() as conn:
-        await ensure_cellar_tables(conn)
+        await ensure_cellar_tables_if_needed(conn)
         await conn.execute("BEGIN IMMEDIATE")
         try:
             updated = await _apply(conn)
@@ -319,12 +367,13 @@ async def restore_previous_profile(actor_id: str, *, updated_by: str) -> dict[st
     if editor not in ("user", actor):
         raise CellarStateError("无权恢复他人的醉态设定", 403)
     async with get_db() as conn:
-        await ensure_cellar_tables(conn)
+        await ensure_cellar_tables_if_needed(conn)
         conn.row_factory = aiosqlite.Row
         await conn.execute("BEGIN IMMEDIATE")
         try:
-            cur = await conn.execute("SELECT * FROM cellar_profiles WHERE actor_id = ?", (actor,))
-            row = await cur.fetchone()
+            row = await (
+                await conn.execute("SELECT * FROM cellar_profiles WHERE actor_id = ?", (actor,))
+            ).fetchone()
             if not row or not str(row["prev_tiers_json"] or "").strip() or row["prev_tiers_json"] == "[]":
                 raise CellarStateError("没有可恢复的上一版本", 404)
             now = time.time()
@@ -340,7 +389,7 @@ async def restore_previous_profile(actor_id: str, *, updated_by: str) -> dict[st
                 """,
                 (editor, now, actor),
             )
-            profile = await _ensure_profile_row(conn, actor)
+            profile = await _read_profile_readonly(conn, actor)
             await conn.commit()
             return profile
         except Exception:
@@ -355,18 +404,26 @@ async def get_actor_intoxication(
     include_recent_drinks: bool = True,
     db=None,
 ) -> dict[str, Any]:
-    """读取单个居民的实时醉意状态（懒计算代谢，纯只读不写盘）。"""
+    """纯只读获取单个居民的实时醉意状态（懒计算代谢，零建表、零写盘）。"""
     actor = _validate_resident_actor(actor_id)
     ts = time.time() if now is None else float(now)
 
     async def _read(conn) -> dict[str, Any]:
         conn.row_factory = aiosqlite.Row
-        profile = await _ensure_profile_row(conn, actor)
-        cur = await conn.execute(
-            "SELECT * FROM cellar_intoxication WHERE actor_id = ?",
-            (actor,),
-        )
-        row = await cur.fetchone()
+        profile = await _read_profile_readonly(conn, actor)
+        try:
+            row = await (
+                await conn.execute(
+                    "SELECT * FROM cellar_intoxication WHERE actor_id = ?",
+                    (actor,),
+                )
+            ).fetchone()
+        except aiosqlite.OperationalError as exc:
+            if "no such table" in str(exc).lower():
+                row = None
+            else:
+                raise
+
         if row is None:
             stored_level = 0.0
             updated_at = 0.0
@@ -383,6 +440,7 @@ async def get_actor_intoxication(
         current_level = compute_decayed_level(
             stored_level, updated_at, profile["decay_per_hour"], now=ts
         )
+        current_level = round(min(profile["max_level"], current_level), 3)
         tier = resolve_tier(current_level, profile["tiers"])
         sober = is_sober_level(current_level, profile["tiers"])
         hours_to_sober = (
@@ -394,19 +452,24 @@ async def get_actor_intoxication(
         recent_drinks: list[dict[str, Any]] = []
         if include_recent_drinks:
             since = ts - _RECENT_DRINK_WINDOW_SECONDS
-            ev_cur = await conn.execute(
-                """
-                SELECT id, session_id, event_type, drink_name, std_units, effective_delta, created_at
-                FROM cellar_events
-                WHERE actor_id = ?
-                  AND event_type IN ('drink', 'refill', 'sober')
-                  AND created_at >= ?
-                ORDER BY created_at DESC
-                LIMIT 8
-                """,
-                (actor, since),
-            )
-            recent_drinks = [dict(r) for r in await ev_cur.fetchall()]
+            try:
+                ev_cur = await conn.execute(
+                    """
+                    SELECT id, session_id, event_type, drink_name, std_units, effective_delta, created_at
+                    FROM cellar_events
+                    WHERE actor_id = ?
+                      AND is_private = 0
+                      AND event_type IN ('drink', 'swap', 'refill', 'sober')
+                      AND created_at >= ?
+                    ORDER BY created_at DESC
+                    LIMIT 8
+                    """,
+                    (actor, since),
+                )
+                recent_drinks = [dict(r) for r in await ev_cur.fetchall()]
+            except aiosqlite.OperationalError as exc:
+                if "no such table" not in str(exc).lower():
+                    raise
 
         return {
             "actor_id": actor,
@@ -431,10 +494,7 @@ async def get_actor_intoxication(
     if db is not None:
         return await _read(db)
     async with get_db() as conn:
-        await ensure_cellar_tables(conn)
-        result = await _read(conn)
-        await conn.commit()
-        return result
+        return await _read(conn)
 
 
 async def apply_intoxication_delta(
@@ -449,10 +509,15 @@ async def apply_intoxication_delta(
     target_actor_id: str = "",
     note: str = "",
     source_msg_id: str = "",
+    is_private: bool = False,
     idempotency_key: str | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
-    """在调用方事务内幂等结算居民的饮酒/醒酒状态变更。"""
+    """在调用方事务内幂等结算居民的饮酒/醒酒状态变更。
+
+    is_private=True（闭门双人交流）时：照常更新居民实时醉意值以延续状态，
+    但绝不将具体饮品名写入 last_drink_name 或公开事件字段，防止闭门细节泄露。
+    """
     actor = _validate_resident_actor(actor_id)
     ts = time.time() if now is None else float(now)
     db.row_factory = aiosqlite.Row
@@ -472,13 +537,14 @@ async def apply_intoxication_delta(
                 "state": state,
             }
 
-    profile = await _ensure_profile_row(db, actor)
-    cur = await db.execute(
-        "SELECT stored_level, updated_at, last_drink_name, last_drink_at, last_session_id "
-        "FROM cellar_intoxication WHERE actor_id = ?",
-        (actor,),
-    )
-    row = await cur.fetchone()
+    profile = await _ensure_profile_row_for_write(db, actor)
+    row = await (
+        await db.execute(
+            "SELECT stored_level, updated_at, last_drink_name, last_drink_at, last_session_id "
+            "FROM cellar_intoxication WHERE actor_id = ?",
+            (actor,),
+        )
+    ).fetchone()
     prev_stored = float(row["stored_level"]) if row else 0.0
     prev_updated = float(row["updated_at"]) if row else 0.0
     before = compute_decayed_level(prev_stored, prev_updated, profile["decay_per_hour"], now=ts)
@@ -487,7 +553,6 @@ async def apply_intoxication_delta(
     if units > 0.0:
         effective_delta = round(units / max(0.3, profile["tolerance"]), 3)
     elif units < 0.0:
-        # 醒酒饮品/主动醒酒直接扣减，不因耐受度打折。
         effective_delta = round(units, 3)
     else:
         effective_delta = 0.0
@@ -495,9 +560,30 @@ async def apply_intoxication_delta(
     after = round(max(0.0, min(profile["max_level"], before + effective_delta)), 3)
     actual_delta = round(after - before, 3)
 
-    last_drink_name = drink_name if units > 0 else (str(row["last_drink_name"]) if row else "")
-    last_drink_at = ts if units > 0 else (float(row["last_drink_at"]) if row else 0.0)
-    last_session_id = session_id or (str(row["last_session_id"]) if row else "")
+    if is_private:
+        # 闭门交流饮酒绝不暴露具体酒名；保留既有公开酒名或在清空后置空。
+        last_drink_name = "" if after <= 0.0 else (str(row["last_drink_name"]) if row else "")
+        last_drink_at = ts if units > 0 else (float(row["last_drink_at"]) if row else 0.0)
+        last_session_id = str(row["last_session_id"]) if row else ""
+        stored_drink_id = ""
+        stored_drink_name = ""
+        stored_note = ""
+        stored_msg_id = ""
+    else:
+        if units > 0:
+            last_drink_name = drink_name
+            last_drink_at = ts
+        elif after <= 0.0:
+            last_drink_name = ""
+            last_drink_at = float(row["last_drink_at"]) if row else 0.0
+        else:
+            last_drink_name = str(row["last_drink_name"]) if row else ""
+            last_drink_at = float(row["last_drink_at"]) if row else 0.0
+        last_session_id = session_id or (str(row["last_session_id"]) if row else "")
+        stored_drink_id = drink_id
+        stored_drink_name = drink_name
+        stored_note = str(note or "")[:240]
+        stored_msg_id = str(source_msg_id or "")
 
     await db.execute(
         """
@@ -520,8 +606,8 @@ async def apply_intoxication_delta(
         INSERT INTO cellar_events (
             id, session_id, actor_id, target_actor_id, event_type,
             drink_id, drink_name, std_units, effective_delta,
-            level_before, level_after, note, source_msg_id, idempotency_key, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            level_before, level_after, note, source_msg_id, is_private, idempotency_key, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             event_id,
@@ -529,14 +615,15 @@ async def apply_intoxication_delta(
             actor,
             target_actor_id,
             event_type,
-            drink_id,
-            drink_name,
+            stored_drink_id,
+            stored_drink_name,
             units,
             actual_delta,
             before,
             after,
-            str(note or "")[:240],
-            str(source_msg_id or ""),
+            stored_note,
+            stored_msg_id,
+            1 if is_private else 0,
             idempotency_key,
             ts,
         ),
@@ -554,16 +641,17 @@ async def sober_up_actor(
     actor_id: str,
     *,
     amount: float | None = None,
+    event_type: str = "admin_sober",
     drink_id: str = "",
-    drink_name: str = "主动醒酒",
+    drink_name: str = "",
     session_id: str = "",
-    note: str = "",
+    note: str = "主人调整虚拟状态为清醒",
     source_msg_id: str = "",
     idempotency_key: str | None = None,
     now: float | None = None,
     db=None,
 ) -> dict[str, Any]:
-    """主动醒酒：amount 为 None 时彻底清零，否则扣减指定值。"""
+    """主人调整居民虚拟醉意状态的管理操作（明确不记为居民自己喝下醒酒茶）。"""
     actor = _validate_resident_actor(actor_id)
     ts = time.time() if now is None else float(now)
 
@@ -583,7 +671,7 @@ async def sober_up_actor(
             drink_id=drink_id,
             drink_name=drink_name,
             session_id=session_id,
-            event_type="sober",
+            event_type=event_type,
             note=note,
             source_msg_id=source_msg_id,
             idempotency_key=idempotency_key,
@@ -593,7 +681,7 @@ async def sober_up_actor(
     if db is not None:
         return await _run(db)
     async with get_db() as conn:
-        await ensure_cellar_tables(conn)
+        await ensure_cellar_tables_if_needed(conn)
         await conn.execute("BEGIN IMMEDIATE")
         try:
             result = await _run(conn)
@@ -605,11 +693,11 @@ async def sober_up_actor(
 
 
 def _summarize_recent_drinks(events: list[dict[str, Any]]) -> str:
-    """把近期饮酒事件折叠成易读短句，如「威士忌 × 6、清酒 × 1」。"""
+    """把近期公开饮酒事件（含 drink/swap/refill）折叠成易读短句。"""
     counts: dict[str, int] = {}
     order: list[str] = []
     for ev in reversed(events):
-        if ev.get("event_type") not in ("drink", "refill"):
+        if ev.get("event_type") not in ("drink", "swap", "refill"):
             continue
         if float(ev.get("std_units") or 0.0) <= 0.0:
             continue
@@ -630,7 +718,7 @@ async def build_actor_intoxication_prompt(
     now: float | None = None,
     db=None,
 ) -> str:
-    """跨场景统一醉意状态块渲染器（清醒或停用酒窖时返回空串）。"""
+    """跨场景统一醉意状态块渲染器（纯只读；清醒或停用酒窖时返回空串）。"""
     if not is_cellar_enabled():
         return ""
     clean = str(actor_id or "").strip()

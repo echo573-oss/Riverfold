@@ -144,7 +144,6 @@ class EndSessionBody(BaseModel):
 
 class SoberBody(BaseModel):
     session_id: str = ""
-    drink_id: str = ""
     amount: Optional[float] = None
     note: str = Field(default="", max_length=240)
 
@@ -263,11 +262,11 @@ async def api_restore_resident_profile(actor_id: str):
 
 @router.post("/api/cellar/residents/{actor_id}/sober")
 async def api_sober_resident(actor_id: str, body: SoberBody):
+    """主人管理操作：手动调整居民虚拟醉意状态，不记为居民自主饮用醒酒茶。"""
     try:
         result = await sober_resident_action(
             actor_id,
             session_id=body.session_id,
-            drink_id=body.drink_id,
             amount=body.amount,
             note=body.note,
         )
