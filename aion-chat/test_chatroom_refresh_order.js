@@ -134,6 +134,9 @@ test('reconnect reconciles historical creates, edits and deletes with one fresh 
   assert.equal(ctx.crMessagesById.m1.content, 'visible');
   assert.equal(refreshes, 1);
   assert.equal(ctx.localStorage.getItem('sync'), undefined);
+  // 真实重读会换上最新一页：m1 已被删除，不在页里，也不再显示。
+  ctx.crMessagesById = {};
+  ctx.crLatestPageIds = new Set();
   releaseRefresh(true);
   await replay;
   assert.equal(ctx.localStorage.getItem('sync'), '3');

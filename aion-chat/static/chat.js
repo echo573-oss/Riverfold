@@ -1879,62 +1879,107 @@ function setCurrentMessages(messages) {
 }
 
 // ── WebSocket 同步 ──
-function rememberPrivateSyncSeq(event) {
+// 每条新连接都从“有缺口”开始：缺口真正补完（服务端说没有更多、需要整体重读时已重读成功）之前，
+// 实时事件不能把游标带过还没补的事件。
+let privateSyncLiveCursor = false;
+let privateSyncGapGeneration = 0;
+let privateSyncReplayAgain = false;
+
+function rememberPrivateSyncSeq(event, { live = false } = {}) {
+  if (live && !privateSyncLiveCursor) return;
   const seq = Number(event?.sync_seq || 0);
   if (!seq) return;
   const current = Number(localStorage.getItem(PRIVATE_SYNC_SEQ_KEY) || 0);
   if (seq > current) localStorage.setItem(PRIVATE_SYNC_SEQ_KEY, String(seq));
 }
 
-async function reconcilePrivateSync() {
-  if (privateSyncReplayPromise) return privateSyncReplayPromise;
-  privateSyncReplayPromise = (async () => {
-    let after = Number(localStorage.getItem(PRIVATE_SYNC_SEQ_KEY) || 0);
-    for (let batch = 0; batch < 20; batch++) {
-      const result = await api('GET', `/api/sync/changes?after=${after}&limit=200`, null, { timeoutMs: 10000 });
-      if (result?.reset_required) {
-        await refreshCurrentConversationFromServer();
-        const latest = Number(result.latest_seq || 0);
-        localStorage.setItem(PRIVATE_SYNC_SEQ_KEY, String(latest));
-        break;
-      }
-      const events = Array.isArray(result?.events) ? result.events : [];
-      events.forEach(event => {
-        // Replayed sync_event messages share the live event shape and dedupe by ID.
-        handleSync(event);
-        rememberPrivateSyncSeq(event);
-        after = Math.max(after, Number(event.sync_seq || 0));
-      });
-      if (!result?.has_more || !events.length) break;
+function markPrivateSyncGap() {
+  privateSyncLiveCursor = false;
+  privateSyncGapGeneration++;
+}
+
+// 补一轮；返回 true 表示缺口已补完。已补上的事件照常记进游标，没补完的留给下次恢复。
+async function replayPrivateSyncOnce() {
+  let after = Number(localStorage.getItem(PRIVATE_SYNC_SEQ_KEY) || 0);
+  for (let batch = 0; batch < 20; batch++) {
+    const result = await api('GET', `/api/sync/changes?after=${after}&limit=200`, null, { timeoutMs: 10000 });
+    if (result?.reset_required) {
+      // 没打开会话时无需重读；打开了就必须重读成功才算补完。
+      if (currentConvId && !await refreshCurrentConversationFromServer()) return false;
+      const latest = Number(result.latest_seq || 0);
+      localStorage.setItem(PRIVATE_SYNC_SEQ_KEY, String(latest));
+      return true;
     }
-  })().catch(e => console.warn('[chat sync] reconcile failed:', e))
-    .finally(() => { privateSyncReplayPromise = null; });
+    const events = Array.isArray(result?.events) ? result.events : [];
+    events.forEach(event => {
+      // Replayed sync_event messages share the live event shape and dedupe by ID.
+      handleSync(event);
+      rememberPrivateSyncSeq(event);
+      after = Math.max(after, Number(event.sync_seq || 0));
+    });
+    if (!result?.has_more || !events.length) return true;
+  }
+  return false;
+}
+
+async function reconcilePrivateSync() {
+  if (privateSyncReplayPromise) {
+    // 进行中的这次补读可能早于刚发生的断线，结束后再补一次。
+    privateSyncReplayAgain = true;
+    return privateSyncReplayPromise;
+  }
+  privateSyncReplayPromise = (async () => {
+    do {
+      privateSyncReplayAgain = false;
+      const generation = privateSyncGapGeneration;
+      let complete = false;
+      // 这一轮失败只结束这一轮；期间登记过的再补一次照样执行。
+      try { complete = await replayPrivateSyncOnce(); }
+      catch (e) { console.warn('[chat sync] reconcile failed:', e); }
+      if (complete && generation === privateSyncGapGeneration && ws?.readyState === WebSocket.OPEN) {
+        privateSyncLiveCursor = true;
+      }
+    } while (privateSyncReplayAgain);
+  })().finally(() => { privateSyncReplayPromise = null; });
   return privateSyncReplayPromise;
 }
 
+// 同一页面只保留一条连接：正在连或已连上时不再新建；提前重连会取消排队中的延时重连；
+// 被替换或已关闭的旧连接，其回调一律不再碰当前状态。
+let wsReconnectTimer = null;
 function connectWS() {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+  clearTimeout(wsReconnectTimer);
+  wsReconnectTimer = null;
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  ws = new WebSocket(`${proto}//${location.host}/ws`);
-  ws.onopen = () => {
+  const socket = new WebSocket(`${proto}//${location.host}/ws`);
+  ws = socket;
+  // 换上新连接就意味着旧连接收不到的事件可能漏了（含旧连接还在关闭中、关闭回调被忽略的情况）。
+  markPrivateSyncGap();
+  socket.onopen = () => {
+    if (ws !== socket) return;
     window.AionMessageNotifications?.initBaseline();
-    ws.send(JSON.stringify({type:'register_client',client_id:_clientId}));
+    socket.send(JSON.stringify({type:'register_client',client_id:_clientId}));
     _sendTTSState();
     reconcilePrivateSync();
     window.WindowTocUI?.refresh?.();
   };
-  ws.onmessage = e => {
+  socket.onmessage = e => {
+    if (ws !== socket) return;
     const msg = JSON.parse(e.data);
     window.AionMessageNotifications?.onLiveEvent(msg);
     if (msg.type === 'security_alert') {
       _securityAlertUi.then(ui => ui?.handleMessage(msg));
       return;
     }
-    rememberPrivateSyncSeq(msg);
+    rememberPrivateSyncSeq(msg, { live: true });
     handleSync(msg);
   };
-  ws.onclose = () => {
+  socket.onclose = () => {
+    if (ws !== socket) return;
+    ws = null;
     finishPendingTTS();
-    setTimeout(connectWS, 2000);
+    wsReconnectTimer = setTimeout(connectWS, 2000);
   };
 }
 
@@ -4284,7 +4329,7 @@ async function selectConv(id) {
   const revision = privateMessageRevision;
   const msgs = await api("GET", `/api/conversations/${id}/messages?limit=${MSG_PAGE_SIZE}`);
   if (loadId !== privateConversationLoadId || currentConvId !== id) return;
-  if (revision !== privateMessageRevision) { refreshCurrentConversationFromServer(); return; }
+  if (revision !== privateMessageRevision) { refreshCurrentConversationFromServer({ replaceHistory: true }); return; }
   window.AionOfflineChat?.page('private:' + id, conv?.title, msgs, {limit: MSG_PAGE_SIZE});
   setCurrentMessages(msgs);
   hasMoreMessages = currentMessages.length >= MSG_PAGE_SIZE;
@@ -4369,7 +4414,9 @@ async function refreshCurrentConversationFromServer(options = {}) {
     const inHistorySlice = typeof privateHistoryPager !== 'undefined' && !!privateHistoryPager?.hasNewer;
     const awayFromBottom = !!(el && typeof el.scrollHeight === 'number'
       && (el.scrollHeight - el.scrollTop - el.clientHeight) >= 180);
-    if (options?.reason === 'android_resume' && (inHistorySlice || awayFromBottom)) {
+    // 后台重读（回到前台、断线补读、从功能页返回）不打断正在看的历史：只合并变化、提示新消息。
+    // 只有明确要求换成最新一页的调用方才传 replaceHistory。
+    if (!options?.replaceHistory && (inHistorySlice || awayFromBottom)) {
       const prevScrollTop = el ? el.scrollTop : 0;
       let changed = false;
       const latestIds = new Set(msgs.map(m => m?.id).filter(Boolean));
