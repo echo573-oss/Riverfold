@@ -531,6 +531,9 @@ def _build_close_summary_text(session: dict[str, Any]) -> str:
                 for dn in order
             ]
             drink_clauses.append(f"{name}喝了{'、'.join(items)}")
+        elif actor == scenes.OWNER:
+            # 主人的饮品只认酒窖点单记录，不从聊天正文推断，客观写“未记录饮品”。
+            drink_clauses.append(f"{name}未记录饮品")
         else:
             drink_clauses.append(f"{name}未饮酒")
 

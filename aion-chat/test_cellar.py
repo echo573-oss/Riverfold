@@ -1332,6 +1332,29 @@ class TestCellarV1(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(residents.IdentityError):
                 await legacy_source_selection(db, "main", ["private:sys_noise_priv"])
 
+    async def test_close_summary_marks_host_without_order_as_unrecorded(self):
+        """散场小结：主人没有点单记录时写“未记录饮品”，不断言主人没喝酒。"""
+        from cellar.service import actor_labels, consume_drink, end_session, start_session
+        from database import get_db
+
+        spaces = await self._seed_chat_spaces()
+        sess = await start_session(mode="duo_user_aion", space_type="private_chat", space_id=spaces["conv_id"])
+        await consume_drink(sess["id"], actor_id="aion", drink_name="清酒")
+        await end_session(sess["id"])
+
+        async with get_db() as db:
+            row = await (
+                await db.execute(
+                    "SELECT content FROM messages WHERE conv_id = ? AND role = 'system' AND content LIKE '%散场小结%'",
+                    (spaces["conv_id"],),
+                )
+            ).fetchone()
+        labels = actor_labels()
+        self.assertIsNotNone(row)
+        self.assertIn(f"{labels['aion']}喝了清酒", row[0])
+        self.assertIn(f"{labels['user']}未记录饮品", row[0])
+        self.assertNotIn(f"{labels['user']}未饮酒", row[0])
+
 
 if __name__ == "__main__":
     unittest.main()
