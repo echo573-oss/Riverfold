@@ -1879,34 +1879,58 @@ function setCurrentMessages(messages) {
 }
 
 // ── WebSocket 同步 ──
-function rememberPrivateSyncSeq(event) {
+// 断线留下的缺口补上之前，实时事件不能把游标带过还没补的事件；补读成功后才恢复跟随实时事件。
+let privateSyncLiveCursor = false;
+let privateSyncGapGeneration = 0;
+let privateSyncReplayAgain = false;
+
+function rememberPrivateSyncSeq(event, { live = false } = {}) {
+  if (live && !privateSyncLiveCursor) return;
   const seq = Number(event?.sync_seq || 0);
   if (!seq) return;
   const current = Number(localStorage.getItem(PRIVATE_SYNC_SEQ_KEY) || 0);
   if (seq > current) localStorage.setItem(PRIVATE_SYNC_SEQ_KEY, String(seq));
 }
 
-async function reconcilePrivateSync() {
-  if (privateSyncReplayPromise) return privateSyncReplayPromise;
-  privateSyncReplayPromise = (async () => {
-    let after = Number(localStorage.getItem(PRIVATE_SYNC_SEQ_KEY) || 0);
-    for (let batch = 0; batch < 20; batch++) {
-      const result = await api('GET', `/api/sync/changes?after=${after}&limit=200`, null, { timeoutMs: 10000 });
-      if (result?.reset_required) {
-        await refreshCurrentConversationFromServer();
-        const latest = Number(result.latest_seq || 0);
-        localStorage.setItem(PRIVATE_SYNC_SEQ_KEY, String(latest));
-        break;
-      }
-      const events = Array.isArray(result?.events) ? result.events : [];
-      events.forEach(event => {
-        // Replayed sync_event messages share the live event shape and dedupe by ID.
-        handleSync(event);
-        rememberPrivateSyncSeq(event);
-        after = Math.max(after, Number(event.sync_seq || 0));
-      });
-      if (!result?.has_more || !events.length) break;
+function markPrivateSyncGap() {
+  privateSyncLiveCursor = false;
+  privateSyncGapGeneration++;
+}
+
+async function replayPrivateSyncOnce() {
+  let after = Number(localStorage.getItem(PRIVATE_SYNC_SEQ_KEY) || 0);
+  for (let batch = 0; batch < 20; batch++) {
+    const result = await api('GET', `/api/sync/changes?after=${after}&limit=200`, null, { timeoutMs: 10000 });
+    if (result?.reset_required) {
+      await refreshCurrentConversationFromServer();
+      const latest = Number(result.latest_seq || 0);
+      localStorage.setItem(PRIVATE_SYNC_SEQ_KEY, String(latest));
+      return;
     }
+    const events = Array.isArray(result?.events) ? result.events : [];
+    events.forEach(event => {
+      // Replayed sync_event messages share the live event shape and dedupe by ID.
+      handleSync(event);
+      rememberPrivateSyncSeq(event);
+      after = Math.max(after, Number(event.sync_seq || 0));
+    });
+    if (!result?.has_more || !events.length) return;
+  }
+}
+
+async function reconcilePrivateSync() {
+  if (privateSyncReplayPromise) {
+    // 进行中的这次补读可能早于刚发生的断线，结束后再补一次。
+    privateSyncReplayAgain = true;
+    return privateSyncReplayPromise;
+  }
+  privateSyncReplayPromise = (async () => {
+    do {
+      privateSyncReplayAgain = false;
+      const generation = privateSyncGapGeneration;
+      await replayPrivateSyncOnce();
+      if (generation === privateSyncGapGeneration && ws?.readyState === WebSocket.OPEN) privateSyncLiveCursor = true;
+    } while (privateSyncReplayAgain);
   })().catch(e => console.warn('[chat sync] reconcile failed:', e))
     .finally(() => { privateSyncReplayPromise = null; });
   return privateSyncReplayPromise;
@@ -1938,12 +1962,13 @@ function connectWS() {
       _securityAlertUi.then(ui => ui?.handleMessage(msg));
       return;
     }
-    rememberPrivateSyncSeq(msg);
+    rememberPrivateSyncSeq(msg, { live: true });
     handleSync(msg);
   };
   socket.onclose = () => {
     if (ws !== socket) return;
     ws = null;
+    markPrivateSyncGap();
     finishPendingTTS();
     wsReconnectTimer = setTimeout(connectWS, 2000);
   };
@@ -4295,7 +4320,7 @@ async function selectConv(id) {
   const revision = privateMessageRevision;
   const msgs = await api("GET", `/api/conversations/${id}/messages?limit=${MSG_PAGE_SIZE}`);
   if (loadId !== privateConversationLoadId || currentConvId !== id) return;
-  if (revision !== privateMessageRevision) { refreshCurrentConversationFromServer(); return; }
+  if (revision !== privateMessageRevision) { refreshCurrentConversationFromServer({ replaceHistory: true }); return; }
   window.AionOfflineChat?.page('private:' + id, conv?.title, msgs, {limit: MSG_PAGE_SIZE});
   setCurrentMessages(msgs);
   hasMoreMessages = currentMessages.length >= MSG_PAGE_SIZE;
@@ -4380,7 +4405,9 @@ async function refreshCurrentConversationFromServer(options = {}) {
     const inHistorySlice = typeof privateHistoryPager !== 'undefined' && !!privateHistoryPager?.hasNewer;
     const awayFromBottom = !!(el && typeof el.scrollHeight === 'number'
       && (el.scrollHeight - el.scrollTop - el.clientHeight) >= 180);
-    if (options?.reason === 'android_resume' && (inHistorySlice || awayFromBottom)) {
+    // 后台重读（回到前台、断线补读、从功能页返回）不打断正在看的历史：只合并变化、提示新消息。
+    // 只有明确要求换成最新一页的调用方才传 replaceHistory。
+    if (!options?.replaceHistory && (inHistorySlice || awayFromBottom)) {
       const prevScrollTop = el ? el.scrollTop : 0;
       let changed = false;
       const latestIds = new Set(msgs.map(m => m?.id).filter(Boolean));

@@ -1,8 +1,8 @@
 'use strict';
-// 断网 → 回到前台 → 提前重连 → 旧的延时重连触发 → 断线补读，这一串在私聊里走一遍。
-// 加载正式 chat.html 及其全部脚本，在真实 Chromium 里跑；接口与长连接都由测试扮演，
+// 断网 → 回到前台 → 提前重连 → 旧的延时重连触发 → 断线补读，这一串在私聊与聊天室里一起走一遍。
+// 加载正式 chat.html / chatroom.html 及其全部脚本，在真实 Chromium 里跑；接口与长连接都由测试扮演，
 // 前台恢复用的是安卓壳 ForegroundResumeSyncScript.java 里原样的注入脚本。合成数据，不连小家、不调模型。
-// 改私聊的长连接、前台恢复或断线补读时定向跑：
+// 改私聊/聊天室的长连接、前台恢复、断线补读或历史切片时定向跑：
 //   scripts\run-tests.ps1 -Suite js -Filter test_ws_resume_sync_browser
 // 它属于 -Profile browser，不在 fast / slow 里。
 const assert = require('node:assert/strict');
@@ -239,4 +239,248 @@ test('私聊：断线后提前恢复，旧的延时重连不再多开连接，�
     assert.equal(await chat.page.evaluate(() => window.__ttsFinished), 0);
     chat.assertNoErrors();
   } finally { await chat.close(); }
+});
+
+test('私聊：补读失败或与实时事件交错时，游标不越过还没补上的事件', async () => {
+  const server = privateServer();
+  const chat = await openPrivate(server, 10);
+  try {
+    await chat.drop(chat.sockets[0]);
+    await chat.page.evaluate(script => eval(script), RESUME);
+    await chat.waitSockets(2);
+    const failed = await server.sync.next(2);
+    assert.equal(failed.after, 10);
+    // 断线期间发生了 11、12；新连接上先到一条 13，补读请求随后失败。
+    const m11 = { id: 'm11', role: 'assistant', content: '断线时说的话', created_at: 2011, attachments: [] };
+    const m13 = { id: 'm13', role: 'assistant', content: '重连后的新话', created_at: 2013, attachments: [] };
+    const edited = { ...server.store[0], content: '断线时改过的第一句' };
+    server.store.push({ ...m11, conv_id: 'c1' }, { ...m13, conv_id: 'c1' });
+    server.store[0] = edited;
+    chat.broadcast(privateEvent(13, 'msg_created', m13));
+    await chat.page.locator('#m_m13').waitFor({ state: 'attached' });
+    failed.reply.resolve(new Error('offline'));
+    await sleep(100);
+    // 下次恢复（回到前台）必须从 10 之后补，不能被 13 带过去。
+    await chat.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const retry = await server.sync.next(3);
+    assert.equal(retry.after, 10, '补读失败后不能丢掉 11、12');
+    retry.reply.resolve(syncReply([
+      privateEvent(11, 'msg_created', m11), privateEvent(12, 'msg_updated', edited), privateEvent(13, 'msg_created', m13),
+    ]));
+    await chat.page.locator('#m_m11').waitFor({ state: 'attached' });
+    await chat.page.waitForFunction(() => document.getElementById('m_m1')?.textContent.includes('断线时改过的第一句'));
+    assert.equal(await chat.page.locator('#m_m13').count(), 1);
+    await chat.page.waitForFunction(() => localStorage.getItem('aion_sync_seq_v1:chat') === '13');
+
+    // 补读请求还在路上时又断线重连：那次请求可能早于断线，结束后要再补一次。
+    const inFlight = (async () => {
+      await chat.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      return server.sync.next(4);
+    })();
+    const early = await inFlight;
+    assert.equal(early.after, 13);
+    await chat.drop(chat.sockets[1]);
+    await chat.page.evaluate(script => eval(script), RESUME);
+    await chat.waitSockets(3);
+    const m14 = { id: 'm14', role: 'assistant', content: '又一次断线时说的', created_at: 2014, attachments: [] };
+    server.store.push({ ...m14, conv_id: 'c1' });
+    early.reply.resolve(syncReply([], 13));
+    const again = await server.sync.next(5);
+    assert.equal(again.after, 13, '重连时正在进行的补读结束后要再补一次');
+    again.reply.resolve(syncReply([privateEvent(14, 'msg_created', m14)]));
+    await chat.page.locator('#m_m14').waitFor({ state: 'attached' });
+    await chat.page.waitForFunction(() => localStorage.getItem('aion_sync_seq_v1:chat') === '14');
+    chat.assertNoErrors();
+  } finally { await chat.close(); }
+});
+
+test('私聊：在历史切片里断线重连并整体重读，阅读位置保留，新消息提示、编辑与删除照常', async () => {
+  const server = privateServer({ count: 300 });
+  const chat = await openPrivate(server, 10);
+  const { page } = chat;
+  try {
+    await page.evaluate(() => jumpToChatMessage('c1', 'm100'));
+    await page.locator('#m_m100').waitFor({ state: 'attached' });
+    await page.waitForFunction(() => privateHistoryPager.hasNewer === true);
+    await sleep(400); // 跳转后的平滑滚动
+    const before = await page.evaluate(() => ({ top: $('messages').scrollTop, first: currentMessages[0].id }));
+
+    await chat.drop(chat.sockets[0]);
+    await page.evaluate(script => eval(script), RESUME);
+    await chat.waitSockets(2);
+    // 断线太久：服务端要求整体重读。
+    (await server.sync.next(2)).reply.resolve({ events: [], latest_seq: 50, has_more: false, reset_required: true });
+    await sleep(PRIVATE_RECONNECT_MS + 600); // 安卓前台刷新（300ms）与旧延时重连都跑完
+    const afterResume = await page.evaluate(() => ({
+      top: $('messages').scrollTop, first: currentMessages[0].id, hasNewer: privateHistoryPager.hasNewer,
+      shown: !!document.getElementById('m_m100'), latest: !!document.getElementById('m_m300'),
+    }));
+    assert.deepEqual(afterResume, { top: before.top, first: before.first, hasNewer: true, shown: true, latest: false });
+    assert.equal(chat.live().length, 1);
+
+    // 新消息只提示，不插进正在看的切片；看到的消息被编辑、删除时照常同步。
+    server.store.push({ id: 'm301', conv_id: 'c1', role: 'assistant', content: '最新一句', created_at: 5000, attachments: [] });
+    chat.broadcast(privateEvent(51, 'msg_created', server.store.at(-1)));
+    chat.broadcast(privateEvent(52, 'msg_updated', { ...server.store[99], content: '改过的第一百句' }));
+    chat.broadcast(privateEvent(53, 'msg_deleted', { id: 'm101' }));
+    await page.waitForFunction(() => document.getElementById('m_m100')?.textContent.includes('改过的第一百句'));
+    await page.waitForFunction(() => !document.getElementById('m_m101'));
+    assert.equal(await page.locator('#m_m301').count(), 0);
+    assert.match(await page.locator('#backToLatestBtn').textContent(), /1条新消息/);
+
+    // 主动回到最新：切到最新一页。
+    await page.evaluate(() => backToLatestMessages());
+    await page.locator('#m_m301').waitFor({ state: 'attached' });
+    assert.equal(await page.evaluate(() => privateHistoryPager.hasNewer), false);
+    chat.assertNoErrors();
+  } finally { await chat.close(); }
+});
+
+// ── 聊天室 ──
+
+function roomServer({ count = 300 } = {}) {
+  const room = { id: 'group', type: 'group', title: '圆桌', updated_at: 1,
+    members: [{ id: 'user', name: '知' }, { id: 'aion', name: '岚' }, { id: 'connor', name: 'Lumi' }] };
+  const store = Array.from({ length: count }, (_, i) => ({
+    id: `cm_${String(i + 1).padStart(3, '0')}`, room_id: 'group', sender: i % 3 === 0 ? 'user' : 'aion',
+    content: `圆桌第 ${i + 1} 句`, attachments: [], starred: 0, created_at: 1000 + i,
+  }));
+  const sync = syncQueue();
+  const failing = new Set();
+  const handle = (method, pathname, query) => {
+    if (pathname === '/api/sync/changes') return sync.handle(query);
+    if ([...failing].some(prefix => pathname.startsWith(prefix))) return new Error('offline');
+    if (method !== 'GET') return {};
+    if (pathname === '/api/chatroom/rooms') return [room];
+    if (pathname === '/api/chatroom/rooms/group/messages') return messagePage(store, query);
+    const around = pathname.match(/^\/api\/chatroom\/rooms\/group\/messages\/around\/([^/]+)$/);
+    if (around) {
+      const list = store.slice().sort(cmp);
+      const idx = list.findIndex(m => m.id === decodeURIComponent(around[1]));
+      if (idx < 0) return { ok: false, error: 'message not found', messages: [] };
+      const start = Math.max(0, idx - Number(query.get('before_count') || 60));
+      const end = idx + Number(query.get('after_count') || 30) + 1;
+      return { ok: true, target_id: list[idx].id, messages: list.slice(start, end),
+        has_more_older: start > 0, has_more_newer: end < list.length };
+    }
+    if (pathname === '/api/chatroom/config') return { ai_name: '岚', connor_name: 'Lumi', user_name: '知' };
+    if (pathname === '/api/chatroom/residents') return [{ id: 'connor', name: 'Lumi' }];
+    if (pathname === '/api/models') return [];
+    return undefined;
+  };
+  return { room, store, sync, failing, handle };
+}
+
+async function openRoom(server, seq) {
+  const room = await openPage({ url: '/chatroom?room=group', html: 'chatroom.html', handle: server.handle,
+    storage: { 'aion_sync_seq_v1:chatroom': seq } });
+  await room.page.locator('[data-msg-id="cm_300"]').waitFor({ state: 'attached' });
+  await room.waitSockets(1);
+  (await server.sync.next(1)).reply.resolve(syncReply([], seq));
+  await sleep(100);
+  return room;
+}
+
+const roomEvent = (seq, type, data) => ({ type: `chatroom_msg_${type}`, data: { room_id: 'group', ...data }, sync_seq: seq });
+const rowText = (page, id) => page.evaluate(msgId => document.querySelector(`[data-msg-id="${msgId}"]`)?.textContent || null, id);
+const inView = (page, id) => page.evaluate(msgId => {
+  const row = document.querySelector(`[data-msg-id="${msgId}"]`);
+  const box = document.getElementById('messages').getBoundingClientRect();
+  const r = row?.getBoundingClientRect();
+  return !!r && r.bottom > box.top && r.top < box.bottom;
+}, id);
+
+test('聊天室：在历史切片里经历断线、前台恢复与补读，切片和阅读位置保留，编辑删除同步，新消息只提示', async () => {
+  const server = roomServer();
+  const room = await openRoom(server, 10);
+  const { page } = room;
+  try {
+    await page.evaluate(() => jumpToChatSearchResult('cm_120', 'group'));
+    await page.locator('[data-msg-id="cm_120"]').waitFor({ state: 'attached' });
+    await page.waitForFunction(() => crHistoryPager.hasNewer === true);
+    await sleep(500);
+    assert.ok(await inView(page, 'cm_120'));
+
+    // 断线期间：有人发了新消息、改了正在看的第 120 句、删了第 121 句。
+    await room.drop(room.sockets[0]);
+    await page.waitForFunction(() => crWs === null);
+    server.store.push({ id: 'cm_new', room_id: 'group', sender: 'aion', content: '断线时的新消息',
+      attachments: [], starred: 0, created_at: 9000 });
+    server.store.find(m => m.id === 'cm_120').content = '断线时改过的第一百二十句';
+    server.store.splice(server.store.findIndex(m => m.id === 'cm_121'), 1);
+    // 回到前台：提前重连，300ms 后安卓刷新当前房间；补读随后到达，旧的 3 秒重连最后到点。
+    await page.evaluate(script => eval(script), RESUME);
+    await room.waitSockets(2);
+    const replay = await server.sync.next(2);
+    assert.equal(replay.after, 10);
+    await sleep(350);
+    replay.reply.resolve(syncReply([
+      roomEvent(11, 'created', server.store.at(-1)),
+      roomEvent(12, 'updated', server.store.find(m => m.id === 'cm_120')),
+      roomEvent(13, 'deleted', { id: 'cm_121' }),
+    ]));
+    await page.waitForFunction(() => localStorage.getItem('aion_sync_seq_v1:chatroom') === '13');
+    await sleep(ROOM_RECONNECT_MS);
+    assert.equal(room.sockets.length, 2, '旧的延时重连不应再开新连接');
+    assert.equal(room.live().length, 1);
+
+    assert.equal(await page.evaluate(() => crHistoryPager.hasNewer), true, '仍停在历史切片');
+    assert.ok(await inView(page, 'cm_120'), '阅读位置保留');
+    assert.match(await rowText(page, 'cm_120'), /断线时改过的第一百二十句/);
+    assert.equal(await rowText(page, 'cm_121'), null);
+    assert.equal(await rowText(page, 'cm_300'), null, '没有被最新一页替换');
+    assert.equal(await rowText(page, 'cm_new'), null, '新消息不插进正在看的切片');
+    assert.match(await page.locator('#backToLatestBtn').textContent(), /新消息/);
+
+    // 主动回到最新：看到断线时的新消息。
+    await page.evaluate(() => backToLatestMessages());
+    await page.locator('[data-msg-id="cm_new"]').waitFor({ state: 'attached' });
+    assert.equal(await page.evaluate(() => crHistoryPager.hasNewer), false);
+    room.assertNoErrors();
+  } finally { await room.close(); }
+});
+
+test('聊天室：补读后重读失败不前移游标，重连时正在进行的补读结束后再补一次', async () => {
+  const server = roomServer();
+  const room = await openRoom(server, 10);
+  const { page } = room;
+  try {
+    await page.evaluate(() => jumpToChatSearchResult('cm_120', 'group'));
+    await page.locator('[data-msg-id="cm_120"]').waitFor({ state: 'attached' });
+    await page.waitForFunction(() => crHistoryPager.hasNewer === true);
+
+    // 补读拿到了编辑事件，但重读这条消息失败：游标不动，下次从原处再补。
+    server.store.find(m => m.id === 'cm_120').content = '第一次没同步上的修改';
+    server.failing.add('/api/chatroom/rooms/group/messages');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    (await server.sync.next(2)).reply.resolve(syncReply([roomEvent(11, 'updated', server.store.find(m => m.id === 'cm_120'))]));
+    await sleep(400);
+    assert.equal(await page.evaluate(() => localStorage.getItem('aion_sync_seq_v1:chatroom')), '10');
+    server.failing.clear();
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const retry = await server.sync.next(3);
+    assert.equal(retry.after, 10);
+    retry.reply.resolve(syncReply([roomEvent(11, 'updated', server.store.find(m => m.id === 'cm_120'))]));
+    await page.waitForFunction(() => document.querySelector('[data-msg-id="cm_120"]')?.textContent.includes('第一次没同步上的修改'));
+    await page.waitForFunction(() => localStorage.getItem('aion_sync_seq_v1:chatroom') === '11');
+
+    // 回到最新后，补读请求还在路上时断线重连：结束后要再补一次，断线期间的新消息照常出现在底部。
+    await page.evaluate(() => backToLatestMessages());
+    await page.waitForFunction(() => crHistoryPager.hasNewer === false);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const early = await server.sync.next(4);
+    await room.drop(room.sockets[0]);
+    await page.waitForFunction(() => crWs === null);
+    await page.evaluate(script => eval(script), RESUME);
+    await room.waitSockets(2);
+    server.store.push({ id: 'cm_late', room_id: 'group', sender: 'aion', content: '重连前一刻的新消息',
+      attachments: [], starred: 0, created_at: 9100 });
+    early.reply.resolve(syncReply([], 11));
+    const again = await server.sync.next(5);
+    assert.equal(again.after, 11, '重连时正在进行的补读结束后要再补一次');
+    again.reply.resolve(syncReply([roomEvent(12, 'created', server.store.at(-1))]));
+    await page.locator('[data-msg-id="cm_late"]').waitFor({ state: 'attached' });
+    await page.waitForFunction(() => localStorage.getItem('aion_sync_seq_v1:chatroom') === '12');
+    room.assertNoErrors();
+  } finally { await room.close(); }
 });

@@ -40,6 +40,9 @@ let crSettingsDirtyAt = 0;
 const crPendingResidentDigests = new Set();
 let crSettingsLoadingRoomId = null;
 let crSyncReplayPromise = null;
+let crSyncReplayAgain = false;
+// 最近一次读到的最新一页消息 ID：补读时据此判断哪些正在看的消息不在这一页里、需要单独重读。
+let crLatestPageIds = new Set();
 let crRoomMessageLoad = null;
 let crRoomMessageGeneration = 0;
 let crRenderedRoomId = null;
@@ -3814,6 +3817,7 @@ function crFetchRoomMessages(options = {}) {
       // A live create/edit/delete crossed this request. Re-read instead of
       // guessing whether the HTTP snapshot or the event is newer.
       if (revision !== crMessageRevision) continue;
+      crLatestPageIds = new Set(msgs.map(m => m?.id).filter(Boolean));
       if (crSupportsOfflineCache(currentRoom)) {
         window.AionOfflineChat?.page('room:' + roomId, currentRoom.title, msgs, {limit: 100, roomType: currentRoom.type});
       }
@@ -3824,7 +3828,9 @@ function crFetchRoomMessages(options = {}) {
       const inHistorySlice = typeof crHistoryPager !== 'undefined' && !!crHistoryPager?.hasNewer;
       const hasScrollBox = typeof messagesEl !== 'undefined' && !!messagesEl && typeof messagesEl.scrollHeight === 'number';
       const awayFromBottom = hasScrollBox && (messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight) >= 180;
-      if (options?.reason === 'android_resume' && !options.snapshot && !options.replaceHistory
+      // 后台重读（回到前台、断线补读）不打断正在看的历史：只合并变化、提示新消息。
+      // 进房间（snapshot）与主动回到最新（replaceHistory）才整页换成最新消息。
+      if (!options.snapshot && !options.replaceHistory
           && crRenderedRoomId === roomId && (inHistorySlice || awayFromBottom)) {
         const prevScrollTop = hasScrollBox ? messagesEl.scrollTop : 0;
         const latestIds = new Set(msgs.map(m => m?.id).filter(Boolean));
@@ -7687,43 +7693,103 @@ function crApplyReplayedSyncEvent(event) {
     || event.type === 'chatroom_msg_updated';
 }
 
-async function crReconcileSyncEvents() {
-  if (crSyncReplayPromise) return crSyncReplayPromise;
-  crSyncReplayPromise = (async () => {
-    let after = Number(localStorage.getItem(CR_SYNC_SEQ_KEY) || 0);
-    let refreshMessages = false;
-    for (let batch = 0; batch < 20; batch++) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10000);
-      let response;
-      try {
-        response = await fetch(`/api/sync/changes?after=${after}&limit=200`, { signal: controller.signal, cache: 'no-store' });
-      } finally {
-        clearTimeout(timer);
+// 实时事件与补读共用：把一条消息的最新内容或删除落到当前房间的界面上。
+function crApplyUpdatedMessage(msg) {
+  crMessagesById[msg.id] = msg;
+  const row = document.querySelector(`[data-msg-id="${msg.id}"]`);
+  if (row && !row.classList.contains('ai-text-editing')) {
+    crPaintMessageRow(msg, row);
+  }
+}
+
+function crApplyDeletedMessage(roomId, msgId) {
+  if (msgId) window.AionOfflineChat?.remove('room:' + roomId, msgId);
+  if (roomId !== currentRoom?.id) return;
+  delete crMessagesById[msgId];
+  document.querySelector(`[data-msg-id="${msgId}"]`)?.remove();
+}
+
+// 断线期间被改或删、但不在最新一页里的已显示消息（历史切片、往上翻过的旧消息）：逐条读服务端当前状态。
+// 读失败就抛出，由补读保留游标、下次重来。
+async function crResyncShownMessages(roomId, ids) {
+  for (const id of ids) {
+    for (let attempt = 0; ; attempt++) {
+      if (currentRoom?.id !== roomId) return true; // 已离开：再进房间会读最新内容
+      if (!crMessagesById[id] || crLatestPageIds.has(id)) break;
+      const revision = crMessageRevision;
+      const result = await api(`/rooms/${encodeURIComponent(roomId)}/messages/around/${encodeURIComponent(id)}?before_count=10&after_count=0`, { cache: 'no-store' });
+      if (currentRoom?.id !== roomId) return true;
+      if (revision !== crMessageRevision) {
+        if (attempt >= 2) return false;
+        continue;
       }
-      if (!response.ok) throw new Error(`sync HTTP ${response.status}`);
-      const result = await response.json();
-      if (result.reset_required) {
+      if (result?.ok === false) {
+        crApplyDeletedMessage(roomId, id);
+      } else {
+        const fresh = (result?.messages || []).find(m => m?.id === id);
+        if (fresh && JSON.stringify(fresh) !== JSON.stringify(crMessagesById[id])) crApplyUpdatedMessage(fresh);
+      }
+      break;
+    }
+  }
+  return true;
+}
+
+async function crReplaySyncOnce() {
+  let after = Number(localStorage.getItem(CR_SYNC_SEQ_KEY) || 0);
+  let refreshMessages = false;
+  const roomId = currentRoom?.id || '';
+  const touchedIds = new Set();
+  for (let batch = 0; batch < 20; batch++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    let response;
+    try {
+      response = await fetch(`/api/sync/changes?after=${after}&limit=200`, { signal: controller.signal, cache: 'no-store' });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!response.ok) throw new Error(`sync HTTP ${response.status}`);
+    const result = await response.json();
+    if (result.reset_required) {
+      refreshMessages = true;
+      after = Number(result.latest_seq || 0);
+      break;
+    }
+    const events = Array.isArray(result.events) ? result.events : [];
+    events.forEach(event => {
+      if (crApplyReplayedSyncEvent(event)) {
         refreshMessages = true;
-        after = Number(result.latest_seq || 0);
-        break;
+        const msgId = event.data?.id;
+        if (event.type !== 'chatroom_msg_created' && msgId && event.data?.room_id === roomId) touchedIds.add(msgId);
       }
-      const events = Array.isArray(result.events) ? result.events : [];
-      events.forEach(event => {
-        refreshMessages = crApplyReplayedSyncEvent(event) || refreshMessages;
-        after = Math.max(after, Number(event.sync_seq || 0));
-      });
-      if (!result.has_more || !events.length) break;
-    }
-    if (refreshMessages && currentRoom) {
-      // Start after replay: an earlier foreground request may have captured
-      // the database before the events we just received.
-      const refreshed = await refreshCurrentChatroomFromServer({ force: true });
-      if (!refreshed) return;
-    }
-    // Only advance the replay cursor after the missing changes are reconciled.
-    // Live WS events cannot advance it past an offline gap.
-    localStorage.setItem(CR_SYNC_SEQ_KEY, String(after));
+      after = Math.max(after, Number(event.sync_seq || 0));
+    });
+    if (!result.has_more || !events.length) break;
+  }
+  if (refreshMessages && currentRoom) {
+    // Start after replay: an earlier foreground request may have captured
+    // the database before the events we just received.
+    const refreshed = await refreshCurrentChatroomFromServer({ force: true });
+    if (!refreshed) return;
+    if (!await crResyncShownMessages(roomId, touchedIds)) return;
+  }
+  // Only advance the replay cursor after the missing changes are reconciled.
+  // Live WS events cannot advance it past an offline gap.
+  localStorage.setItem(CR_SYNC_SEQ_KEY, String(after));
+}
+
+async function crReconcileSyncEvents() {
+  if (crSyncReplayPromise) {
+    // 进行中的这次补读可能早于刚发生的断线，结束后再补一次。
+    crSyncReplayAgain = true;
+    return crSyncReplayPromise;
+  }
+  crSyncReplayPromise = (async () => {
+    do {
+      crSyncReplayAgain = false;
+      await crReplaySyncOnce();
+    } while (crSyncReplayAgain);
   })().catch(e => console.warn('[chatroom sync] reconcile failed:', e))
     .finally(() => { crSyncReplayPromise = null; });
   return crSyncReplayPromise;
@@ -7826,24 +7892,12 @@ function connectWS() {
       }
 
       if (data.type === 'chatroom_msg_deleted' && data.data) {
-        const d = data.data;
-        if (d.id) window.AionOfflineChat?.remove('room:' + d.room_id, d.id);
-        if (d.room_id === currentRoom?.id) {
-          delete crMessagesById[d.id];
-          const row = document.querySelector(`[data-msg-id="${d.id}"]`);
-          if (row) row.remove();
-        }
+        crApplyDeletedMessage(data.data.room_id, data.data.id);
       }
 
       if (data.type === 'chatroom_msg_updated' && currentRoom) {
         const msg = data.data;
-        if (msg.room_id === currentRoom.id) {
-          crMessagesById[msg.id] = msg;
-          const row = document.querySelector(`[data-msg-id="${msg.id}"]`);
-          if (row && !row.classList.contains('ai-text-editing')) {
-            crPaintMessageRow(msg, row);
-          }
-        }
+        if (msg.room_id === currentRoom.id) crApplyUpdatedMessage(msg);
       }
 
       if (data.type === 'kitchen_changed') window.KitchenCards?.refresh();
