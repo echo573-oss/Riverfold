@@ -29,6 +29,7 @@ import schema_meta
 import ws
 from context_blocks import CTX_RUNTIME, ContextSegment
 from routes import chatroom as room_routes
+from sync_test_db import SyncDbSeed
 from test_room_sync import _RoomSyncCase
 
 MAN = "6f1f6b1e-2d1c-4a5e-9b3c-1e2f3a4b5c6d"
@@ -54,6 +55,8 @@ PERCEPTION = "全家感知标记"
 
 class _DirectCase(_RoomSyncCase):
     """合成库：d 是 Lumi 单聊，g 是原两人群聊；man、che 是两位新居民各自的单聊。"""
+    # 派生类（含管家）共用一份空库底稿，每例仍是自己的新库文件；验证建库、迁移的用例勿用此基类。
+    _db_seed = SyncDbSeed()
 
     async def asyncSetUp(self):
         # 整条回复核会建很多任务；调试模式给每个都抓调用栈，用例要多花数秒。

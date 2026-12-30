@@ -160,7 +160,10 @@ class PromptOptimizationTests(unittest.IsolatedAsyncioTestCase):
             captured.extend(messages)
             yield "叫做一风堂。"
 
-        async def fake_continue(_who, messages, generate_fn, _question):
+        continue_calls = []
+
+        async def fake_continue(_who, messages, generate_fn, _question, *, study_audience=None, destination=None):
+            continue_calls.append(study_audience)
             return await generate_fn(messages)
 
         from active_memory_search import MemorySearchRequest
@@ -202,6 +205,8 @@ class PromptOptimizationTests(unittest.IsolatedAsyncioTestCase):
                 original_question="上次我们去吃那家拉面叫啥来着",
             )
 
+        # 私聊记忆续搜只让 Aion 的学习资料可见；两次检索各续搜一次。
+        self.assertEqual(continue_calls, [("aion",), ("aion",)])
         transcript_notes = [m for m in captured if m.get("_ctx") == CTX_TRANSCRIPT]
         history_msgs = [m for m in captured if m.get("_timeline_sender")]
         self.assertEqual(len(transcript_notes), 1)
