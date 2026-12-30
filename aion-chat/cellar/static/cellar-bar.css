@@ -13,6 +13,11 @@
   flex-wrap: wrap;
 }
 
+/* 私聊的 .input-area 是纵向可换列的弹性容器：按内容高度排布，不能占满整列把输入框挤到屏外。 */
+.input-area > #cellarBarHost {
+  flex: 0 0 auto;
+}
+
 .cellar-bar {
   margin: 4px 8px 6px;
   border: 1px solid var(--border-strong, var(--border));
