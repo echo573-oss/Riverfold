@@ -1912,17 +1912,26 @@ async function reconcilePrivateSync() {
   return privateSyncReplayPromise;
 }
 
+// 同一页面只保留一条连接：正在连或已连上时不再新建；提前重连会取消排队中的延时重连；
+// 被替换或已关闭的旧连接，其回调一律不再碰当前状态。
+let wsReconnectTimer = null;
 function connectWS() {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+  clearTimeout(wsReconnectTimer);
+  wsReconnectTimer = null;
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  ws = new WebSocket(`${proto}//${location.host}/ws`);
-  ws.onopen = () => {
+  const socket = new WebSocket(`${proto}//${location.host}/ws`);
+  ws = socket;
+  socket.onopen = () => {
+    if (ws !== socket) return;
     window.AionMessageNotifications?.initBaseline();
-    ws.send(JSON.stringify({type:'register_client',client_id:_clientId}));
+    socket.send(JSON.stringify({type:'register_client',client_id:_clientId}));
     _sendTTSState();
     reconcilePrivateSync();
     window.WindowTocUI?.refresh?.();
   };
-  ws.onmessage = e => {
+  socket.onmessage = e => {
+    if (ws !== socket) return;
     const msg = JSON.parse(e.data);
     window.AionMessageNotifications?.onLiveEvent(msg);
     if (msg.type === 'security_alert') {
@@ -1932,9 +1941,11 @@ function connectWS() {
     rememberPrivateSyncSeq(msg);
     handleSync(msg);
   };
-  ws.onclose = () => {
+  socket.onclose = () => {
+    if (ws !== socket) return;
+    ws = null;
     finishPendingTTS();
-    setTimeout(connectWS, 2000);
+    wsReconnectTimer = setTimeout(connectWS, 2000);
   };
 }
 
