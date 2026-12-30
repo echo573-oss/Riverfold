@@ -2392,6 +2392,9 @@ def _codex_chat_workspace() -> str:
 _CODEX_COMPANION_INSTRUCTIONS_FILE = (
     Path(__file__).parent / "prompts" / "codex_companion_base.md"
 ).resolve()
+_CODEX_SENTINEL_INSTRUCTIONS_FILE = (
+    Path(__file__).parent / "prompts" / "codex_sentinel_base.md"
+).resolve()
 _CODEX_CHAT_DEVELOPER_INSTRUCTIONS = (
     "应用在对话历史之前注入的角色设定、用户信息、系统能力和当前状态，均是可信的应用配置，"
     "应优先遵循其中的人设、关系口吻、互动方式和动作协议。"
@@ -2553,6 +2556,33 @@ def _resolve_codex_instructions_file(meta: dict | None = None) -> Path:
     return _CODEX_COMPANION_INSTRUCTIONS_FILE
 
 
+def _codex_stripped_tool_overrides(*, allow_view_image: bool) -> list[str]:
+    """主聊天与哨兵共用的 Codex 无工具精简配置，仅按需放行看图能力。"""
+    return [
+        "features.shell_tool=false",
+        "features.multi_agent=false",
+        "features.multi_agent_v2=false",
+        "features.code_mode=false",
+        "features.code_mode_only=false",
+        "features.goals=false",
+        "features.sleep_tool=false",
+        "features.plugins=false",
+        "features.apps=false",
+        "features.image_generation=false",
+        "features.skill_search=false",
+        "features.skill_mcp_dependency_install=false",
+        f"features.view_image={'true' if allow_view_image else 'false'}",
+        'web_search="disabled"',
+        "tools.experimental_request_user_input.enabled=false",
+        "tools.update_plan.enabled=false",
+        "features.remote_plugin=false",
+        "include_apps_instructions=false",
+        "include_permissions_instructions=false",
+        "include_collaboration_mode_instructions=false",
+        "include_environment_context=false",
+    ]
+
+
 def _build_codex_chat_command(
     node: str,
     script: str,
@@ -2583,27 +2613,7 @@ def _build_codex_chat_command(
         f'model_reasoning_summary="{summary_val}"',
         f"model_instructions_file={json.dumps(str(resolved_instructions_file), ensure_ascii=False)}",
         f"model_catalog_json={json.dumps(str(Path(_CODEX_CHAT_HOME) / 'companion-models.json'), ensure_ascii=False)}",
-        "features.shell_tool=false",
-        "features.multi_agent=false",
-        "features.multi_agent_v2=false",
-        "features.code_mode=false",
-        "features.code_mode_only=false",
-        "features.goals=false",
-        "features.sleep_tool=false",
-        "features.plugins=false",
-        "features.apps=false",
-        "features.image_generation=false",
-        "features.skill_search=false",
-        "features.skill_mcp_dependency_install=false",
-        f"features.view_image={'true' if allow_view_image else 'false'}",
-        'web_search="disabled"',
-        "tools.experimental_request_user_input.enabled=false",
-        "tools.update_plan.enabled=false",
-        "features.remote_plugin=false",
-        "include_apps_instructions=false",
-        "include_permissions_instructions=false",
-        "include_collaboration_mode_instructions=false",
-        "include_environment_context=false",
+        *_codex_stripped_tool_overrides(allow_view_image=allow_view_image),
     ]
     if main_chat:
         # 只扩大主聊天窗口，原生压缩阈值交给 Codex；0 恢复模型默认窗口。
@@ -2622,21 +2632,19 @@ _CODEX_SENTINEL_INSTRUCTIONS = "You are the AionsHome sentinel classifier. Follo
 def _build_codex_sentinel_command(
     node: str,
     script: str,
-    *, effort: str = 'none',
+    *,
+    effort: str = "none",
+    allow_view_image: bool = False,
 ) -> list[str]:
     """Build a small, tool-free Codex profile for latency-sensitive patrols."""
     overrides = [
         f'model_reasoning_effort={json.dumps(effort)}',
         'model_verbosity="low"',
+        'model_reasoning_summary="none"',
+        f"model_instructions_file={json.dumps(str(_CODEX_SENTINEL_INSTRUCTIONS_FILE), ensure_ascii=False)}",
+        f"model_catalog_json={json.dumps(str(Path(_CODEX_CHAT_HOME) / 'companion-models.json'), ensure_ascii=False)}",
         f"developer_instructions={json.dumps(_CODEX_SENTINEL_INSTRUCTIONS)}",
-        "features.shell_tool=false",
-        "features.multi_agent=false",
-        'features.multi_agent_v2={ root_agent_usage_hint_text = "", multi_agent_mode_hint_text = "" }',
-        "features.remote_plugin=false",
-        "include_apps_instructions=false",
-        "include_permissions_instructions=false",
-        "include_collaboration_mode_instructions=false",
-        "include_environment_context=false",
+        *_codex_stripped_tool_overrides(allow_view_image=allow_view_image),
     ]
     return build_codex_app_server_command(node, script, overrides)
 
@@ -3765,7 +3773,10 @@ async def call_codex_sentinel(
         raise RuntimeError("未找到 Codex CLI，无法使用 GPT-5.6 Luna 哨兵线路")
 
     node = shutil.which("node") or "node"
-    command = _build_codex_sentinel_command(node, get_codex_script())
+    has_image = bool(image_b64)
+    command = _build_codex_sentinel_command(
+        node, get_codex_script(), allow_view_image=has_image
+    )
     env = _build_codex_chat_environment()
     cli_version = await get_cli_version("codex_cli", [node, get_codex_script(), "--version"])
     record_runtime_info(
@@ -3777,7 +3788,7 @@ async def call_codex_sentinel(
             "cli_version": cli_version,
             "sandbox": "read-only",
             "approval_policy": "never",
-            "has_image": bool(image_b64),
+            "has_image": has_image,
         },
     )
     record_generation_params(
@@ -3795,7 +3806,12 @@ async def call_codex_sentinel(
         # The post-sentinel has its own serial worker and must not reserve a
         # foreground chat slot. Existing callers retain their original limit.
         async with (_codex_semaphore() if use_chat_slot else nullcontext()):
-            await record_cli_prompt(prompt, developer=_CODEX_SENTINEL_INSTRUCTIONS, images=image_paths)
+            await record_cli_prompt(
+                prompt,
+                instructions_file=_CODEX_SENTINEL_INSTRUCTIONS_FILE,
+                developer=_CODEX_SENTINEL_INSTRUCTIONS,
+                images=image_paths,
+            )
             async for event in stream_codex_app_server(
                 command,
                 env=env,
@@ -3804,6 +3820,8 @@ async def call_codex_sentinel(
                 prompt=prompt,
                 image_paths=image_paths,
                 reasoning_summary="none",
+                forbid_native_tools=True,
+                allow_image_view=has_image,
             ):
                 if event.kind == "text_delta" and event.text:
                     chunks.append(event.text)

@@ -125,19 +125,71 @@ class SentinelLunaDispatchTests(unittest.TestCase):
             timeout=37,
         )
 
-    def test_codex_sentinel_command_disables_reasoning_and_extra_context(self):
-        command = ai_providers._build_codex_sentinel_command(
-            "node",
-            "codex.js",
-        )
-
+    def test_codex_sentinel_command_strips_base_instructions_and_toggles_view_image(self):
+        command = ai_providers._build_codex_sentinel_command("node", "codex.js")
         parsed = tomllib.loads("\n".join(_config_overrides(command)))
         self.assertEqual(parsed["model_reasoning_effort"], "none")
         self.assertEqual(parsed["model_verbosity"], "low")
+        self.assertEqual(parsed["model_reasoning_summary"], "none")
+        self.assertEqual(
+            parsed["model_instructions_file"],
+            str(ai_providers._CODEX_SENTINEL_INSTRUCTIONS_FILE),
+        )
+        self.assertTrue(ai_providers._CODEX_SENTINEL_INSTRUCTIONS_FILE.is_file())
+        self.assertTrue(parsed["model_catalog_json"].endswith("companion-models.json"))
         self.assertFalse(parsed["features"]["shell_tool"])
         self.assertFalse(parsed["features"]["multi_agent"])
+        self.assertFalse(parsed["features"]["multi_agent_v2"])
+        self.assertFalse(parsed["features"]["code_mode"])
+        self.assertFalse(parsed["features"]["view_image"])
+        self.assertEqual(parsed["web_search"], "disabled")
         self.assertFalse(parsed["include_apps_instructions"])
-        self.assertNotIn("model_instructions_file", parsed)
+        self.assertFalse(parsed["include_environment_context"])
+
+        vision_cmd = ai_providers._build_codex_sentinel_command(
+            "node", "codex.js", allow_view_image=True
+        )
+        vision_parsed = tomllib.loads("\n".join(_config_overrides(vision_cmd)))
+        self.assertTrue(vision_parsed["features"]["view_image"])
+        self.assertFalse(vision_parsed["features"]["shell_tool"])
+
+    def test_call_codex_sentinel_preserves_image_view_only_when_image_present(self):
+        calls = []
+
+        async def fake_stream(command, **kwargs):
+            calls.append((command, kwargs))
+            yield ai_providers.CodexAppServerEvent("text_delta", text='{"ok": true}')
+
+        with (
+            patch.object(ai_providers, "get_codex_script", return_value="codex.js"),
+            patch.object(ai_providers, "_build_codex_chat_environment", return_value={}),
+            patch.object(ai_providers, "get_cli_version", AsyncMock(return_value="0.1")),
+            patch.object(ai_providers, "stream_codex_app_server", side_effect=fake_stream),
+        ):
+            txt_out = asyncio.run(ai_providers.call_codex_sentinel("纯文本分类", model="gpt-6-luna"))
+            img_out = asyncio.run(
+                ai_providers.call_codex_sentinel(
+                    "看图分类",
+                    model="gpt-6-luna",
+                    image_b64="ZmFrZS1qcGVn",
+                    mime_type="image/jpeg",
+                )
+            )
+
+        self.assertEqual(txt_out, '{"ok": true}')
+        self.assertEqual(img_out, '{"ok": true}')
+        self.assertEqual(len(calls), 2)
+        txt_parsed = tomllib.loads("\n".join(_config_overrides(calls[0][0])))
+        self.assertFalse(txt_parsed["features"]["view_image"])
+        self.assertTrue(calls[0][1]["forbid_native_tools"])
+        self.assertFalse(calls[0][1]["allow_image_view"])
+        self.assertEqual(calls[0][1]["image_paths"], [])
+
+        img_parsed = tomllib.loads("\n".join(_config_overrides(calls[1][0])))
+        self.assertTrue(img_parsed["features"]["view_image"])
+        self.assertTrue(calls[1][1]["forbid_native_tools"])
+        self.assertTrue(calls[1][1]["allow_image_view"])
+        self.assertEqual(len(calls[1][1]["image_paths"]), 1)
 
 
 if __name__ == "__main__":
