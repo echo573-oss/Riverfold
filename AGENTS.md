@@ -86,6 +86,7 @@
 - **架构演进验证**：涉及核心架构改造时，选取代表性的未来需求在隔离环境中进行演进压力测试，保留可复用的测试及验收标准。
 - **独立复审与复验**：独立复审优先检查测试设计、断言有效性、覆盖范围与原始证据，不机械复现施工方全部测试，仅按上文证据复用原则在有风险或代码变更时定向补跑；整改后必须原样复跑受影响的原有测试，**不得通过放宽断言、删除测试或 mock 掉关键链路来获得通过**。
 - **测试维护与分层**：复用现有测试设施（`run-tests.ps1`、`test-profiles.json`），避免重复测试、脆弱断言及过度建设；区分日常快速回归（`-Profile fast` / 定向 `-Name`）与专项深度验证（`-Profile slow` / 专项定向），不要求每次小改动运行全量测试；测试必须使用隔离数据与环境，不污染真实数据，不产生非必要的模型调用费用。
+- **按对象选测试手段**：纯算法与独立规则用轻量单元测试；数据与核心业务优先跑真实逻辑、隔离 SQLite 与真实文件读写（空库可复用 `sync_test_db.SyncDbSeed` 底稿，建库、迁移、启动与备份恢复类用例除外）；前端交互优先加载正式页面在真实浏览器里验证（如 `test_chat_initial_conversation_browser.js`，归 `-Profile browser`，改到对应页面时用 `-Suite js -Filter <文件名>` 定向跑）。可以控制时间、事件顺序、外部依赖与故障边界，但不替换掉要验证的核心链路；完整隔离实例只用于关键跨模块旅程。尽量不依赖无关实现细节、局部变量名和大段源码切片，有实际价值的结构检查与可控异步测试照常保留。
 
 定向测试示例（从仓库根目录按本次改动选用，不必全跑）：
 
@@ -114,7 +115,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Suite
 - **断点续跑有效性**：`-Resume` 仅在检查点包含匹配的有效性指纹（覆盖被测源码、目标测试文件及引用的测试辅助文件、运行器、配置与依赖声明、运行时与运行参数）且上次结果为通过时才复用；任意依赖变化、指纹缺失或上次失败均自动重跑，禁止复用失效结果。
 - **异步与替身生命周期**：测试内创建的后台 `asyncio.Task`、非守护线程与轮询计时器（如 `setInterval`）必须在当前测试的 `patch` 作用域结束前显式等待完成或取消清理；等待后台事件时须带超时并感知后台任务提前异常退出，防止死等。
 - **普通单测与集成测试分层**：普通单元测试必须补齐外部 CLI/网络/服务边界替身，不得无意触发真实外部进程或远端调用；浏览器/真实集成测试统一归入独立入口（如 `-Profile browser`）并由预检确认依赖。
-- **独立 worktree 可复现隔离**：独立工作树统一用 `scripts/worktree.py`（`create` / `init` / `status` / `remove`）创建、初始化共享依赖（`.venv` 联接、`local.properties`、`sherpa-onnx-1.13.8.aar` 硬链接或复制）与安全清理（先摘联接，防误删主仓库 `.venv`）；测试统一经由 `scripts/run-tests.ps1` 执行（自动预检依赖、使用 `aionshome-tests-*` 与独立 `CODEX_HOME`、并清理继承的 `GIT_CONFIG_*` 污染）；`fast` 与定向 `-Suite python|pytest|js` 启用零用例文件拦截（`slow`/`browser` 存量 33 个裸 assert JS 脚本待迁）；长套件默认自动分片，跨中断续跑可显式配合 `-CheckpointDir` 与 `-Resume`。
+- **独立 worktree 可复现隔离**：独立工作树统一用 `scripts/worktree.py`（`create` / `init` / `status` / `remove`）创建、初始化共享依赖（`.venv` 联接、`local.properties`、`sherpa-onnx-1.13.8.aar` 硬链接或复制）与安全清理（先摘联接，防误删主仓库 `.venv`）；测试统一经由 `scripts/run-tests.ps1` 执行（自动预检依赖、使用 `aionshome-tests-*` 与独立 `CODEX_HOME`、并清理继承的 `GIT_CONFIG_*` 污染）；`fast` 与定向 `-Suite python|pytest|js` 启用零用例文件拦截（`slow`/`browser` 存量 32 个裸 assert JS 脚本待迁）；长套件默认自动分片，跨中断续跑可显式配合 `-CheckpointDir` 与 `-Resume`。
 
 - **pytest 环境**：`pytest` 已装进 `.venv`，且 `vendor/` 已包含 `pytest-9.2.0-py3-none-any.whl`。
 - **规模与基线**：当前约 349 个 `test_*.py` + 143 个 `test_*.js`（`aion-chat/`）。历史有一小批随页面演进产生漂移的既有失败用例，排查时对照 `HEAD` 区分是否本次引入。

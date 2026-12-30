@@ -59,7 +59,7 @@
 - **Obsidian 后续待办**：第一阶段暂不接 Obsidian 笔记同步，待小家内主题与思想脉络跑稳后再按 [obsidian-thought-graph-backlog.md](obsidian-thought-graph-backlog.md) 分两期接入（手选段落导出/导入 → 白名单只读增量索引 + 可选收件箱导出），绝不改写已有手写笔记。
 
 ### 10. 居民通用化第二批收尾与第三批前置清单
-- **第二批现状（待复核，未合入、未部署）**：2A 成员表、最低读者闸门与兼容演练；2B 居民登记文件、线路、扩员房准入与点名轮换；2C 覆盖编码已收口到 `memory_store`（删除 `residents.COVERAGE`），新居民显式记下与来源批次整理、带进房间前的来源核对。撤权与非成员写入由库内触发器拦截，补足 `room_write` 静态守卫只比行号的局限。复审问题与第三批前提核查的修复见 [复审修复报告与 B0 交接](../reviews/2026-12-21-residents-phase2-fix-report.md)。
+- **第二批现状（已合入 `main`：`42a522c`；部署状态以运行版本为准）**：2A 成员表、最低读者闸门与兼容演练；2B 居民登记文件、线路、扩员房准入与点名轮换；2C 覆盖编码已收口到 `memory_store`（删除 `residents.COVERAGE`），新居民显式记下与来源批次整理、带进房间前的来源核对。撤权与非成员写入由库内触发器拦截，补足 `room_write` 静态守卫只比行号的局限。复审问题与第三批前提核查的修复见 [复审修复报告与 B0 交接](../reviews/2026-12-21-residents-phase2-fix-report.md)。
 - **居民开放进度与遗留事项**：
   - 设置页可登记居民、配置线路并入住；聊天室支持“+ 私聊”和自由组局。
   - 扩员房里原两人与新居民按同一套准入（`resident_runtime.require_companion_route`）走接口线路或已隔离的 Codex / AGY ACP / Kiro ACP 陪伴线路，隐藏旧 AGY CLI、废弃与未知线路显式失败（见 [陪伴线路准入复审台账](../reviews/2026-12-24-companion-route-review.md)）：仍需要给房间指定线路的入口与默认值。
@@ -74,7 +74,7 @@
     - **长期产品原则**：所有居民拥有同等成熟的基础聊天能力，私人记忆、职业能力及关系专属功能保持各自边界。
     - **五项已确认裁决**：① 世界书：未来建立独立公开基础档案，原有私密世界书不自动共享；② TTS：所有居民均应支持语音输出与独立音色，后续独立立项（注意 `residents.json` 白名单回退边界）；③ 联网搜索与网页阅读：所有居民默认可用，复用现有全局能力开关、不新增居民级授权，有外部副作用的工具保留独立权限边界；④ 主动记忆反馈：复用现有小灯泡式记忆提示；⑤ Android 离线缓存与悬浮窗：暂缓，待居民基础能力稳定后统一适配。
     - **近期分批衔接**：第一小批（A 扩员及纯新居民群聊权限/设置/`manual` 模式/统一状态同步/扩员即停环境侦听与推理强度回归守卫；B 恢复岚和 Lumi 在非匿名扩员群聊中的安全记忆召回）已完成复审并合流 `main`（`bf46b1a`，含施工提交 `9ef3d78`、`82787f9`、`8b5be06`、`65e6cea`）；后续批次分步推进上下文与长文档追读（`_chatroom_document_read` 依赖 `_build_chatroom_followup_messages`，不得简单解除 `full_access` 限制）、显式记忆（优先复用 `memory_store.insert_actor_memory`）、自动整理、记忆库泛化与通用只读工具开放。
-    - **第二小批 C**：AI 回复原位编辑、新居民单聊窗口换线与手动整理、聊天室长文本四项已在施工分支完成，待合流与部署。正式施工口径、长期验收清单与证据见[审计报告 §九](../reviews/2026-12-26-resident-capability-inheritance-audit.md#九第二小批-c施工裁决与长期验收基线)。
+    - **第二小批 C**：AI 回复原位编辑、新居民单聊窗口换线与手动整理、聊天室长文本四项已合入 `main`（`1c3b507`；新居民单聊滚动压缩与章节目录 S1.5 另见 `35346e7`），部署状态以运行版本为准。正式施工口径、长期验收清单与证据见[审计报告 §九](../reviews/2026-12-26-resident-capability-inheritance-audit.md#九第二小批-c施工裁决与长期验收基线)。
 - **非阻断跟进项**：
   - **全屋搜索按居民筛选**：新居民私聊已能从「全部」搜到，但 `routes/search.py` 的 `VALID_SEARCH_SOURCES` 尚无新居民筛选；后续在现有筛选上补齐，不改房间可见性。
   - **前端两槽转账校验（第三批替换）**：[chatroom.js](../aion-chat/static/chatroom.js) 的 `crTransferProblem` 暂复刻了两槽收款人规则（后端已独立核验），第三批改造通用居民界面时替换。
@@ -105,25 +105,23 @@
     - 新增 [worktree.py](../scripts/worktree.py) 统一管理独立工作树创建、环境初始化（`.venv` / 会客室 `.venv` Junction、`local.properties`、`sherpa-onnx-1.13.8.aar` 硬链接或复制）、状态查看与先摘联接的安全清理；修复 `cli_delegate.py` 清理含 NTFS Junction 工作树时的误删风险；`run-tests.ps1` Android 预检新增 AAR 缺失检测。
     - 零用例拦截、UTF-16/UTF-8 BOM 解码、报告 Git 元信息与心跳清理、`guard-check.py` / `release-check.py` 失败拒假绿及统一凭据扫描已加固。
     - 已修复 3 处纯夹具漂移：`test_chatroom_reply_failure_ui.js`（补 `currentRoom`）、`test_codex_verbosity_settings.py`（替身补 `include_audio`）、`test_memory_search_evidence.py`（测试库补 `ensure_sync_events`）。
+    - 2026-12-30 测试降本养护收口：`test_chatroom_reply_failure_ui.js` 三例（文本域 `dataset`、离线缓存判定、`currentRoom`）、`test_chatroom_refresh_order.js` 三例、`test_prompt_optimizations.py`（替身补受众参数并断言续搜受众）、`test_relay_provider_errors.py`（期望载荷补流式用量字段）、`test_chatroom_mobile_focus.py`、`test_chatroom_video_attachment_ui.js`（附件类型不再依赖排列，迁入 `node:test`）与 `test_retained_pages.js` 的已读检查替身均已修复，原行为断言保留；`test_idle_autonomy_actions.py` 三例已由 `68a9a52` 修复（现 25 例通过）。`test_retained_pages.js` 的家庭动态静默刷新跳顶为已接受现状，保留失败。
+    - 私聊启动测试改为正式页面真浏览器验证（`test_chat_initial_conversation_browser.js`，属 `-Profile browser`）；同类旧 VM 夹具测试不整批迁移，下次因业务改动要大补夹具时再按此方式逐个替换。
+    - `release-check.py` 暂存区 UTF-16 BOM 凭据缺口已解决：与 `guard-check.py::decode_source_text` 共用解码。
   - **B2 独立复审登记的非阻断跟进项（不阻断合流，后续按需处理）**：
     - `routes/chatroom.py` 中 `codex_workspace = actor == residents.COMPANION` 仍按身份而非线路属性/能力授权判断，后续在线路与能力解耦时一并收敛；
     - `scripts/guard-baseline.json` 残留 1 条已删除的旧 `_generate_connor_reply` 副本对应的失效 `identity_branch` 欠账记录（实测命中欠账已从 589 降至 588），后续整理基线时顺手清理；
     - `test_room_direct_reply.py::SingleReplyCoreTests` 当前运行于 `-Profile fast` 并检查 5 个高层管线辅助函数，未在 `guard-check.py --staged` 中拦截新增函数直接调用 `stream_ai`/`_stream_connor_model`，后续按需补强；`test_chat_stream_safety.py` 夹具 `env` 中残留未用的 `'room'` 与 `'connor_messages'` 键可顺手清理。
   - **剩余已知基线失败与存量 JS 测试格式待迁（未改断言，待对应业务域核实）**：
-    - **聊天室回复失败专项夹具维护**（独立事项，不并入居民 C2）：`test_chatroom_reply_failure_ui.js` 的「失败保留原文并允许编辑」「原生最终回复接替卡住的流」「编辑失败轮次先等停止」三例在主线与 C 批同样失败，分别缺少文本域 `dataset`、`crSupportsOfflineCache` 替身、`currentRoom` 上下文。后续单独补齐夹具并原样复跑行为断言，不以放宽断言消绿。
-    - `test_idle_autonomy_actions.py`（3 例既有基线失败，在干净 `f4dc5ba` 与 `9e0ce61` 均原样复现，本次独立复审补登）：`test_aion_private_idle_message_saves_link_preview_attachments`（`_FakeCursor` 缺 `rowcount`，`insert_private_message` 校验写入行数报 `AttributeError`）、`test_action_selection_returns_complete_chat_text_without_clipping`（提示词文案断言漂移）、`test_selecting_peer_chat_requires_no_opening_text`（返回值新增 `outcome`/`available_actions` 等字段）。
-    - `test_prompt_optimizations.py::test_private_memory_search_uses_transcript_note_and_labeled_timeline`（断言 `transcript_notes` 数为 1，实测 0，疑为私聊记忆检索上下文构造变更）。
-    - `test_relay_provider_errors.py::test_custom_openai_sends_standard_chat_completions_payload`（实际载荷含 `stream_options: {'include_usage': True}`，需确认是否更新契约期望）。
     - `test_svakom_ai.py::test_real_private_and_group_prompt_assembly`（断言 `svakom_ai.manager.broadcast` 被调用 3 次，实测 0 次，需排查广播入口迁移或真回归）。
-    - 存量 `slow`/`browser` 组中另有 33 个 `test_*.js` 为顶层裸 `assert` 脚本（未包入 `node:test`，Node 24 不发文件级 `test:summary` 却会伪造一条全局 pass）；`fast` 组的 `test_inner_monologue_bracket_fallback.js` 已迁入 `node:test`，其余 33 个待按域分批迁移后再为 `slow`/`browser` 开启逐文件 `empty_targets` 校验。
+    - 存量 `slow`/`browser` 组中另有 32 个 `test_*.js` 为顶层裸 `assert` 脚本（未包入 `node:test`，Node 24 不发文件级 `test:summary` 却会伪造一条全局 pass）；`fast` 组的 `test_inner_monologue_bracket_fallback.js` 与 `test_chatroom_video_attachment_ui.js` 已迁入 `node:test`，其余 32 个待按域分批迁移后再为 `slow`/`browser` 开启逐文件 `empty_targets` 校验。
   - **独立复审登记的非阻断基础设施跟进项（仅登记延期，本轮不扩大范围）**：
     - `guard-baseline.json` 当前共 **598** 条历史欠账（无重复；仅统计，不启动整改）：`resident` **589**（`identity_branch` 241、`member_list` 167、`memory_sql` 127、`identity_default` 40、`private_write` 14）、`bare_sqlite_db_path` **6**（`activity.py`、`camera.py`、`system_logs.py`、`system_logs_archive.py`、`test_date_theater.py`、`test_memory_governance.py`）、`private_info_leak` **3**（`LauncherActivity.java`、`reviews/BRIEF-TEMPLATE.md`、`aion-chat/docs/history/android.md`）。
     - `scripts/cli_delegate.py` 目前仅在 `cleanup_worktree` 复用 `worktree.py`；创建 worktree 仍直接走 `git worktree add --detach` 未自动调用 `init_worktree`（外部 CLI 当前靠 prompt 传入主仓库 Python，后续可按需接入以便在 worktree 内直跑 `run-tests.ps1`）。
-    - `scripts/release-check.py` 的 `credential_findings()` 对含 `\x00` 的字节直接返回空集合，暂存版本与工作区不同且仅暂存 UTF-16 BOM 凭据时可能绕过暂存 blob 检查（工作区 UTF-16 BOM 已被 `guard-check.py::_read_text` 拦截）。
     - `scripts/worktree.py` 细节加固：`remove_worktree` 先摘联接再跑 `git worktree remove`（若移除因锁失败，需手动再跑 `init`）；`detach_reparse_points` 遇到 `os.scandir` `OSError` 会跳过；共享 `.venv` Junction 下在 worktree 内执行 `pip install` 会改动主仓库依赖。
     - `scripts/guard-check.py`：`load_baseline` 允许缺少 `debt` 键的 JSON 对象（默认视作 `[]`）；`check_static_versions` 在 `bump-static-versions.py` 缺失时静默返回 `[]`；`scripts/bump-static-versions.py::run_git` 异常仍静默回退为空串。
     - `scripts/run-tests.ps1`：`Get-UnitValidityFingerprint` 未显式写入 `RequireEachTarget` 字段（脚本本身变更会触发 `sharedHash` 失效，且清单校验已约束套件结构）。
-    - `mainUnittest`（24 个文件）实测单跑总耗时约 ~750s（最慢 5 项：`test_room_sync` 106s、`test_private_sync_regressions` 85s、`test_scene_migration` 82s、`test_chat_behavior_golden` 80s、`test_residents` 78s）；本轮已通过调低默认自动分片阈值（15/12）并放宽 `release-check.py` 外层超时至 1800s 解除误超时，后续按需优化慢测夹具或分层。
+    - `mainUnittest`（24 个文件）实测单跑总耗时约 ~750s（最慢 5 项：`test_room_sync` 106s、`test_private_sync_regressions` 85s、`test_scene_migration` 82s、`test_chat_behavior_golden` 80s、`test_residents` 78s）；本轮已通过调低默认自动分片阈值（15/12）并放宽 `release-check.py` 外层超时至 1800s 解除误超时，后续按需优化慢测夹具或分层。2026-12-30 起居民群聊（`GroupBase`）与单聊/管家（`_DirectCase`）派生用例复用 `sync_test_db.SyncDbSeed` 空库底稿，同机代表性四文件中位 140s→64s；`test_room_direct_reply.py` 仍每例真建库（8 例约 41s），是同法下一个候选。
     - `scripts/guard-check.py` 对 `说明&教程/微信接入部署教程.md:139` 的占位符 `Users\你的用户名` 存在既有误报（`release-check.py` 不扫 `.md` 故不受影响），后续可将中文占位词加入 `PLACEHOLDER_USER_NAMES`。
 
 ### 12. 备份包的密钥边界与旧恢复工具兼容（2026-12-23 备份恢复专项复审登记，非阻断）
