@@ -121,6 +121,11 @@ def extract_image_command(text: str) -> tuple[str, str, bool]:
 def strip_tool_commands(text: str) -> str:
     """从文本中移除所有工具指令标记，返回干净文本（用于 TTS 和保存）"""
     text = strip_delegation_commands(text)
+    try:
+        from cellar import strip_cellar_commands
+        text = strip_cellar_commands(text)
+    except Exception:
+        pass
     for pat in _ALL_CMD_PATTERNS:
         text = pat.sub("", text)
     if VIDEO_CALL_CMD in text:
@@ -448,6 +453,15 @@ async def build_context_segments(
 
     if micro_anchor_text:
         segments.append(ContextSegment(CTX_RUNTIME, micro_anchor_text))
+
+    if "cellar" not in excluded and who in residents.LEGACY_IDS:
+        try:
+            from cellar import build_actor_intoxication_prompt
+            intox_text = await build_actor_intoxication_prompt(who)
+            if intox_text:
+                segments.append(ContextSegment(CTX_RUNTIME, intox_text))
+        except Exception:
+            pass
 
     cli_file_text = build_cli_file_storage_text(model_key)
     if cli_file_text:

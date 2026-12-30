@@ -480,6 +480,21 @@ async def _build_private_context_messages(
             [ContextSegment(CTX_RULES, text) for text in rule_texts]
         )
 
+    cellar_runtime_text = ""
+    try:
+        from cellar import build_space_context_blocks
+        from context_blocks import CTX_ABILITY
+        cellar_ability, cellar_runtime_text = await build_space_context_blocks(
+            "aion",
+            space_type="private_chat",
+            space_id=str(conv_id or ""),
+            query_text=query_text,
+        )
+        if cellar_ability:
+            messages += segments_to_messages([ContextSegment(CTX_ABILITY, cellar_ability)])
+    except Exception:
+        pass
+
     # 状态通道：日程 / 位置 / 设备状态，然后是当前时间与健康摘要。
     # 这些是此刻的事实，不是指令，所以走 user 角色而不是 system。
     messages += segments_to_messages(state)
@@ -496,6 +511,8 @@ async def _build_private_context_messages(
         messages += segments_to_messages([ContextSegment(CTX_RUNTIME, now_playing_text)])
     if voice_runtime_text.strip():
         messages += segments_to_messages([ContextSegment(CTX_RUNTIME, voice_runtime_text)])
+    if cellar_runtime_text:
+        messages += segments_to_messages([ContextSegment(CTX_RUNTIME, cellar_runtime_text)])
 
     messages += segments_to_messages(data)
     if merged_timeline:
@@ -2711,6 +2728,17 @@ async def _run_private_reply(
                 auto_run=True,
             )
         except ImportError:
+            pass
+        try:
+            from cellar import process_reply_commands
+            full_text, _ = await process_reply_commands(
+                full_text,
+                actor_id="aion",
+                space_type="private_chat",
+                space_id=str(conv_id or ""),
+                source_msg_id=str(ai_msg_id or ""),
+            )
+        except Exception:
             pass
         # 检测 [MOMENT:...] 朋友圈指令
         moment_matches = MOMENT_CMD_PATTERN.findall(full_text)

@@ -800,6 +800,14 @@ try:
     enable_study_assets()
 except Exception as exc:
     print(f"[study] module unavailable: {type(exc).__name__}")
+# Optional: 不知归酒窖 (virtual private cellar); failures must not block startup.
+try:
+    from cellar.routes import install as install_cellar
+    install_cellar(app)
+    from asset_manifest import enable_cellar_assets
+    enable_cellar_assets()
+except Exception as exc:
+    print(f"[cellar] module unavailable: {type(exc).__name__}")
 # Optional: 寄往以后（独立未来信匣与时间胶囊模块，可完整拆卸迁移）
 try:
     from routes import future_letters as future_letters_routes

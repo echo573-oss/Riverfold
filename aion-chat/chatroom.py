@@ -1422,6 +1422,14 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
 
             today_rooms_ctx = await build_today_room_digest_context("connor")
             today_rooms_block = f"{today_rooms_ctx}\n\n" if today_rooms_ctx else ""
+            cellar_intox_block = ""
+            try:
+                from cellar import build_actor_intoxication_prompt
+                cellar_intox = await build_actor_intoxication_prompt("connor")
+                if cellar_intox:
+                    cellar_intox_block = f"{cellar_intox}\n\n"
+            except Exception:
+                pass
             future_letter_prompt_section = ""
             future_letter_json_field = ""
             try:
@@ -1439,6 +1447,7 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
                 f"你是{connor_name}。你刚刚整理了和{user_name}今天的聊天记忆，以下是你整理出的摘要：\n"
                 f"{summaries_text}\n\n"
                 f"{today_rooms_block}"
+                f"{cellar_intox_block}"
                 f"【最近上下文】\n{context_text}\n\n"
                 f"你拥有自己的独立房间「{connor_name} 的房间」。整理完记忆后，你可以决定要不要写 0 到 3 篇房间笔记"
                 f"（放入 room_notes 数组；可以同时写不同状态的多篇，例如一篇给{user_name}看的 diary，和一篇只给自己看的 private；都不写则留空数组 []）。\n"
@@ -2213,7 +2222,17 @@ async def scene_group_context(
     transcript_note = render_transcript_note()
     if transcript_note is not None:
         timeline_history.insert(0, transcript_note)
-    return instructions + memory_blocks + data + timeline_history, {}
+    state_blocks = []
+    if actor in residents.LEGACY_IDS:
+        try:
+            from cellar import build_actor_intoxication_prompt
+            intox_text = await build_actor_intoxication_prompt(actor)
+            intox_msg = context_message(CTX_RUNTIME, intox_text) if intox_text else None
+            if intox_msg is not None:
+                state_blocks.append(intox_msg)
+        except Exception:
+            pass
+    return instructions + state_blocks + memory_blocks + data + timeline_history, {}
 
 
 @timed("aion_context")

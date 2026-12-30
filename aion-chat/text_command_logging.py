@@ -47,6 +47,8 @@ _GAME_CMD_RE = re.compile(r"\[小游戏[：:]\s*([^\]]+)\]")
 _TOY_CMD_RE = re.compile(r"\[TOY[：:]\s*([^\]]+)\]", re.IGNORECASE)
 _PET_CMD_RE = re.compile(r"\[PET[：:]\s*([^\]]+)\]", re.IGNORECASE)
 _WHISPER_CMD_RE = re.compile(r"\[私聊[：:]\s*([\s\S]*?)\]")
+_CELLAR_ACTION_CMD_RE = re.compile(r"\[\s*CELLAR\s*[：:]\s*([^\]]+)\]", re.IGNORECASE)
+_CELLAR_PROFILE_CMD_RE = re.compile(r"\[\s*CELLAR_PROFILE_UPDATE\s*\]([\s\S]*?)\[\s*/\s*CELLAR_PROFILE_UPDATE\s*\]", re.IGNORECASE)
 _VIDEO_CALL_RE = re.compile(re.escape("[视频电话]"))
 
 _ASYNC_TOOLS = frozenset({
@@ -104,6 +106,8 @@ def _spec_entries() -> list[tuple[str, str, re.Pattern, Any]]:
         ("pet", "pet_command", _PET_CMD_RE, lambda m: {"action": m.group(1).strip()}),
         ("transfer", "wallet_transfer", _TRANSFER_CMD_RE, lambda m: {"recipient": m.group(1) or "user", "amount": m.group(2)}),
         ("private_whisper", "private_whisper", _WHISPER_CMD_RE, lambda m: {"content": m.group(1).strip()}),
+        ("cellar_action", "cellar_action", _CELLAR_ACTION_CMD_RE, lambda m: {"spec": m.group(1).strip()}),
+        ("cellar_profile_update", "cellar_profile_update", _CELLAR_PROFILE_CMD_RE, lambda m: {"payload_len": len(m.group(1).strip())}),
     ]
 
 

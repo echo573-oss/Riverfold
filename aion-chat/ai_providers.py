@@ -2901,6 +2901,8 @@ def _classify_slow_context_slot(message: dict) -> tuple[str | None, str, bool]:
             normalize_device_context_for_dedup(clean_body).encode("utf-8")
         ).hexdigest()
         return slot, digest, had_anchor
+    elif kind == CTX_RUNTIME and clean_body.startswith("【此刻酒意状态】"):
+        slot = "cellar_intoxication"
     # 注：[此刻自己的感觉]（180 字随身微锚点）刻意不参与慢变去重，确保热会话每轮末尾都可见。
     elif kind == CTX_MEMORY and clean_body.startswith("[背景记忆]"):
         slot = "background_memory"
@@ -2953,6 +2955,10 @@ _REVOCABLE_STATE_SLOTS: dict[str, tuple[str, str]] = {
     "device_context": (
         "activity_tracking",
         "【设备当前状态】\n当前暂无可用设备状态（先前设备观测已失效或暂不可用，请勿再把之前的设备状态当成现状）。",
+    ),
+    "cellar_intoxication": (
+        "cellar",
+        "【此刻酒意状态】\n你体内的酒意已经完全消退，现在已经完全清醒（先前酒意状态已结束，请勿再把之前的醉态当成现状）。",
     ),
 }
 

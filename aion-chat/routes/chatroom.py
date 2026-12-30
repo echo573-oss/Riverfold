@@ -1288,6 +1288,20 @@ async def _process_chatroom_commands(
         )
     except ImportError:
         pass
+    try:
+        from cellar import process_reply_commands
+        _cellar_space_type = "chatroom_direct" if await _get_room_type(room_id) == scenes.DIRECT else "chatroom_group"
+        full_text, _cellar_results = await process_reply_commands(
+            full_text,
+            actor_id=who_identity,
+            space_type=_cellar_space_type,
+            space_id=str(room_id or ""),
+            source_msg_id=str(msg_id or ""),
+        )
+        if _cellar_results:
+            triggered["cellar"] = _cellar_results
+    except Exception:
+        pass
 
     # ── MOMENT (朋友圈) ──
     moment_matches = MOMENT_CMD_PATTERN.findall(full_text)
@@ -6644,6 +6658,24 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
             allow_pass=allow_pass, anonymous_session=anon if anon_active else None, room_options=room_opt,
             steward_turn=managed and steward_recall, toc_refresh_out=toc_meta,
         )
+    if full and not anon_active and not independent_mode:
+        try:
+            from cellar import build_space_context_blocks
+            from context_blocks import CTX_ABILITY, CTX_RUNTIME, insert_context_message, instruction_insert_index
+
+            _cellar_space_type = "chatroom_direct" if scene == scenes.DIRECT else "chatroom_group"
+            _cellar_ability, _cellar_runtime = await build_space_context_blocks(
+                actor,
+                space_type=_cellar_space_type,
+                space_id=str(room_id or ""),
+                query_text=query_text,
+            )
+            if _cellar_ability:
+                insert_context_message(history, instruction_insert_index(history), CTX_ABILITY, _cellar_ability)
+            if _cellar_runtime:
+                insert_context_message(history, instruction_insert_index(history), CTX_RUNTIME, _cellar_runtime)
+        except Exception:
+            pass
     if ambient_context:
         history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
     write_note = None

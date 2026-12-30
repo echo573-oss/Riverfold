@@ -2399,6 +2399,14 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False, force
 
             today_rooms_ctx = await build_today_room_digest_context("aion")
             today_rooms_block = f"{today_rooms_ctx}\n\n" if today_rooms_ctx else ""
+            cellar_intox_block = ""
+            try:
+                from cellar import build_actor_intoxication_prompt
+                cellar_intox = await build_actor_intoxication_prompt("aion")
+                if cellar_intox:
+                    cellar_intox_block = f"{cellar_intox}\n\n"
+            except Exception:
+                pass
             future_letter_prompt_section = ""
             future_letter_json_field = ""
             try:
@@ -2416,6 +2424,7 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False, force
                 f"你是{ai_name}。你刚刚整理了和{user_name}今天的聊天记忆，以下是你整理出的摘要：\n"
                 f"{summaries_text}\n\n"
                 f"{today_rooms_block}"
+                f"{cellar_intox_block}"
                 f"【最近上下文】\n{context_text}\n\n"
                 f"你拥有自己的独立房间「岚的房间」。整理完记忆后，你可以决定要不要在房间里写 0 到 3 篇笔记"
                 f"（放入 room_notes 数组；可以同时写多篇，比如一篇写成给{user_name}看的 diary，另一篇放在 private 私人页留给自己；都不想写则 room_notes 留空数组 []）。\n"

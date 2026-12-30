@@ -167,6 +167,14 @@ CAPABILITY_DEFS: list[CapabilityDef] = [
         runtime_note="不在日常对话提示词里占用字数，仅在记忆整理阶段由主模型自主决定，真正写信在独立私密会话中完成。",
     ),
     CapabilityDef(
+        "cellar",
+        "不知归酒窖",
+        "life",
+        "启用虚拟私人酒窖、共享酒柜、居民独立虚拟醉意状态与酒桌互动。关闭后保留历史数据，不再注入醉意状态或执行酒窖动作指令。",
+        default_enabled=True,
+        runtime_note="支持在私聊、群聊、双人交流与酒窖页中使用；关闭可随时停用或封存。",
+    ),
+    CapabilityDef(
         "river_digest",
         "《河》自动续写",
         "social",

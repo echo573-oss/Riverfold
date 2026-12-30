@@ -607,6 +607,19 @@ def _append_external_widget_ability(messages: list[dict], actor: str) -> None:
         pass
 
 
+async def _append_cellar_intoxication_state(messages: list[dict], actor: str) -> None:
+    try:
+        from cellar import build_actor_intoxication_prompt
+        from context_blocks import CTX_RUNTIME, context_message
+
+        intox_text = await build_actor_intoxication_prompt(actor)
+        intox_msg = context_message(CTX_RUNTIME, intox_text) if intox_text else None
+        if intox_msg is not None:
+            messages.append(intox_msg)
+    except Exception:
+        pass
+
+
 async def _actor_context(actor: str, limit: int = 30, *, include_history: bool = True) -> list[dict]:
     residents.require_actor(actor)
     wb = load_worldbook()
@@ -620,6 +633,7 @@ async def _actor_context(actor: str, limit: int = 30, *, include_history: bool =
             user_title=f"[系统设定 - {user_name}信息]",
             include_system_prompt=False,
         )
+        await _append_cellar_intoxication_state(messages, "aion")
         if not include_history:
             return messages
         _append_external_widget_ability(messages, actor)
@@ -645,6 +659,7 @@ async def _actor_context(actor: str, limit: int = 30, *, include_history: bool =
         persona_text=persona,
         include_system_prompt=False,
     )
+    await _append_cellar_intoxication_state(messages, "connor")
     if not include_history:
         return messages
     _append_external_widget_ability(messages, actor)
