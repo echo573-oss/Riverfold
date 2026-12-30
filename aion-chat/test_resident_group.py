@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import group_turns
 import resident_scenes as scenes
 import residents as r
+from sync_test_db import SyncDbSeed
 
 GUEST = "5b0f4f3e-9d5c-4c4e-8f43-6f4f1c1b2a77"
 TWIN = "5b7e2c1a-0f3d-4b8e-9a6c-2d4e6f8a0b1c"
@@ -38,6 +39,10 @@ REGISTERED = [
 
 
 class GroupBase(unittest.IsolatedAsyncioTestCase):
+    # 派生类共用一份空库底稿：init_db 只读库内状态，与登记文件、线路替身无关；
+    # 每例仍写入自己临时目录里的新库文件，走自己的连接。验证建库、迁移的用例勿用此基类。
+    _db_seed: SyncDbSeed | None = SyncDbSeed()
+
     async def asyncSetUp(self):
         # 整条回复核会建上千个任务与未来对象；调试模式给每个都抓调用栈，单条用例要多花数秒。
         asyncio.get_running_loop().set_debug(False)
@@ -95,7 +100,10 @@ class GroupBase(unittest.IsolatedAsyncioTestCase):
             (cr, "_maybe_inject_room_mcp_context", self.mcp),
         ):
             self.enterContext(patch.object(target, name, value))
-        await database.init_db()
+        if self._db_seed is None:
+            await database.init_db()
+        else:
+            await self._db_seed.prepare(db_path)
         self.stamp = time.time() - 600
         async with database.get_db() as db:
             await db.executemany("INSERT INTO chatroom_rooms(id,title,type,created_at,updated_at) VALUES(?,?,?,1,1)",
