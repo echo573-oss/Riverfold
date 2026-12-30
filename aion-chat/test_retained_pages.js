@@ -9,6 +9,7 @@ const block = (s, start, end) => s.slice(s.indexOf(start), s.indexOf(end, s.inde
 
 test('floating chat follows the visible subpage and returning to private chat', () => {
   const pages = [];
+  let readChecks = 0;
   const element = { classList: { remove() {}, toggle() {}, contains: () => true } };
   const ctx = vm.createContext({
     URL, location: { origin: 'http://home' }, $: () => element,
@@ -17,6 +18,8 @@ test('floating chat follows the visible subpage and returning to private chat', 
     activeSubPageFrame: null, transientSubPageFrame: {}, currentSubPage: '/theater',
     notifySubPageLifecycle() {}, syncHealthRingPageVisibility() {}, applyAionTheme() {},
     localStorage: { getItem: () => 'dark' }, currentConvId: null,
+    // 回到私聊时要补一次已读检查（chat.js 顶层 const，切片里没有）。
+    privateMessageReadCheck: () => readChecks++,
   });
   const source = read('chat.js');
   vm.runInContext(block(source, 'function syncSubPageMode(', 'const persistentSubPageFrames =')
@@ -26,6 +29,7 @@ test('floating chat follows the visible subpage and returning to private chat', 
   ctx.syncSubPageMode('/chatroom?room=1');
   ctx.closeSubPage();
   assert.deepEqual(pages, ['/reading', '/theater', '/chatroom', '/chat']);
+  assert.equal(readChecks, 1);
   delete ctx.window.AionFloatingChat;
   assert.doesNotThrow(() => ctx.syncSubPageMode('/reading'), 'older apps and browsers still navigate');
 });

@@ -277,6 +277,8 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
             "model": "unit-model",
             "messages": [{"role": "user", "content": "hello"}],
             "stream": True,
+            # 流式也要回传用量，供额度与用量统计使用。
+            "stream_options": {"include_usage": True},
             "temperature": 0.7,
             "max_tokens": 123,
         })

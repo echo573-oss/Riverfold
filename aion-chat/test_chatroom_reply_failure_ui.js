@@ -17,13 +17,13 @@ function extract(name, next) {
 function harness() {
   const rows = [];
   const suppressed = new Set();
-  const textarea = { style: {}, focus() { this.focused = true; } };
+  const textarea = { style: {}, dataset: {}, focus() { this.focused = true; } };
   const partial = { id: 'streaming-partial', content: '已收到的正文',
     classList: { contains: () => false },
     replaceWith(row) { rows.splice(rows.indexOf(this), 1, row); } };
   rows.push(partial);
   const context = {
-    rows, suppressed, textarea, window: {}, crStartupModelsReady: true,
+    rows, suppressed, textarea, window: {}, crStartupModelsReady: true, currentRoom: null,
     streamingBubble: { closest: () => partial }, streamingText: '已收到的正文', streamingLookup: null,
     pendingStreamId: 'partial', pendingStreamSender: 'aion', crMessageRevision: 0,
     crMessagesById: { user: { id: 'user', sender: 'user', content: '上一条消息' } },
@@ -111,6 +111,7 @@ test('native final reply replaces a stalled streaming row and ignores late strea
   ctx.currentRoom = { id: 'r' };
   ctx.crFinalMessageIds = new Set();
   ctx.crSseMessageIds = { aion: 'partial' };
+  ctx.crSupportsOfflineCache = () => false;
   ctx.reconcileLocalUserEcho = () => false;
   ctx.document.getElementById = id => ctx.rows.find(row => row.id === id);
   ctx.document.createElement = () => ({ set innerHTML(html) {

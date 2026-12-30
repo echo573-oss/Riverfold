@@ -19,6 +19,9 @@ function harness() {
     localStorage: { getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value) },
     api: async (url, options) => url === '/rooms' ? [room] : new Promise(resolve => pending.push({ url, options, resolve })),
     renderRoomList() {}, updateHeaderActions() {}, switchTab() {}, scrollToBottom() {},
+    // 离线缓存与房间列表合并不在本文件验证范围；窗口里也没有离线缓存模块。
+    crSupportsOfflineCache: () => false, crMergeFetchedRooms: fetched => fetched,
+    crRememberResidentNames() {}, crSyncRoomMembersState() {},
     renderMessages(msgs) {
       ctx.crRenderedRoomId = ctx.currentRoom.id;
       ctx.crMessagesById = Object.fromEntries(msgs.map(m => [m.id, m]));

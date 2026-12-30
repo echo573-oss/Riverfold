@@ -18,7 +18,7 @@ class ChatroomMobileFocusTests(unittest.TestCase):
         self.assertRegex(html, r'chatroom\.js\?v=[^"]+')
 
         voice_call_send = re.search(
-            r"window\.ChatroomVoiceCallAdapter = \{.*?async sendText\(text\).*?\n  \}\n\};",
+            r"window\.ChatroomVoiceCallAdapter = \{.*?async sendText\([^)]*\).*?\n  \}\n\};",
             js,
             re.S,
         )
