@@ -30,6 +30,7 @@ from fastapi import APIRouter, HTTPException, Query, UploadFile, File
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+import config
 from config import DEFAULT_MODEL, DATA_DIR, CODEX_UPLOADS_DIR, ALBUM_IMAGES_DIR, MODELS, SETTINGS, get_sentinel_config, resolve_model_key, resolve_model_transport_mode, load_codex_custom_instructions
 from database import get_db
 from private_messages import insert_private_message
@@ -3932,6 +3933,7 @@ class ChatroomSettingsUpdate(ConfigUpdate):
     speak_mode: Optional[str] = None
     length_preset: Optional[str] = None
     scene_context: Optional[str] = None
+    steward_sentinel_route: Optional[str] = None
 
 
 def _apply_config_update(cfg: dict, body: ConfigUpdate, *, include_models: bool = True) -> dict:
@@ -4645,11 +4647,15 @@ async def get_room_settings(room_id: str):
     room = _room_with_model_defaults({**dict(row), **fields}, cfg)
     room["context_limit"] = room.get("context_minutes", 30)
     room = _attach_group_metadata(room, cur_roster)
+    if room.get("steward"):
+        room["steward_sentinel_route"] = config.effective_steward_sentinel_route()
     public_cfg = _public_chatroom_config({
         **cfg,
         "aion_model": room["aion_model"],
         "connor_model": room["connor_model"],
     }, room_id)
+    if room.get("steward"):
+        public_cfg["dtmaas_ready"] = bool(config.get_key("dtmaas"))
     return {"room": room, "config": public_cfg}
 
 
@@ -4668,8 +4674,13 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
         except residents.IdentityError:
             room_roster = None
         is_legacy_scene = room_roster is not None and resident_runtime.legacy_scene(room_roster)
+        is_steward_room = room_roster is not None and steward.designated(room_roster)
         # 非 legacy_scene 房间禁止修改全局 chatroom_config.json，也忽略旧表单提交的成对模型/跨窗字段。
         cfg = _apply_config_update(dict(base_cfg), body, include_models=False) if is_legacy_scene else base_cfg
+        if is_steward_room and body.steward_sentinel_route is not None:
+            normalized_route = config.normalize_steward_sentinel_route(body.steward_sentinel_route)
+            config.SETTINGS["steward_sentinel_route"] = normalized_route
+            config.save_settings()
 
         sets, values = [], []
         if body.title is not None:
@@ -4725,11 +4736,15 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
         room["context_limit"] = room.get("context_minutes", 30)
         room = _attach_group_metadata(room, cur_roster)
         room["resident_effort_routes"] = _resident_effort_routes(cur_roster)
+        if room.get("steward"):
+            room["steward_sentinel_route"] = config.effective_steward_sentinel_route()
         public_cfg = _public_chatroom_config({
             **cfg,
             "aion_model": room["aion_model"],
             "connor_model": room["connor_model"],
         }, room_id)
+        if room.get("steward"):
+            public_cfg["dtmaas_ready"] = bool(config.get_key("dtmaas"))
         payload = {"room_id": room_id, "room": room, "config": public_cfg}
         sync_event = {"type": "chatroom_settings_updated", "data": payload}
         seq = await append_sync_event(db, sync_event)

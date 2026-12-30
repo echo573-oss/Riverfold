@@ -305,6 +305,17 @@
           <label for="setResidentRoute">本窗口线路</label>
           <select id="setResidentRoute" onchange="window.GroupChatUpgrade.updateMemberRoute(this.dataset.memberId, this.value, this)"></select>
         </div>
+        <div class="field" id="fieldStewardSentinelRoute" hidden>
+          <label for="setStewardSentinelRoute">事务整理模型</label>
+          <select id="setStewardSentinelRoute">
+            <option value="dtmaas_ds_flash">DeepSeek V4.1 Flash（DTMaaS · low，推荐）</option>
+            <option value="follow_global">跟随全局哨兵</option>
+            <option value="codex_luna_6">GPT-6 Luna（Codex 登录态）</option>
+            <option value="codex_luna">GPT-5.6 Luna（Codex 登录态）</option>
+            <option value="original">原哨兵线路（自定义 / Gemini）</option>
+          </select>
+          <div class="gc-hint" id="stewardSentinelHint">仅用于事务管家的每日整理与追问，不影响其他哨兵。</div>
+        </div>
         <div class="field" id="fieldResidentDigest" hidden>
           <button type="button" class="gc-inline-btn" id="residentDigestBtn" onclick="triggerDigest()">整理居民记忆</button>
         </div>
@@ -784,7 +795,7 @@
 
   <script src="/static/group-chat-upgrade.js?v=20261227-41fe15"></script>
   <script src="/static/chat-sidebar-search.js?v=20261229-fa3fe2"></script>
-  <script src="/static/chatroom.js?v=20261230-c0b921"></script>
+  <script src="/static/chatroom.js?v=20261230-b93562"></script>
 <link rel="stylesheet" href="/static/mcp-approval.css?v=20261108-15602e">
 <script src="/static/mcp-approval.js?v=20261108-e40ead"></script>
 <script>window.McpApprovalUI.start(() => ({scope_type:'chatroom', scope_id:currentRoom?.id || ''}));</script>

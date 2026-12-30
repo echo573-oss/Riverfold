@@ -268,6 +268,7 @@ function crSyncRoomMembersState(roomId, data, options = {}) {
     if (typeof data.context_minutes === 'number') patch.context_minutes = data.context_minutes;
     if (typeof data.ai_chat_rounds === 'number') patch.ai_chat_rounds = data.ai_chat_rounds;
     if (typeof data.steward === 'boolean') patch.steward = data.steward;
+    if (typeof data.steward_sentinel_route === 'string') patch.steward_sentinel_route = data.steward_sentinel_route;
     if (data.reasoning_effort !== undefined) patch.reasoning_effort = data.reasoning_effort;
     if (data.ai302_effort !== undefined) patch.ai302_effort = data.ai302_effort;
   }
@@ -6464,6 +6465,22 @@ function crPopulateSettings(room, cfg = {}) {
       : room?.include_cross_messages !== false;
   }
   if (typeof window !== 'undefined') window.GroupChatUpgrade?.renderGroupSettings?.(room);
+  const stewardField = document.getElementById('fieldStewardSentinelRoute');
+  if (stewardField) {
+    stewardField.hidden = !room?.steward;
+    if (room?.steward) {
+      const sel = document.getElementById('setStewardSentinelRoute');
+      const allowed = ['dtmaas_ds_flash', 'follow_global', 'codex_luna_6', 'codex_luna', 'original'];
+      const route = allowed.includes(room.steward_sentinel_route) ? room.steward_sentinel_route : 'dtmaas_ds_flash';
+      if (sel) sel.value = route;
+      const hint = document.getElementById('stewardSentinelHint');
+      if (hint) {
+        hint.textContent = cfg.dtmaas_ready === false
+          ? '仅用于事务管家的每日整理与追问，不影响其他哨兵。（尚未配置 DTMaaS API Key，可在首页设置页填写）'
+          : '仅用于事务管家的每日整理与追问，不影响其他哨兵。';
+      }
+    }
+  }
 }
 
 async function openSettings() {
@@ -6867,13 +6884,18 @@ async function saveSettings() {
   const groupUpgradeInputs = (currentRoom?.type === 'group' && typeof window !== 'undefined' && window.GroupChatUpgrade?.readGroupSettingsInputs)
     ? window.GroupChatUpgrade.readGroupSettingsInputs()
     : {};
+  const stewardRoutePayload = (currentRoom?.steward && document.getElementById('setStewardSentinelRoute'))
+    ? { steward_sentinel_route: document.getElementById('setStewardSentinelRoute').value }
+    : {};
   const payload = chatOnly ? {
       context_limit: contextLimit,
+      ...stewardRoutePayload,
       ...(currentRoom?.type === 'group'
         ? { ai_chat_rounds: parseInt(document.getElementById('setAiRounds').value) || 1, ...groupUpgradeInputs }
         : {}),
   } : {
       context_limit: contextLimit,
+      ...stewardRoutePayload,
       ai_chat_rounds: parseInt(document.getElementById('setAiRounds').value) || 1,
       include_cross_messages: !!document.getElementById('setIncludeCrossMessages')?.checked,
       ...(currentRoom?.type === 'connor_1v1'

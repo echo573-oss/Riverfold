@@ -17,7 +17,7 @@ import httpx
 
 import expressive_voice
 
-from config import SETTINGS, save_settings, get_key, get_sentinel_config, load_worldbook, save_worldbook, load_chat_status, TTS_CACHE_DIR, TTS_CACHE_MAX_BYTES, THEATER_TTS_CACHE_DIR, normalize_custom_model_routes, normalize_model_transport_modes, normalize_sentinel_route, normalize_codex_verbosity, refresh_custom_models, iter_visible_models, resolve_model_transport_mode, model_supports_safe_live, get_siwc_base_url
+from config import SETTINGS, save_settings, get_key, get_sentinel_config, load_worldbook, save_worldbook, load_chat_status, TTS_CACHE_DIR, TTS_CACHE_MAX_BYTES, THEATER_TTS_CACHE_DIR, normalize_custom_model_routes, normalize_model_transport_modes, normalize_sentinel_route, normalize_steward_sentinel_route, effective_steward_sentinel_route, normalize_codex_verbosity, refresh_custom_models, iter_visible_models, resolve_model_transport_mode, model_supports_safe_live, get_siwc_base_url
 from tts import cleanup_tts_cache_dir, _request_tts_audio, list_minimax_system_voices, EDGE_VOICES, MINIMAX_TTS_MODELS, MINIMAX_VOICE_PREFIX, FISH_TTS_MODELS, FISH_VOICE_PREFIX
 from config import EXPRESSIVE_VOICE_DIR
 from ws import manager
@@ -130,6 +130,7 @@ class SettingsUpdate(BaseModel):
     tavily_api_key: Optional[str] = None
     netease_music_u: Optional[str] = None
     sentinel_route: Optional[str] = None
+    steward_sentinel_route: Optional[str] = None
     sentinel_base_url: Optional[str] = None
     sentinel_api_key: Optional[str] = None
     sentinel_model: Optional[str] = None
@@ -275,6 +276,7 @@ async def get_settings():
         "tavily_api_key": SETTINGS.get("tavily_api_key", ""),
         "netease_music_u": SETTINGS.get("netease_music_u", ""),
         "sentinel_route": normalize_sentinel_route(SETTINGS.get("sentinel_route")),
+        "steward_sentinel_route": effective_steward_sentinel_route(),
         "sentinel_base_url": SETTINGS.get("sentinel_base_url", ""),
         "sentinel_api_key": SETTINGS.get("sentinel_api_key", ""),
         "sentinel_model": SETTINGS.get("sentinel_model", ""),
@@ -437,6 +439,8 @@ async def update_settings(body: SettingsUpdate):
         SETTINGS["tavily_api_key"] = body.tavily_api_key
     if body.sentinel_route is not None:
         SETTINGS["sentinel_route"] = normalize_sentinel_route(body.sentinel_route)
+    if body.steward_sentinel_route is not None:
+        SETTINGS["steward_sentinel_route"] = normalize_steward_sentinel_route(body.steward_sentinel_route)
     if body.sentinel_base_url is not None:
         SETTINGS["sentinel_base_url"] = body.sentinel_base_url
     if body.sentinel_api_key is not None:

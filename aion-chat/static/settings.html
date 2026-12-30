@@ -1026,6 +1026,7 @@
                 <option value="original">原线路（自定义 / Qwen / Gemini）</option>
                 <option value="codex_luna">GPT-5.6 Luna（Codex 登录态）</option>
                 <option value="codex_luna_6">GPT-6 Luna（Codex 登录态）</option>
+                <option value="dtmaas_ds_flash">DeepSeek V4.1 Flash（DTMaaS · low）</option>
               </select>
             </div>
           </div>
@@ -1467,14 +1468,18 @@ function updateImageGenProviderUi() {
 function updateSentinelRouteUi() {
   var route = $("sentinelRouteInput").value;
   var useLuna = route === "codex_luna" || route === "codex_luna_6";
+  var useDtmaas = route === "dtmaas_ds_flash";
+  var disableOriginal = useLuna || useDtmaas;
   var fields = $("sentinelOriginalFields");
-  fields.style.opacity = useLuna ? "0.48" : "1";
+  fields.style.opacity = disableOriginal ? "0.48" : "1";
   fields.querySelectorAll("input").forEach(function(input) {
-    input.disabled = useLuna;
+    input.disabled = disableOriginal;
   });
   $("sentinelRouteHint").textContent = useLuna
     ? "Luna 使用本机 Codex / ChatGPT 登录态，支持看图；推理固定关闭（none），优先缩短巡逻等待。下方原线路配置会保留。"
-    : "原线路继续使用下方配置；留空则走 Gemini 官方 API + 上方 Free Key。";
+    : (useDtmaas
+      ? "使用蚂蚁数科 DTMaaS 的 DeepSeek V4.1 Flash（deepseek-v4.1-flash-1214，low 思考），复用上方 DTMaaS API Key。下方原线路配置会保留。"
+      : "原线路继续使用下方配置；留空则走 Gemini 官方 API + 上方 Free Key。");
 }
 
 function updateAsrProviderUi(usePreset) {
@@ -1549,7 +1554,7 @@ async function siwcContinueWithChatGPT() {
   $("geminiKeyInput").value = s.gemini_key || "";
   $("geminiFreeKeyInput").value = s.gemini_free_key || "";
   $("vertexKeyInput").value = s.vertex_key || "";
-  $("sentinelRouteInput").value = ["codex_luna", "codex_luna_6"].includes(s.sentinel_route) ? s.sentinel_route : "original";
+  $("sentinelRouteInput").value = ["codex_luna", "codex_luna_6", "dtmaas_ds_flash"].includes(s.sentinel_route) ? s.sentinel_route : "original";
   $("sentinelBaseUrlInput").value = s.sentinel_base_url || "";
   $("sentinelApiKeyInput").value = s.sentinel_api_key || "";
   $("sentinelModelInput").value = s.sentinel_model || "";

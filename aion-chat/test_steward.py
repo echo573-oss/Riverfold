@@ -157,14 +157,21 @@ class StewardTests(_DirectCase):
 
     async def test_reminder_failure_and_fact_boundary(self):
         at = (datetime.now() + timedelta(days=60)).strftime("%Y-%m-%d 09:00")
-        await self.send(self.man, f"今天领到了优惠，{at}提醒我决定是否取消", record_only=True)
-        await self.send(self.man, "如果今天买了保险就好了", record_only=True)
+        await self.send(self.man, f"今天终于完成了搬家计划，{at}提醒我决定是否取消", record_only=True)
+        await self.send(self.man, "今天去体检，医生建议少熬夜并开了护肝片，已经按处方拿了药", record_only=True)
+        await self.send(self.man, "超长测试", record_only=True)
         with patch.object(steward, "apply_action", side_effect=OSError):
-            await self.batch([dict(i=0, fact="今天领到了优惠", action="add", task="决定是否取消", at=at),
-                              dict(i=1, fact="今天买了保险")])
+            await self.batch([
+                dict(i=0, fact="今天终于完成了搬家计划", action="add", task="决定是否取消", at=at),
+                # 去噪提炼（非连续子串）且原文含“建议”也应正常写入事务日记；超长文本仍由结构校验拦截。
+                dict(i=1, fact="今天去体检，医生开了护肝片，已经按处方拿了药"),
+                dict(i=2, fact="长" * (life_diary.MAX_BLOCK_CHARS + 5)),
+            ])
         path, = self.tmp_root.rglob("*.md")
-        self.assertIn("今天领到了优惠", path.read_text(encoding="utf8"))
-        self.assertNotIn("保险", path.read_text(encoding="utf8"))
+        diary_text = path.read_text(encoding="utf8")
+        self.assertIn("今天终于完成了搬家计划", diary_text)
+        self.assertIn("今天去体检，医生开了护肝片，已经按处方拿了药", diary_text)
+        self.assertNotIn("长" * 20, diary_text)
         with patch.object(life_diary, "_write_diary", AsyncMock()) as writer:
             # 退避窗口内再次 daily 不提前重试。
             await self.batch([])
@@ -583,38 +590,100 @@ class StewardTests(_DirectCase):
         replayed = await recent_steward_reminders(Response())
         self.assertEqual(replayed, [dict(id="cm_due_100", room_id=self.man, sender="system")])
 
-    async def test_prompt_provides_context_weekday_and_clarify_feedback(self):
-        at = (datetime.now() + timedelta(days=5)).strftime("%Y-%m-%d 15:00")
-        at2 = (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%d 15:00")
-        # 先产生一轮对话与一条已有提醒，作为下一批整理的上下文。
-        await self.send(self.man, "下周一下午叫我一下，去交材料", record_only=True)
-        await self.batch([dict(i=0, action="add", task="去交材料", at=at)])
-        sid, = (await self.rows("SELECT id FROM schedules WHERE status='active'"))[0]
+    async def test_no_history_full_text_persistent_clarify_loop_and_room_model_setting(self):
+        import config
+        from routes import chatroom as cr_routes
 
-        await self.send(self.man, "把那个提醒推迟两天", record_only=True)
-        await self.send(self.man, "续费前提醒我看看要不要取消续订", record_only=True)
-        captured = []
+        at = (datetime.now() + timedelta(days=6)).strftime("%Y-%m-%d 20:00")
+        # 1) 历史普通闲聊不注入事务整理 prompt；长原文不截断。
+        await self.send(self.man, "很早以前聊过的一句普通闲聊历史噪音", record_only=True)
+        await self.batch([dict(i=0, action="")])
 
-        async def fake_model(p):
-            captured.append(p)
+        long_msg = ("今天体检细节记录：" + "检查项目正常；" * 60 + "另外续费前提醒我看看要不要取消续订")
+        await self.send(self.man, long_msg, record_only=True)
+        await self.send(self.man, "有空提醒我整理发票", record_only=True)
+        captured_r1 = []
+
+        async def model_r1(p):
+            captured_r1.append(p)
             return dict(items=[
-                dict(i=0, action="move", target=sid, at=at2),
-                dict(i=1, action="ask", task="看看要不要取消续订", ask="请告诉我具体的提醒日期"),
+                dict(i=0, action="ask", task="看看要不要取消续订", ask="请补充具体的提醒日期"),
+                dict(i=1, action="ask", task="整理发票", ask="请问希望具体哪一天提醒？"),
             ])
 
         await life_diary._set_state("steward:" + MAN, "")
-        with patch.object(life_diary, "_call_model", side_effect=fake_model):
+        with patch.object(life_diary, "_call_model", side_effect=model_r1):
             await steward.daily()
 
-        self.assertEqual(len(captured), 1)
-        self.assertIn('"now":', captured[0])
-        self.assertIn('"context":', captured[0])
-        self.assertIn("下周一下午叫我一下，去交材料", captured[0])
-        self.assertTrue(any(w in captured[0] for w in ("周一", "周二", "周三", "周四", "周五", "周六", "周日")))
+        self.assertEqual(len(captured_r1), 1)
+        self.assertNotIn('"context":', captured_r1[0])
+        self.assertNotIn("普通闲聊历史噪音", captured_r1[0])
+        self.assertIn(long_msg, captured_r1[0])
+        self.assertNotIn("2030-03-12", captured_r1[0])
+
+        # 2) 未解决追问不设 7 天自动过期：即便时间回拨 30 天前，依然保留在 pending 中。
+        async with self.connect() as db:
+            old_ts = datetime.now().timestamp() - 30 * 86400
+            await db.execute("UPDATE life_diary_jobs SET source_ts=? WHERE content=?", (old_ts, long_msg))
+            await db.commit()
+            pend_rows = await steward._open_clarifications(db, self.man)
+        self.assertEqual(len(pend_rows), 2)
+        pend_sub = next(p["id"] for p in pend_rows if "续订" in p["original_text"])
+        pend_inv = next(p["id"] for p in pend_rows if "发票" in p["original_text"])
+
+        # 3) 若用户补充后模型输出非法时间，不得误关闭原 pending。
+        await self.send(self.man, "随便哪天吧", record_only=True)
+        await self.batch([dict(i=0, action="add", task="看看要不要取消续订", at="invalid", resolves=pend_sub)])
+        async with self.connect() as db:
+            self.assertEqual(len(await steward._open_clarifications(db, self.man)), 2)
+
+        # 4) 用户有效补充 + 用户明确放弃：分别完成入库并关闭对应 pending。
+        await self.send(self.man, "1月6号晚上八点", record_only=True)
+        await self.send(self.man, "发票那个算了不用设了", record_only=True)
+        captured_r2 = []
+
+        async def model_r2(p):
+            captured_r2.append(p)
+            return dict(items=[
+                dict(i=0, action="add", task="看看要不要取消续订", at=at, resolves=pend_sub),
+                dict(i=1, action="", resolves=pend_inv),
+            ])
+
+        await life_diary._set_state("steward:" + MAN, "")
+        with patch.object(life_diary, "_call_model", side_effect=model_r2):
+            await steward.daily()
+
+        self.assertIn('"pending":', captured_r2[0])
+        self.assertIn(pend_sub, captured_r2[0])
+        self.assertIn(pend_inv, captured_r2[0])
         self.assertEqual(
             [tuple(r) for r in await self.rows("SELECT content,trigger_at FROM schedules WHERE status='active'")],
-            [("去交材料", at2)],
+            [("看看要不要取消续订", at)],
         )
-        rcpt = (await self.rows("SELECT content FROM chatroom_messages WHERE id LIKE 'cm_receipt_%' ORDER BY seq"))[-1][0]
-        self.assertIn(f"已改期：{at2} · 去交材料", rcpt)
-        self.assertIn("请告诉我具体的提醒日期：看看要不要取消续订", rcpt)
+        async with self.connect() as db:
+            self.assertEqual(await steward._open_clarifications(db, self.man), [])
+
+        # 5) 管家房间设置面板读写 steward_sentinel_route，非管家房不暴露也不生效。
+        orig_settings = dict(config.SETTINGS)
+        try:
+            config.SETTINGS["dtmaas_key"] = "sk-dtmaas-eval"
+            config.SETTINGS.pop("steward_sentinel_route", None)
+            with patch.object(config, "save_settings"):
+                got = await cr_routes.get_room_settings(self.man)
+                self.assertEqual(got["room"]["steward_sentinel_route"], "dtmaas_ds_flash")
+                self.assertTrue(got["config"]["dtmaas_ready"])
+                patched = await cr_routes.patch_room_settings(
+                    self.man, cr_routes.ChatroomSettingsUpdate(steward_sentinel_route="codex_luna_6")
+                )
+                self.assertEqual(patched["room"]["steward_sentinel_route"], "codex_luna_6")
+                self.assertEqual(config.SETTINGS["steward_sentinel_route"], "codex_luna_6")
+
+                other = await cr_routes.get_room_settings(self.che)
+                self.assertNotIn("steward_sentinel_route", other["room"])
+                await cr_routes.patch_room_settings(
+                    self.che, cr_routes.ChatroomSettingsUpdate(steward_sentinel_route="original")
+                )
+                self.assertEqual(config.SETTINGS["steward_sentinel_route"], "codex_luna_6")
+        finally:
+            config.SETTINGS.clear()
+            config.SETTINGS.update(orig_settings)

@@ -163,13 +163,19 @@ def siwc_autostart_enabled() -> bool:
     return bool(SETTINGS.get("siwc_autostart", True))
 
 
-SENTINEL_ROUTES = {"original", "codex_luna", "codex_luna_6"}
+SENTINEL_ROUTES = {"original", "codex_luna", "codex_luna_6", "dtmaas_ds_flash"}
+STEWARD_SENTINEL_ROUTES = {"", "follow_global", "dtmaas_ds_flash", "codex_luna_6", "codex_luna", "original"}
 CODEX_VERBOSITY_LEVELS = ("low", "medium", "high")
 
 
 def normalize_sentinel_route(value) -> str:
     route = str(value or "original").strip().lower()
     return route if route in SENTINEL_ROUTES else "original"
+
+
+def normalize_steward_sentinel_route(value) -> str:
+    route = str(value or "").strip().lower()
+    return route if route in STEWARD_SENTINEL_ROUTES else ""
 
 
 def normalize_codex_verbosity(value, default: str = "high") -> str:
@@ -207,11 +213,13 @@ def get_key(provider: str) -> str:
         return SETTINGS.get("fish_tts_key", "")
     return SETTINGS.get("siliconflow_key", "")
 
-def get_sentinel_config() -> dict:
+def get_sentinel_config(route_override: str | None = None) -> dict:
     """
-    返回哨兵模型配置。Luna 使用本机 Codex 登录态；原线路保持兼容。
+    返回哨兵模型配置。支持 Luna（Codex 登录态）、DTMaaS DeepSeek V4.1 Flash（low）及原线路。
     """
-    route = normalize_sentinel_route(SETTINGS.get("sentinel_route"))
+    route = normalize_sentinel_route(
+        route_override if route_override is not None else SETTINGS.get("sentinel_route")
+    )
     if route in ("codex_luna", "codex_luna_6"):
         return {
             "route": route,
@@ -222,6 +230,19 @@ def get_sentinel_config() -> dict:
             "reasoning_effort": "none",
             "use_openai": False,
             "ready": True,
+        }
+    if route == "dtmaas_ds_flash":
+        base_url = (os.getenv("AIONSHOME_DTMAAS_BASE_URL") or "https://maas-api.antdigital.com/v1").strip().rstrip("/")
+        api_key = get_key("dtmaas")
+        return {
+            "route": "dtmaas_ds_flash",
+            "provider": "dtmaas",
+            "base_url": base_url,
+            "api_key": api_key,
+            "model": "deepseek-v4.1-flash-1214",
+            "reasoning_effort": "low",
+            "use_openai": True,
+            "ready": bool(api_key),
         }
 
     base_url = SETTINGS.get("sentinel_base_url", "").strip()
@@ -249,6 +270,25 @@ def get_sentinel_config() -> dict:
         "use_openai": False,
         "ready": bool(gemini_key),
     }
+
+
+def effective_steward_sentinel_route() -> str:
+    """事务整理当前生效的模型线路标识：未显式配置时优先 DTMaaS DeepSeek V4.1 Flash（有 Key 时）。"""
+    saved = normalize_steward_sentinel_route(SETTINGS.get("steward_sentinel_route"))
+    if saved:
+        return saved
+    return "dtmaas_ds_flash" if get_key("dtmaas") else "follow_global"
+
+
+def get_steward_sentinel_config() -> dict:
+    """返回事务整理模型配置：默认优先 DTMaaS DeepSeek V4.1 Flash（low），缺 Key 时回落全局哨兵。"""
+    route = effective_steward_sentinel_route()
+    if route == "follow_global":
+        return get_sentinel_config()
+    cfg = get_sentinel_config(route)
+    if cfg.get("ready") or SETTINGS.get("steward_sentinel_route"):
+        return cfg
+    return get_sentinel_config()
 
 def get_embedding_config() -> dict:
     """

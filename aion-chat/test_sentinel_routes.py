@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sys
 import tomllib
 import unittest
@@ -190,6 +191,60 @@ class SentinelLunaDispatchTests(unittest.TestCase):
         self.assertTrue(calls[1][1]["forbid_native_tools"])
         self.assertTrue(calls[1][1]["allow_image_view"])
         self.assertEqual(len(calls[1][1]["image_paths"]), 1)
+
+    def test_dtmaas_ds_flash_sentinel_route_and_steward_default_priority(self):
+        config.SETTINGS["sentinel_route"] = "codex_luna_6"
+        config.SETTINGS["dtmaas_key"] = "sk-dtmaas-sentinel"
+        config.SETTINGS.pop("steward_sentinel_route", None)
+
+        # 全局哨兵保持原选 codex_luna_6，而事务整理默认优先 DTMaaS DeepSeek V4.1 Flash (low)。
+        global_cfg = config.get_sentinel_config()
+        self.assertEqual(global_cfg["route"], "codex_luna_6")
+        steward_cfg = config.get_steward_sentinel_config()
+        self.assertEqual(steward_cfg["route"], "dtmaas_ds_flash")
+        self.assertEqual(steward_cfg["provider"], "dtmaas")
+        self.assertEqual(steward_cfg["model"], "deepseek-v4.1-flash-1214")
+        self.assertEqual(steward_cfg["reasoning_effort"], "low")
+        self.assertTrue(steward_cfg["ready"])
+
+        # 无 DTMaaS Key 时，未显式指定的事务整理自动回落到全局哨兵。
+        config.SETTINGS["dtmaas_key"] = ""
+        with patch.dict(os.environ, {"AIONSHOME_DTMAAS_API_KEY": "", "DTMAAS_API_KEY": ""}, clear=False):
+            self.assertEqual(config.get_steward_sentinel_config()["route"], "codex_luna_6")
+
+        # 全局哨兵也支持显式选择 dtmaas_ds_flash，且 _call_sentinel_text 正确拼 URL 与 reasoning_effort=low。
+        config.SETTINGS["dtmaas_key"] = "sk-dtmaas-sentinel"
+        config.SETTINGS["sentinel_route"] = "dtmaas_ds_flash"
+        ds_cfg = config.get_sentinel_config()
+        self.assertEqual(ds_cfg["model"], "deepseek-v4.1-flash-1214")
+
+        posted = []
+
+        class FakeResp:
+            status_code = 200
+
+            def json(self):
+                return {"choices": [{"message": {"content": '{"items":[]}'}}]}
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def post(self, url, json=None, headers=None):
+                posted.append((url, json, headers))
+                return FakeResp()
+
+        with patch.object(memory, "acquire_http_client", return_value=FakeClient()):
+            res = asyncio.run(memory._call_sentinel_text(ds_cfg, "测试", timeout=15))
+
+        self.assertEqual(res, '{"items":[]}')
+        self.assertEqual(posted[0][0], "https://maas-api.antdigital.com/v1/chat/completions")
+        self.assertEqual(posted[0][1]["model"], "deepseek-v4.1-flash-1214")
+        self.assertEqual(posted[0][1]["reasoning_effort"], "low")
+        self.assertNotIn("enable_thinking", posted[0][1])
 
 
 if __name__ == "__main__":

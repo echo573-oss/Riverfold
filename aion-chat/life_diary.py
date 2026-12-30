@@ -338,10 +338,25 @@ def _existing_diary(dates: list[str]) -> dict:
     return existing
 
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+_SENTINEL_CFG_OVERRIDE: ContextVar[dict | None] = ContextVar("life_diary_sentinel_cfg_override", default=None)
+
+
+@contextmanager
+def using_sentinel_config(cfg: dict | None):
+    token = _SENTINEL_CFG_OVERRIDE.set(cfg)
+    try:
+        yield
+    finally:
+        _SENTINEL_CFG_OVERRIDE.reset(token)
+
+
 async def _call_model(prompt: str) -> dict:
     from memory import _call_sentinel_text
     from model_json import extract_json_object
-    cfg = get_sentinel_config()
+    cfg = _SENTINEL_CFG_OVERRIDE.get() or get_sentinel_config()
     if not cfg.get('ready'):
         raise RuntimeError('哨兵模型未配置')
     if cfg.get('provider') == 'codex':

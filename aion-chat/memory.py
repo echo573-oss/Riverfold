@@ -1110,6 +1110,19 @@ def _record_sentinel_response_log(data: dict, *, use_openai: bool) -> None:
         })
 
 
+def _sentinel_openai_url(base_url: str) -> str:
+    base = str(base_url or "").strip().rstrip("/")
+    return f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
+
+
+def _apply_sentinel_reasoning_payload(payload: dict, scfg: dict) -> None:
+    effort = str(scfg.get("reasoning_effort") or "").strip().lower()
+    if effort in ("low", "medium", "high"):
+        payload["reasoning_effort"] = effort
+    else:
+        payload["enable_thinking"] = False
+
+
 @logged_ai_call("sentinel_text")
 async def _call_sentinel_text(scfg: dict, prompt: str, timeout: int = 60) -> str | None:
     """统一调用哨兵模型（纯文本），支持 Gemini 原生和 OpenAI 兼容格式"""
@@ -1121,15 +1134,15 @@ async def _call_sentinel_text(scfg: dict, prompt: str, timeout: int = 60) -> str
             timeout=timeout,
         )
     if scfg.get("use_openai"):
-        url = f"{scfg['base_url']}/v1/chat/completions"
+        url = _sentinel_openai_url(scfg["base_url"])
         headers = {"Authorization": f"Bearer {scfg['api_key']}", "Content-Type": "application/json"}
         payload = {
             "model": scfg["model"],
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.3,
             "max_tokens": 4096,
-            "enable_thinking": False,
         }
+        _apply_sentinel_reasoning_payload(payload, scfg)
         await _record_sentinel_request_log(scfg, url=url, model=scfg["model"], payload=payload, use_openai=True, has_image=False)
         async with acquire_http_client(httpx, timeout=timeout) as client:
             resp = await client.post(url, json=payload, headers=headers)
@@ -1172,7 +1185,7 @@ async def _call_sentinel_vision(scfg: dict, prompt: str, img_b64: str, mime_type
             timeout=timeout,
         )
     if scfg.get("use_openai"):
-        url = f"{scfg['base_url']}/v1/chat/completions"
+        url = _sentinel_openai_url(scfg["base_url"])
         headers = {"Authorization": f"Bearer {scfg['api_key']}", "Content-Type": "application/json"}
         payload = {
             "model": scfg["model"],
@@ -1182,8 +1195,8 @@ async def _call_sentinel_vision(scfg: dict, prompt: str, img_b64: str, mime_type
             ]}],
             "temperature": 0.3,
             "max_tokens": 4096,
-            "enable_thinking": False,
         }
+        _apply_sentinel_reasoning_payload(payload, scfg)
         await _record_sentinel_request_log(scfg, url=url, model=scfg["model"], payload=payload, use_openai=True, has_image=True)
         async with acquire_http_client(httpx, timeout=timeout) as client:
             resp = await client.post(url, json=payload, headers=headers)
