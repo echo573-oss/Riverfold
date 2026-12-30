@@ -259,6 +259,11 @@ async def _run(id_, opener, room, opener_context):
                     mode, state = "pending", "failed"
                     break
                 sign = (_line(result.get("sign"), 36) or "私人谈话") if mode == "closed" else ""
+                try:
+                    from cellar import set_session_privacy_for_space
+                    await set_session_privacy_for_space("peer_dm", id_, "public" if mode == "open" else "closed")
+                except Exception:
+                    pass
             body = result.get("message")
             if not isinstance(body, str):
                 state = "failed"
@@ -305,7 +310,7 @@ async def _run(id_, opener, room, opener_context):
         await _save(id_, mode, sign, state, transcript)
 
 
-async def start_exchange(*, opener=None, opener_context=""):
+async def start_exchange(*, opener=None, opener_context="", before_start=None):
     """邀请入口轮换开场；自主行动由选中该行动的角色自己开场。"""
     global _running
     if opener is not None and opener not in ("aion", "connor"):
@@ -338,6 +343,8 @@ async def start_exchange(*, opener=None, opener_context=""):
                 "INSERT INTO peer_dm_exchanges(id,opener,created_at,updated_at) VALUES (?,?,?,?)",
                 (id_, opener, now, now),
             )
+            if before_start is not None:
+                await before_start(db, id_)
             await db.commit()
         clean = contextvars.Context()
         if autonomous:
@@ -350,7 +357,7 @@ async def start_exchange(*, opener=None, opener_context=""):
 
             _running = clean.run(start_background)
         else:
-            _running = asyncio.create_task(_run(id_, opener, room, ""), context=clean)
+            _running = asyncio.create_task(_run(id_, opener, room, opener_context), context=clean)
         return id_
 
 

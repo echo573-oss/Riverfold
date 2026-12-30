@@ -2073,35 +2073,71 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False, force
         covered_ids = set()
         digest_window_last_ts = anchor_ts
 
+        try:
+            from cellar import is_memory_eligible_cellar_message
+        except Exception:
+            def is_memory_eligible_cellar_message(_raw) -> bool:
+                return False
+
         async with get_db() as db:
             db.row_factory = aiosqlite.Row
+            cr_cols = {
+                r[1] for r in await (await db.execute("PRAGMA table_info(chatroom_messages)")).fetchall()
+            }
+            cr_has_att = "attachments" in cr_cols
 
-            # ── 私聊消息 ──
+            # ── 私聊消息（含公开酒局的成对开席/散场小结，不放开其他系统消息） ──
             cur = await db.execute(
                 "SELECT id, conv_id, role, content, attachments, created_at FROM messages "
-                "WHERE role IN ('user','assistant') AND created_at > ? "
+                "WHERE ("
+                "  role IN ('user','assistant')"
+                "  OR (role = 'system' AND (attachments LIKE '%\"cellar_session_open\"%' OR attachments LIKE '%\"cellar_session_close\"%'))"
+                ") AND created_at > ? "
                 "ORDER BY created_at ASC",
                 (anchor_ts,)
             )
-            new_msgs = [dict(r) for r in await cur.fetchall()]
-            for m in new_msgs:
+            new_msgs = []
+            for r in await cur.fetchall():
+                m = dict(r)
+                if m["role"] == "system" and not is_memory_eligible_cellar_message(m.get("attachments")):
+                    continue
                 m["_source_id"] = f"private:{m['id']}"
                 m["_source"] = "private"
+                new_msgs.append(m)
 
             # ── 所有群聊窗口中主记忆锚点之后的消息 ──
+            cr_select = (
+                "SELECT m.id, m.room_id, m.sender, m.content, m.attachments, m.created_at "
+                if cr_has_att
+                else "SELECT m.id, m.room_id, m.sender, m.content, m.created_at "
+            )
+            cr_sys_clause = (
+                "("
+                "  m.sender != 'system'"
+                "  OR (m.sender = 'system' AND (m.attachments LIKE '%\"cellar_session_open\"%' OR m.attachments LIKE '%\"cellar_session_close\"%'))"
+                ")"
+                if cr_has_att
+                else "m.sender != 'system'"
+            )
             cur = await db.execute(
-                "SELECT m.id, m.room_id, m.sender, m.content, m.created_at FROM chatroom_messages m "
+                f"{cr_select}FROM chatroom_messages m "
                 "JOIN chatroom_rooms r ON r.id = m.room_id "
                 f"WHERE {scenes.history_filter(residents.PRIMARY, scenes.GROUP)} "
-                "AND m.created_at > ? AND m.sender != 'system' "
+                f"AND m.created_at > ? AND {cr_sys_clause} "
                 "ORDER BY m.created_at ASC",
                 (anchor_ts,),
             )
             for r in await cur.fetchall():
                 d = dict(r)
-                scenes.require_known_author(d["sender"])
-                # 映射 sender → role（主 AI 视角）
-                d["role"] = "assistant" if d["sender"] == "aion" else "user"
+                att_raw = d.get("attachments")
+                if d["sender"] == "system":
+                    if not is_memory_eligible_cellar_message(att_raw):
+                        continue
+                    d["role"] = "system"
+                else:
+                    scenes.require_known_author(d["sender"])
+                    # 映射 sender → role（主 AI 视角）
+                    d["role"] = "assistant" if d["sender"] == "aion" else "user"
                 d["_source"] = "group"
                 d["_source_id"] = f"chatroom:{d['id']}"
                 d["attachments"] = None
@@ -2196,7 +2232,9 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False, force
             ts = datetime.fromtimestamp(m["created_at"]).strftime("%m-%d %H:%M")
             src = m.get("_source", "private")
             sender = m.get("sender", "")
-            if src == "group":
+            if m.get("role") == "system" or sender == "system":
+                name = "不知归酒窖"
+            elif src == "group":
                 name = residents.display_name(sender, {"user": user_name, "aion": ai_name, "connor": connor_name})
             else:
                 name = user_name if m["role"] == "user" else ai_name

@@ -163,7 +163,10 @@ async def _load_room_messages_in_range(
             start_seq, end_seq = end_seq, start_seq
         sql = (
             "SELECT id, room_id, sender, content, created_at, seq, attachments FROM chatroom_messages "
-            "WHERE room_id=? AND sender != 'system' AND COALESCE(seq, 0) >= ?" + cap_sql
+            "WHERE room_id=? AND ("
+            "  sender != 'system'"
+            "  OR (sender = 'system' AND (attachments LIKE '%\"cellar_session_open\"%' OR attachments LIKE '%\"cellar_session_close\"%'))"
+            ") AND COALESCE(seq, 0) >= ?" + cap_sql
         )
         params: list[Any] = [room_id, start_seq, *cap_params]
         if end_seq is not None:
@@ -176,17 +179,29 @@ async def _load_room_messages_in_range(
         limit = max(1, min(int(recent_count or DEFAULT_RECENT_COUNT), MAX_RANGE_MESSAGES))
         rows = await (await db.execute(
             "SELECT id, room_id, sender, content, created_at, seq, attachments FROM chatroom_messages "
-            "WHERE room_id=? AND sender != 'system'" + cap_sql + " ORDER BY seq DESC, created_at DESC LIMIT ?",
+            "WHERE room_id=? AND ("
+            "  sender != 'system'"
+            "  OR (sender = 'system' AND (attachments LIKE '%\"cellar_session_open\"%' OR attachments LIKE '%\"cellar_session_close\"%'))"
+            ")" + cap_sql + " ORDER BY seq DESC, created_at DESC LIMIT ?",
             (room_id, *cap_params, limit),
         )).fetchall()
         rows = list(reversed(rows))
     else:
         rows = await (await db.execute(
             "SELECT id, room_id, sender, content, created_at, seq, attachments FROM chatroom_messages "
-            "WHERE room_id=? AND sender != 'system' AND COALESCE(seq, 0) > ?" + cap_sql +
+            "WHERE room_id=? AND ("
+            "  sender != 'system'"
+            "  OR (sender = 'system' AND (attachments LIKE '%\"cellar_session_open\"%' OR attachments LIKE '%\"cellar_session_close\"%'))"
+            ") AND COALESCE(seq, 0) > ?" + cap_sql +
             " ORDER BY seq ASC, created_at ASC LIMIT ?",
             (room_id, max(0, int(last_reflect_seq or 0)), *cap_params, MAX_RANGE_MESSAGES),
         )).fetchall()
+
+    try:
+        from cellar import is_memory_eligible_cellar_message
+    except Exception:
+        def is_memory_eligible_cellar_message(_raw) -> bool:
+            return False
 
     messages = []
     for row in rows:
@@ -194,6 +209,8 @@ async def _load_room_messages_in_range(
         attachments_raw = item.pop("attachments", None)
         if _is_reply_failure(attachments_raw):
             # 回复失败提示不是对话内容，不送去整理，也不登记覆盖。
+            continue
+        if item["sender"] == "system" and not is_memory_eligible_cellar_message(attachments_raw):
             continue
         scenes.require_known_author(item["sender"])
         item["_source_id"] = f"chatroom:{item['id']}"
@@ -256,6 +273,8 @@ def _format_speaker_for_reflect(
     display_names: dict[str, str],
 ) -> str:
     sender = str(msg.get("sender") or "")
+    if sender == "system":
+        return "不知归酒窖"
     seq = msg.get("seq")
     active_alias = group_anonymous.alias_for_seq(room_options, sender, seq)
     if active_alias:
@@ -517,9 +536,18 @@ async def preview_reflection(room_id: str) -> dict[str, Any]:
         if room_roster.kind != scenes.GROUP:
             raise ValueError("只有群聊支持各自整理记忆")
         await ensure_coverage_schema(db)
+        try:
+            from cellar import is_memory_eligible_cellar_message
+        except Exception:
+            def is_memory_eligible_cellar_message(_raw) -> bool:
+                return False
+
         rows = await (await db.execute(
             "SELECT id, room_id, sender, content, created_at, seq, attachments FROM chatroom_messages "
-            "WHERE room_id=? AND sender != 'system' ORDER BY seq ASC, created_at ASC",
+            "WHERE room_id=? AND ("
+            "  sender != 'system'"
+            "  OR (sender = 'system' AND (attachments LIKE '%\"cellar_session_open\"%' OR attachments LIKE '%\"cellar_session_close\"%'))"
+            ") ORDER BY seq ASC, created_at ASC",
             (room_id,),
         )).fetchall()
         anon_cap = _anonymous_cap(room_opt)
@@ -527,7 +555,10 @@ async def preview_reflection(room_id: str) -> dict[str, Any]:
         anonymous_pending = 0
         for r in rows:
             item = dict(r)
-            if _is_reply_failure(item.pop("attachments", None)):
+            att_raw = item.pop("attachments", None)
+            if _is_reply_failure(att_raw):
+                continue
+            if item["sender"] == "system" and not is_memory_eligible_cellar_message(att_raw):
                 continue
             if anon_cap is not None and int(item.get("seq") or 0) >= anon_cap:
                 anonymous_pending += 1

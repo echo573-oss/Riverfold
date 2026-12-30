@@ -2729,15 +2729,18 @@ async def _run_private_reply(
             )
         except ImportError:
             pass
+        _cellar_results = []
+        _cellar_failure_notices = []
         try:
-            from cellar import process_reply_commands
-            full_text, _ = await process_reply_commands(
+            from cellar import format_cellar_failure_notices, process_reply_commands
+            full_text, _cellar_results = await process_reply_commands(
                 full_text,
                 actor_id="aion",
                 space_type="private_chat",
                 space_id=str(conv_id or ""),
                 source_msg_id=str(ai_msg_id or ""),
             )
+            _cellar_failure_notices = format_cellar_failure_notices(_cellar_results)
         except Exception:
             pass
         # 检测 [MOMENT:...] 朋友圈指令
@@ -2839,6 +2842,18 @@ async def _run_private_reply(
         if not has_error and not cancel_event.is_set():
             native_working_memory.commit(usage_meta, full_text)
         await manager.broadcast(event, next_chat=next_chat)
+        if _cellar_failure_notices:
+            try:
+                _cf_now = time.time()
+                await _save_private_message(
+                    conv_id,
+                    f"msg_{int(_cf_now * 1000)}_cellar_err",
+                    "system",
+                    "🍷 " + "；".join(_cellar_failure_notices),
+                    _cf_now,
+                )
+            except Exception:
+                pass
         saved_memories.extend(await _remember_song_turn(turn.request_text, full_text, conv_id, turn.trigger_id, ai_msg_id))
         await _publish_private_memory_records(saved_memories, ai_msg_id, _q)
         await broadcast_app_supervision_command(supervision_command)
@@ -2872,6 +2887,7 @@ async def _run_private_reply(
             lounge_visits=_lounge_visits,
             saved_memories=saved_memories,
             supervision_command=supervision_command,
+            cellar_results=_cellar_results,
             has_error=has_error,
         )
         _src_log_id = usage_meta.get("system_log_id")
@@ -3042,6 +3058,7 @@ async def _finalize_private_turn_tools(
     lounge_visits: list | None,
     saved_memories: list[dict] | None,
     supervision_command: dict | None,
+    cellar_results: list[dict] | None = None,
     has_error: bool,
 ) -> tuple[list[dict], dict[str, str]]:
     """汇总本轮私聊的 MCP / 厨房 / 文字协议工具执行记录，并挂载到系统日志。"""
@@ -3063,6 +3080,7 @@ async def _finalize_private_turn_tools(
         lounge_visits=lounge_visits,
         saved_memories=saved_memories,
         supervision_command=supervision_command,
+        cellar_results=cellar_results,
         has_error=has_error,
     )
     combined = list(turn_tools or []) + list(finalized or [])

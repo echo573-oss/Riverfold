@@ -1289,7 +1289,7 @@ async def _process_chatroom_commands(
     except ImportError:
         pass
     try:
-        from cellar import process_reply_commands
+        from cellar import format_cellar_failure_notices, process_reply_commands
         _cellar_space_type = "chatroom_direct" if await _get_room_type(room_id) == scenes.DIRECT else "chatroom_group"
         full_text, _cellar_results = await process_reply_commands(
             full_text,
@@ -1300,6 +1300,13 @@ async def _process_chatroom_commands(
         )
         if _cellar_results:
             triggered["cellar"] = _cellar_results
+            _cellar_errs = format_cellar_failure_notices(_cellar_results)
+            if _cellar_errs:
+                if rejected_actions is not None:
+                    rejected_actions.extend(_cellar_errs)
+                else:
+                    for _ce in _cellar_errs:
+                        await _chatroom_sys_msg(room_id, f"🍷 {_ce}", _q, after_msg_id=msg_id)
     except Exception:
         pass
 
@@ -3304,6 +3311,7 @@ async def _finalize_chatroom_turn_tools(
         lounge_visits=trig.get("lounge_visits"),
         saved_memories=trig.get("saved_memories"),
         supervision_command=trig.get("app_supervision_command"),
+        cellar_results=trig.get("cellar"),
         has_error=has_error,
     )
     trig["_tool_log"] = {
