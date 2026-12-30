@@ -56,12 +56,14 @@ class TestCellarV1(unittest.IsolatedAsyncioTestCase):
         import agent_delegation
         import config
         import database
+        from cellar.schema import reset_schema_init_cache
 
         agent_delegation.agent_delegation_mgr._db_path = self._orig_delegation_db
         config.DATA_DIR = self._orig_data_dir
         config.DB_PATH = self._orig_db_path
         database.DB_PATH = self._orig_db_mod_path
         config.SETTINGS["ai_prompt_capabilities"] = self._orig_caps
+        reset_schema_init_cache()
         self._tmpdir.cleanup()
 
     async def _seed_chat_spaces(self) -> dict[str, str]:
@@ -740,6 +742,518 @@ class TestCellarV1(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(len(priv_ok) > 0)
             self.assertTrue(len(grp_ok) > 0)
+
+    async def test_profile_param_change_settles_old_intoxication_and_clamps_max_level(self):
+        """复审#1：修改代谢速度前先按旧参数结算当前醉意防回算；下调上限立即截断当前读数。"""
+        from cellar.service import consume_drink, start_session
+        from cellar.state import get_actor_intoxication, update_actor_profile
+
+        solo = await start_session(mode="solo", space_type="solo", participants=["connor"])
+        t0 = 1_800_000_000.0
+        for idx in range(3):
+            await consume_drink(
+                solo["id"], actor_id="connor", drink_name="威士忌",
+                idempotency_key=f"r2a:{idx}", now=t0,
+            )
+        # 3 小时后按旧代谢率 1.0 已彻底清醒
+        sober_before = await get_actor_intoxication("connor", now=t0 + 3.0 * 3600)
+        self.assertEqual(sober_before["level"], 0.0)
+        self.assertTrue(sober_before["is_sober"])
+
+        # 改慢代谢速度为 0.2，绝不能把已醒的 3 杯酒回算回 2.4（微醺）
+        await update_actor_profile("connor", updated_by="connor", decay_per_hour=0.2, now=t0 + 3.0 * 3600)
+        after_slow = await get_actor_intoxication("connor", now=t0 + 3.0 * 3600)
+        self.assertEqual(after_slow["level"], 0.0)
+        self.assertTrue(after_slow["is_sober"])
+
+        # 尚未完全醒时改代谢速度：按旧参数先结算到 0.5，再按新参数 0.2 继续慢速代谢
+        t1 = t0 + 4.0 * 3600
+        await update_actor_profile("connor", updated_by="connor", decay_per_hour=1.0, now=t1)
+        await consume_drink(solo["id"], actor_id="connor", drink_name="威士忌", idempotency_key="r2mid", now=t1)
+        await update_actor_profile("connor", updated_by="connor", decay_per_hour=0.2, now=t1 + 0.5 * 3600)
+        mid_now = await get_actor_intoxication("connor", now=t1 + 0.5 * 3600)
+        self.assertAlmostEqual(mid_now["level"], 0.5, places=2)
+        mid_later = await get_actor_intoxication("connor", now=t1 + 1.5 * 3600)
+        self.assertAlmostEqual(mid_later["level"], 0.3, places=2)
+
+        # 下调醉意上限到 4.0 时，当前读数立即截断至 <= 4.0
+        t2 = t1 + 10.0 * 3600
+        for idx in range(8):
+            await consume_drink(
+                solo["id"], actor_id="connor", drink_name="威士忌",
+                idempotency_key=f"r2b:{idx}", now=t2,
+            )
+        self.assertEqual((await get_actor_intoxication("connor", now=t2))["level"], 8.0)
+        await update_actor_profile("connor", updated_by="connor", max_level=4.0, now=t2)
+        clamped = await get_actor_intoxication("connor", now=t2)
+        self.assertEqual(clamped["max_level"], 4.0)
+        self.assertLessEqual(clamped["level"], 4.0)
+        self.assertEqual(clamped["level"], 4.0)
+
+    async def test_read_paths_zero_schema_checks_and_zero_writes(self):
+        """复审#6：普通聊天与只读查询路径不重复建表检查，也不触发写库。"""
+        import chatroom
+        from cellar import schema as cellar_schema
+        from cellar.protocol import build_space_context_blocks
+        from cellar.state import build_actor_intoxication_prompt, get_actor_intoxication, get_actor_profile
+        from database import get_db
+        from routes import chat as chat_routes
+
+        spaces = await self._seed_chat_spaces()
+        async with get_db() as db:
+            p_before = (await (await db.execute("SELECT COUNT(*) FROM cellar_profiles")).fetchone())[0]
+            i_before = (await (await db.execute("SELECT COUNT(*) FROM cellar_intoxication")).fetchone())[0]
+
+        schema_calls = 0
+        orig_ensure = cellar_schema.ensure_cellar_tables
+
+        async def _counted_ensure(conn):
+            nonlocal schema_calls
+            schema_calls += 1
+            return await orig_ensure(conn)
+
+        with patch("cellar.schema.ensure_cellar_tables", side_effect=_counted_ensure):
+            await get_actor_intoxication("aion")
+            await get_actor_profile("aion")
+            await build_actor_intoxication_prompt("aion")
+            await build_space_context_blocks("aion", space_type="private_chat", space_id=spaces["conv_id"])
+            await chat_routes._build_private_context_messages(
+                user_name="知", ai_name="岚", model_key="gemini-3-flash",
+                conv_id=spaces["conv_id"], query_text="今天天气不错",
+            )
+            await chatroom.build_aion_group_context(
+                spaces["group_room_id"], [], query_text="大家早安", participants=("aion", "connor")
+            )
+
+        self.assertEqual(schema_calls, 0)
+        async with get_db() as db:
+            p_after = (await (await db.execute("SELECT COUNT(*) FROM cellar_profiles")).fetchone())[0]
+            i_after = (await (await db.execute("SELECT COUNT(*) FROM cellar_intoxication")).fetchone())[0]
+        self.assertEqual(p_after, p_before)
+        self.assertEqual(i_after, i_before)
+
+    async def test_keywords_in_normal_chat_do_not_reset_hot_session(self):
+        """复审#3 & 产品裁决#5：未开酒局时提到喝酒/微醺/醉意不改变能力提示词，不打断 CLI 热会话。"""
+        import ai_providers
+        from cellar.protocol import build_space_context_blocks
+        from context_blocks import apply_prompt_cache_layout
+        from routes import chat as chat_routes
+
+        spaces = await self._seed_chat_spaces()
+        ab, rt = await build_space_context_blocks(
+            "aion", space_type="private_chat", space_id=spaces["conv_id"],
+            query_text="今晚想喝酒微醺一下，顺便改改你的醉态设定",
+        )
+        self.assertEqual((ab, rt), ("", ""))
+
+        base_m1 = await chat_routes._build_private_context_messages(
+            user_name="知", ai_name="岚", model_key="gpt-5.6-sol",
+            conv_id=spaces["conv_id"], query_text="晚上吃点什么好",
+        )
+        m1 = apply_prompt_cache_layout(
+            [*base_m1, {"role": "user", "content": "当前用户消息 - 知：晚上吃点什么好\n<meta>发送时间：20:00</meta>", "_timeline_sender": "user"}],
+            enabled=True, stabilize_window=False,
+        )
+        res1 = ai_providers._build_codex_thread_resolver(
+            m1, full_prompt=ai_providers._build_cli_prompt(m1, include_image_refs=False),
+            full_image_paths=(), model="gpt-5.6-sol", effort="medium", verbosity="medium", reasoning_summary="auto",
+        )
+        _, _, reused1, s1 = res1(None)
+        self.assertFalse(reused1)
+
+        base_m2 = await chat_routes._build_private_context_messages(
+            user_name="知", ai_name="岚", model_key="gpt-5.6-sol",
+            conv_id=spaces["conv_id"], query_text="你平时喝酒会微醺吗？酒窖和醉意是什么感觉",
+        )
+        for msg in base_m2:
+            self.assertNotIn("【不知归酒窖", str(msg.get("content") or ""))
+            self.assertNotIn("CELLAR_PROFILE_UPDATE", str(msg.get("content") or ""))
+
+        m2 = apply_prompt_cache_layout(
+            [
+                *base_m2,
+                {"role": "user", "content": "历史消息 - 知：晚上吃点什么好\n<meta>发送时间：20:00</meta>", "_timeline_sender": "user"},
+                {"role": "user", "content": "历史消息 - 岚：煮碗热汤面吧。\n<meta>发送时间：20:01</meta>", "_timeline_sender": "aion"},
+                {"role": "user", "content": "当前用户消息 - 知：你平时喝酒会微醺吗？酒窖和醉意是什么感觉\n<meta>发送时间：20:02</meta>", "_timeline_sender": "user"},
+            ],
+            enabled=True, stabilize_window=False,
+        )
+        res2 = ai_providers._build_codex_thread_resolver(
+            m2, full_prompt=ai_providers._build_cli_prompt(m2, include_image_refs=False),
+            full_image_paths=(), model="gpt-5.6-sol", effort="medium", verbosity="medium", reasoning_summary="auto",
+        )
+        _, _, reused2, s2 = res2({**s1, "last_reply_text": "煮碗热汤面吧。"})
+        self.assertTrue(reused2, f"普通聊到喝酒不应打断热会话：{s2.get('cache_miss_reason')}")
+
+    async def test_peer_dm_start_ordering_opener_context_and_no_orphan_on_failure(self):
+        """复审#5：正式 peer_dm 开局先落酒局再启动任务、保留开场说明，且首轮失败不留孤儿活跃酒局。"""
+        import peer_dm
+        from cellar.service import start_session
+        from database import get_db
+
+        # 1) 正常正式开局：首轮必然拿到酒桌上下文与非自主开场说明
+        seen_turn0: list[str] = []
+        turns = [
+            {"mode": "open", "message": "来一杯吧。", "cellar_actions": ["drink|清酒"]},
+            {"message": "干杯。", "end": True, "cellar_actions": []},
+        ]
+
+        async def _fake_ask_ok(actor, messages, room):
+            if not seen_turn0:
+                seen_turn0.append("\n".join(str(m.get("content") or "") for m in messages))
+            return turns.pop(0)
+
+        with patch("peer_dm._ask", side_effect=_fake_ask_ok), \
+             patch("chatroom.recall_main_chat_memories", new=AsyncMock(return_value=[])), \
+             patch("chatroom.recall_chatroom_memories", new=AsyncMock(return_value=[])):
+            sess = await start_session(
+                mode="duo_ai_only",
+                space_type="peer_dm",
+                opener_context="不知归开场语_OPENER_CTX_42",
+            )
+            if peer_dm._running is not None:
+                await asyncio.wait_for(peer_dm._running, timeout=10)
+
+        self.assertEqual(len(seen_turn0), 1)
+        self.assertIn("不知归酒窖", seen_turn0[0])
+        self.assertIn("不知归开场语_OPENER_CTX_42", seen_turn0[0])
+        async with get_db() as db:
+            row = await (await db.execute("SELECT status, privacy_mode FROM cellar_sessions WHERE id = ?", (sess["id"],))).fetchone()
+            self.assertEqual(row[0], "ended")
+            self.assertEqual(row[1], "public")
+
+        # 2) 首轮返回空对象或直接抛错：绝不残留 status='active' 的孤儿酒局
+        for fail_side_effect in (AsyncMock(return_value={}), AsyncMock(side_effect=RuntimeError("model down"))):
+            with patch("peer_dm._ask", side_effect=fail_side_effect), \
+                 patch("chatroom.recall_main_chat_memories", new=AsyncMock(return_value=[])), \
+                 patch("chatroom.recall_chatroom_memories", new=AsyncMock(return_value=[])):
+                bad_sess = await start_session(mode="duo_ai_only", space_type="peer_dm")
+                if peer_dm._running is not None:
+                    await asyncio.wait_for(peer_dm._running, timeout=10)
+            async with get_db() as db:
+                row = await (await db.execute("SELECT status FROM cellar_sessions WHERE id = ?", (bad_sess["id"],))).fetchone()
+                self.assertEqual(row[0], "ended")
+
+    async def test_closed_peer_dm_hides_interactions_while_preserving_intoxication(self):
+        """复审#2 & 产品裁决#4：闭门对饮隐藏递酒/拒绝/碰杯/杯中饮品与广播，且不生成公开小结，同时保留醉意延续。"""
+        import peer_dm
+        from cellar.service import get_session, list_sessions, overview_payload, start_session
+        from cellar.state import build_actor_intoxication_prompt, get_actor_intoxication
+        from database import get_db
+
+        ws_broadcasts: list[dict] = []
+        turn_prompts: list[str] = []
+        turns = [
+            {
+                "mode": "closed",
+                "sign": "闭门小酌",
+                "message": "给你点了杯白兰地，我自己先喝两杯威士忌。",
+                "cellar_actions": ["offer|Lumi|白兰地", "drink|威士忌", "drink|威士忌"],
+            },
+            {
+                "message": "白兰地我先不喝了，来杯清酒碰一杯吧。",
+                "end": True,
+                "cellar_actions": ["decline|今晚不想喝烈酒", "toast|岚", "drink|清酒"],
+            },
+        ]
+
+        async def _fake_ask(actor, messages, room):
+            if turns:
+                turn_prompts.append("\n".join(str(m.get("content") or "") for m in messages))
+                return turns.pop(0)
+            return {"save": False, "confirm": peer_dm.DECLINE_TAKEAWAY}
+
+        with patch("peer_dm._ask", side_effect=_fake_ask), \
+             patch("ws.manager.broadcast", new=AsyncMock(side_effect=lambda p: ws_broadcasts.append(p))), \
+             patch("chatroom.recall_main_chat_memories", new=AsyncMock(return_value=[])), \
+             patch("chatroom.recall_chatroom_memories", new=AsyncMock(return_value=[])):
+            sess = await start_session(mode="duo_ai_only", space_type="peer_dm", opener="aion")
+            if peer_dm._running is not None:
+                await asyncio.wait_for(peer_dm._running, timeout=10)
+
+        # 闭门当场第 2 轮仅通过内存提示感知第 1 轮递酒，但结束后完全清除。
+        self.assertGreaterEqual(len(turn_prompts), 2)
+        self.assertIn("白兰地", turn_prompts[1])
+
+        # 公开查询接口与总览必须彻底脱敏（无 events、无酒名、无杯数）
+        pub_sess = await get_session(sess["id"])
+        self.assertEqual(pub_sess["privacy_mode"], "closed")
+        self.assertEqual(pub_sess["events"], [])
+        for cup in pub_sess["cups"]:
+            self.assertEqual(cup["current_drink_name"], "")
+            self.assertEqual(cup["offered_drink_name"], "")
+            self.assertEqual(cup["drinks_count"], 0)
+
+        ended_list = await list_sessions(status="ended", limit=10)
+        listed = next(s for s in ended_list if s["id"] == sess["id"])
+        self.assertEqual(listed["events"], [])
+        ov = await overview_payload()
+        ov_state_str = json.dumps(
+            {
+                "residents": ov["residents"],
+                "active_sessions": ov["active_sessions"],
+                "recent_sessions": ov["recent_sessions"],
+            },
+            ensure_ascii=False,
+        )
+        for forbidden in ("白兰地", "今晚不想喝烈酒", "decline", "toast"):
+            self.assertNotIn(forbidden, ov_state_str)
+
+        # WS 实时广播不得泄露任何闭门酒窖事件
+        cellar_ws = [p for p in ws_broadcasts if isinstance(p, dict) and p.get("type") == "cellar_updated"]
+        self.assertEqual(cellar_ws, [])
+
+        # SQLite 原始表不得残留闭门 offer/decline/toast 或饮品名/婉拒理由
+        async with get_db() as db:
+            bad_rows = await (
+                await db.execute(
+                    "SELECT COUNT(*) FROM cellar_events "
+                    "WHERE session_id = ? AND (event_type IN ('offer','decline','toast') OR drink_name != '' OR note != '' OR source_msg_id != '')",
+                    (sess["id"],),
+                )
+            ).fetchone()
+            self.assertEqual(int(bad_rows[0]), 0)
+            # 闭门酒局不写入任何公开聊天开席/散场消息
+            priv_sys = await (await db.execute("SELECT COUNT(*) FROM messages WHERE attachments LIKE '%cellar_session_%'")).fetchone()
+            cr_sys = await (await db.execute("SELECT COUNT(*) FROM chatroom_messages WHERE attachments LIKE '%cellar_session_%'")).fetchone()
+            self.assertEqual(int(priv_sys[0]), 0)
+            self.assertEqual(int(cr_sys[0]), 0)
+
+        # 居民自身醉意仍正常延续，且不包含闭门酒名
+        aion_intox = await get_actor_intoxication("aion", include_recent_drinks=True)
+        lumi_intox = await get_actor_intoxication("connor", include_recent_drinks=True)
+        self.assertAlmostEqual(aion_intox["level"], 2.0, places=2)
+        self.assertAlmostEqual(lumi_intox["level"], 0.7, places=2)
+        self.assertEqual(aion_intox["last_drink_name"], "")
+        self.assertEqual(lumi_intox["last_drink_name"], "")
+        self.assertEqual(aion_intox["recent_drinks"], [])
+        self.assertIn("微醺", await build_actor_intoxication_prompt("aion"))
+
+    async def test_paired_open_close_notices_and_selective_memory_digest_inclusion(self):
+        """复审#4 & 产品裁决#3：公开酒局写入成对开席+散场小结，且仅此两类事件进入记忆整理，不放开其他系统消息。"""
+        import chatroom
+        import group_memory_reflect
+        import memory
+        import profile_audience
+        from cellar.service import consume_drink, end_session, offer_drink, start_session
+        from database import get_db
+
+        spaces = await self._seed_chat_spaces()
+        now = time.time()
+
+        # 1) 私聊公开酒局：写入开席+散场成对事件，并插入一条普通无关系统消息作对照
+        p_sess = await start_session(mode="duo_user_aion", space_type="private_chat", space_id=spaces["conv_id"])
+        await consume_drink(p_sess["id"], actor_id="user", drink_name="桃汁")
+        await consume_drink(p_sess["id"], actor_id="aion", drink_name="清酒")
+        await consume_drink(p_sess["id"], actor_id="aion", drink_name="梅子酒", event_type="swap")
+        await end_session(p_sess["id"])
+
+        async with get_db() as db:
+            await db.execute(
+                "INSERT INTO messages(id, conv_id, role, content, attachments, created_at) VALUES (?, ?, 'system', ?, '[]', ?)",
+                ("sys_unrelated_priv", spaces["conv_id"], "无关系统噪音_SHOULD_NOT_DIGEST", now + 1),
+            )
+            await db.execute(
+                "INSERT INTO messages(id, conv_id, role, content, attachments, created_at) VALUES (?, ?, 'user', ?, '[]', ?)",
+                ("u_priv_1", spaces["conv_id"], "今晚微醺聊得很开心。", now + 2),
+            )
+            await db.commit()
+            priv_cellar_rows = await (
+                await db.execute(
+                    "SELECT id, content, attachments FROM messages WHERE conv_id = ? AND role = 'system' AND attachments LIKE '%cellar_session_%' ORDER BY created_at ASC",
+                    (spaces["conv_id"],),
+                )
+            ).fetchall()
+
+        self.assertEqual(len(priv_cellar_rows), 2)
+        open_atts = json.loads(priv_cellar_rows[0][2])
+        close_atts = json.loads(priv_cellar_rows[1][2])
+        self.assertEqual(open_atts[0]["type"], "cellar_session_open")
+        self.assertEqual(close_atts[0]["type"], "cellar_session_close")
+        self.assertEqual(open_atts[0]["session_id"], p_sess["id"])
+        self.assertEqual(close_atts[0]["session_id"], p_sess["id"])
+        self.assertIn("清酒", priv_cellar_rows[1][1])
+        self.assertIn("梅子酒", priv_cellar_rows[1][1])
+
+        # 验证 profile_audience：user_only=False 能识别酒局事件受众，user_only=True 不把系统事件当用户证据
+        async with get_db() as db:
+            sids = {f"private:{priv_cellar_rows[0][0]}", f"private:{priv_cellar_rows[1][0]}", "private:u_priv_1"}
+            aud_all = await profile_audience.source_audiences(db, sids, user_only=False)
+            aud_user = await profile_audience.source_audiences(db, sids, user_only=True)
+        self.assertEqual(set(aud_all.keys()), sids)
+        self.assertEqual(set(aud_user.keys()), {"private:u_priv_1"})
+
+        # 验证主记忆整理（memory._do_digest）把开席/散场小结送给模型，同时排除无关系统消息
+        captured_prompts: list[str] = []
+
+        class _Captured(BaseException):
+            pass
+
+        async def _fake_digest_call(messages, *args, **kwargs):
+            captured_prompts.append("\n".join(str(m.get("content") or "") for m in messages))
+            raise _Captured()
+
+        with patch("memory.load_digest_anchor", return_value=0.0), \
+             patch("memory.save_digest_anchor"), \
+             patch("ai_providers.simple_ai_call", side_effect=_fake_digest_call), \
+             patch("memory._get_active_model_and_conv", new=AsyncMock(return_value=("gemini-3-flash", spaces["conv_id"]))), \
+             patch("profile_digest.prepare", new=AsyncMock(return_value=None)):
+            try:
+                await memory._do_digest(min_messages=1)
+            except _Captured:
+                pass
+
+        self.assertTrue(captured_prompts)
+        merged_main_prompt = "\n".join(captured_prompts)
+        self.assertIn("不知归酒窖", merged_main_prompt)
+        self.assertIn("不知归酒窖 · 开席", merged_main_prompt)
+        self.assertIn("不知归酒窖 · 散场小结", merged_main_prompt)
+        self.assertNotIn("无关系统噪音_SHOULD_NOT_DIGEST", merged_main_prompt)
+
+        # 2) Lumi 单聊 + 群聊公开酒局：验证 chatroom.digest_chatroom 与 group_memory_reflect 仅纳入酒局成对事件
+        d_sess = await start_session(mode="duo_user_lumi", space_type="chatroom_direct", space_id=spaces["direct_room_id"])
+        await consume_drink(d_sess["id"], actor_id="connor", drink_name="黑朗姆")
+        await end_session(d_sess["id"])
+
+        g_sess = await start_session(mode="trio", space_type="chatroom_group", space_id=spaces["group_room_id"])
+        await offer_drink(g_sess["id"], from_actor="user", target_actor="connor", drink_name="威士忌")
+        await consume_drink(g_sess["id"], actor_id="connor", drink_name="威士忌")
+        await end_session(g_sess["id"])
+
+        from room_messages import insert_room_message
+        async with get_db() as db:
+            await insert_room_message(db, {
+                "id": "sys_unrelated_grp",
+                "room_id": spaces["group_room_id"],
+                "sender": "system",
+                "content": "群聊无关系统噪音_SHOULD_NOT_REFLECT",
+                "created_at": time.time() + 1,
+                "attachments": [],
+            })
+            # 补充足够条数以触发 chatroom.digest_chatroom（门槛 40 条）
+            base_ts = time.time() + 2
+            for idx in range(38):
+                await insert_room_message(db, {
+                    "id": f"cr_pad_{idx}",
+                    "room_id": spaces["direct_room_id"],
+                    "sender": "user" if idx % 2 == 0 else "connor",
+                    "content": f"闲聊第{idx}句",
+                    "created_at": base_ts + idx * 0.01,
+                    "attachments": [],
+                })
+            await db.commit()
+            loaded_msgs, _ = await group_memory_reflect._load_room_messages_in_range(
+                db, spaces["group_room_id"], scope_mode="since_last",
+                last_reflect_seq=0, recent_count=50,
+            )
+
+        cr_digest_prompts: list[str] = []
+
+        async def _fake_cr_digest_call(prompt_text, *args, **kwargs):
+            cr_digest_prompts.append(str(prompt_text or ""))
+            raise _Captured()
+
+        with patch("chatroom.simple_connor_cli_call", side_effect=_fake_cr_digest_call), \
+             patch("profile_digest.prepare", new=AsyncMock(return_value=None)):
+            try:
+                await chatroom.digest_chatroom(spaces["direct_room_id"], "gemini-3-flash")
+            except _Captured:
+                pass
+
+        self.assertTrue(cr_digest_prompts)
+        merged_cr_prompt = "\n".join(cr_digest_prompts)
+        self.assertIn("不知归酒窖", merged_cr_prompt)
+        self.assertIn("黑朗姆", merged_cr_prompt)
+        self.assertIn("威士忌", merged_cr_prompt)
+        self.assertNotIn("群聊无关系统噪音_SHOULD_NOT_REFLECT", merged_cr_prompt)
+
+        loaded_texts = [m["content"] for m in loaded_msgs]
+        self.assertTrue(any("不知归酒窖 · 开席" in t for t in loaded_texts))
+        self.assertTrue(any("不知归酒窖 · 散场小结" in t and "威士忌" in t for t in loaded_texts))
+        self.assertFalse(any("群聊无关系统噪音_SHOULD_NOT_REFLECT" in t for t in loaded_texts))
+        sys_item = next(m for m in loaded_msgs if m["sender"] == "system")
+        self.assertEqual(
+            group_memory_reflect._format_speaker_for_reflect("aion", sys_item, {}, {"aion": "岚"}),
+            "不知归酒窖",
+        )
+
+    async def test_admin_sober_boundary_swap_summary_and_failure_logging(self):
+        """产品裁决#2 + 顺手修两项：管理醒酒不记为喝醒酒茶、swap 纳入近期饮酒摘要、失败动作记录 error 并给反馈。"""
+        from cellar.protocol import format_cellar_failure_notices, process_reply_commands
+        from cellar.routes import install as install_cellar
+        from cellar.service import consume_drink, start_session
+        from cellar.state import build_actor_intoxication_prompt, get_actor_intoxication
+        from database import get_db
+        from fastapi import FastAPI
+        from routes import chatroom as chatroom_routes
+        from text_command_logging import extract_text_protocol_commands, finalize_text_command_records
+
+        spaces = await self._seed_chat_spaces()
+        sess = await start_session(mode="trio", space_type="chatroom_group", space_id=spaces["group_room_id"])
+
+        # 1) swap 饮用必须纳入近期饮酒摘要
+        cleaned, swap_res = await process_reply_commands(
+            "换一杯清酒慢慢喝。[CELLAR:swap|清酒]",
+            actor_id="aion",
+            space_type="chatroom_group",
+            space_id=spaces["group_room_id"],
+            source_msg_id="msg_swap_1",
+        )
+        self.assertEqual(cleaned, "换一杯清酒慢慢喝。")
+        self.assertTrue(swap_res[0]["ok"])
+        aion_intox = await get_actor_intoxication("aion", include_recent_drinks=True)
+        self.assertEqual(len(aion_intox["recent_drinks"]), 1)
+        self.assertEqual(aion_intox["recent_drinks"][0]["drink_name"], "清酒")
+        self.assertEqual(aion_intox["recent_drinks"][0]["event_type"], "swap")
+        await consume_drink(sess["id"], actor_id="aion", drink_name="威士忌")
+        self.assertIn("清酒", await build_actor_intoxication_prompt("aion"))
+
+        # 2) 主人管理醒酒接口：记为 admin_sober 且 drink_id/drink_name 为空，不记为居民喝醒酒茶
+        app = FastAPI()
+        install_cellar(app)
+        client = TestClient(app)
+        r_admin = client.post("/api/cellar/residents/aion/sober", json={"session_id": sess["id"]})
+        self.assertEqual(r_admin.status_code, 200)
+        self.assertEqual((await get_actor_intoxication("aion"))["level"], 0.0)
+        async with get_db() as db:
+            ev = await (
+                await db.execute(
+                    "SELECT event_type, drink_id, drink_name, note FROM cellar_events WHERE actor_id = 'aion' ORDER BY created_at DESC LIMIT 1"
+                )
+            ).fetchone()
+        self.assertEqual(ev[0], "admin_sober")
+        self.assertEqual(ev[1], "")
+        self.assertEqual(ev[2], "")
+        self.assertIn("主人调整", ev[3])
+
+        # 3) 失败酒窖动作：系统日志准确标为 error（绝不误记 success），且聊天室产生失败反馈
+        raw_fail = "我喝一杯神奇水。[CELLAR:drink|不存在的神奇水]"
+        extracted, _ = extract_text_protocol_commands(raw_fail, log_id="log_1", msg_id="m_1", turn_id="t_1")
+        _, fail_results = await process_reply_commands(
+            raw_fail,
+            actor_id="connor",
+            space_type="chatroom_group",
+            space_id=spaces["group_room_id"],
+            source_msg_id="m_1",
+        )
+        finalized = finalize_text_command_records(extracted, cellar_results=fail_results)
+        self.assertEqual(len(finalized), 1)
+        self.assertEqual(finalized[0]["status"], "error")
+        self.assertIn("不存在的神奇水", finalized[0]["error"])
+        self.assertTrue(format_cellar_failure_notices(fail_results))
+
+        q = asyncio.Queue()
+        rejected: list[str] = []
+        await chatroom_routes._process_chatroom_commands(
+            raw_fail,
+            spaces["group_room_id"],
+            "connor",
+            "m_2",
+            q,
+            user_text="喝点什么",
+            rejected_actions=rejected,
+        )
+        self.assertTrue(any("酒窖动作未执行" in item for item in rejected))
 
 
 if __name__ == "__main__":

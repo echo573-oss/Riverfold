@@ -179,7 +179,7 @@ class PeerDmTests(unittest.IsolatedAsyncioTestCase):
         dm = await _with_notification_room_type({"type": "chatroom_msg_created", "data": {"room_id": "existing", "sender": "connor"}})
         self.assertEqual(dm["data"]["room_type"], "connor_1v1")
 
-    async def test_invitation_rejects_remote_and_wrong_origin_but_read_view_works(self):
+    async def test_invitation_allows_local_and_mobile_clients_with_conflict_guard(self):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
         from routes import peer_dm as routes
@@ -187,15 +187,17 @@ class PeerDmTests(unittest.IsolatedAsyncioTestCase):
         app = FastAPI()
         app.include_router(routes.router, prefix="/api/chatroom")
         endpoint = "/api/chatroom/peer-dm"
-        with patch.object(routes, "start_exchange", new=AsyncMock(return_value="fake")) as start:
-            with TestClient(app, base_url="http://localhost:8080", client=("192.168.2.5", 12345)) as remote:
-                self.assertEqual(remote.get(endpoint).status_code, 200)
-                self.assertEqual(remote.post(endpoint, headers={"Origin": "http://localhost:8080"}).status_code, 403)
+        with patch.object(routes, "start_exchange", new=AsyncMock(side_effect=["fake_mobile", "fake_local", None])) as start:
+            with TestClient(app, base_url="http://localhost:8080", client=("192.168.2.5", 12345)) as mobile:
+                self.assertEqual(mobile.get(endpoint).status_code, 200)
+                mobile_resp = mobile.post(endpoint, headers={"Origin": "http://localhost:8080"})
+                self.assertEqual((mobile_resp.status_code, mobile_resp.json()), (202, {"id": "fake_mobile"}))
             with TestClient(app, base_url="http://localhost:8080", client=("127.0.0.1", 12345)) as local:
-                self.assertEqual(local.post(endpoint, headers={"Origin": "https://wrong.invalid"}).status_code, 403)
-                response = local.post(endpoint, headers={"Origin": "http://localhost:8080"})
-                self.assertEqual((response.status_code, response.json()), (202, {"id": "fake"}))
-        start.assert_awaited_once_with()
+                local_resp = local.post(endpoint, headers={"Origin": "http://localhost:8080"})
+                self.assertEqual((local_resp.status_code, local_resp.json()), (202, {"id": "fake_local"}))
+                conflict_resp = local.post(endpoint, headers={"Origin": "http://localhost:8080"})
+                self.assertEqual(conflict_resp.status_code, 409)
+        self.assertEqual(start.await_count, 3)
 
 
 class PeerDmIsolationRunner(unittest.TestCase):
