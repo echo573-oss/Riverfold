@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-page-theme="subpage">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>不知归酒窖 · Riverfold</title>
+  <link rel="stylesheet" href="/static/common.css?v=20261228-fe87c0">
+  <link rel="stylesheet" href="/static/aion-dialog.css?v=20261228-a0920d">
+  <link rel="stylesheet" href="/cellar-assets/cellar.css">
+  <script src="/static/theme.js?v=20261228-69faf6"></script>
+</head>
+<body class="sub-page cellar-page">
+  <header class="top-bar">
+    <a class="back-btn" href="/" onclick="if(window.navigateSubPageBack){event.preventDefault();navigateSubPageBack('/');}">←</a>
+    <div class="cellar-top-title">
+      <h1>不知归酒窖</h1>
+      <p class="cellar-subtitle">楼上无涯，楼下不知归</p>
+    </div>
+    <button type="button" class="cellar-icon-btn" id="cellarRefreshBtn" aria-label="刷新酒窖">↻</button>
+  </header>
+
+  <main class="page-content cellar-content">
+    <div class="cellar-disabled-banner" id="cellarDisabledBanner" hidden>
+      <strong>不知归酒窖当前已停用</strong>
+      <span>历史饮品、酒局与醉态记录已安全保留；可在「工具与能力」中重新开启。</span>
+    </div>
+
+    <nav class="cellar-tabs" role="tablist" aria-label="酒窖分区">
+      <button type="button" class="cellar-tab active" role="tab" aria-selected="true" data-tab="table">酒桌</button>
+      <button type="button" class="cellar-tab" role="tab" aria-selected="false" data-tab="cabinet">共享酒柜</button>
+      <button type="button" class="cellar-tab" role="tab" aria-selected="false" data-tab="residents">醉意与醉态</button>
+      <button type="button" class="cellar-tab" role="tab" aria-selected="false" data-tab="history">酒局档案</button>
+    </nav>
+
+    <section class="cellar-panel" id="panel-table" data-panel="table">
+      <div class="cellar-section-head">
+        <h2>进行中的酒局</h2>
+        <button type="button" class="cellar-btn cellar-btn-primary" id="openStartModalBtn">开启酒局</button>
+      </div>
+      <div id="activeSessionsList" class="cellar-stack"></div>
+    </section>
+
+    <section class="cellar-panel" id="panel-cabinet" data-panel="cabinet" hidden>
+      <div class="cellar-section-head">
+        <h2>共享酒柜</h2>
+        <button type="button" class="cellar-btn cellar-btn-primary" id="openNewDrinkBtn">添新饮品</button>
+      </div>
+      <div class="cellar-filter-row" id="drinkCategoryFilters" role="group" aria-label="饮品分类筛选"></div>
+      <div id="drinksGrid" class="cellar-grid"></div>
+    </section>
+
+    <section class="cellar-panel" id="panel-residents" data-panel="residents" hidden>
+      <div class="cellar-section-head">
+        <h2>居民醉意与个人醉态</h2>
+      </div>
+      <p class="cellar-lead">每位居民拥有独立的虚拟醉意、耐受度与代谢速度，且由本人亲自写下不同醉意下的状态体会。此处的虚拟数据仅服务于酒窖体验，不用于推断现实状态。</p>
+      <div id="residentsList" class="cellar-stack"></div>
+    </section>
+
+    <section class="cellar-panel" id="panel-history" data-panel="history" hidden>
+      <div class="cellar-section-head">
+        <h2>历史酒局档案</h2>
+      </div>
+      <div id="historySessionsList" class="cellar-stack"></div>
+    </section>
+  </main>
+
+  <dialog class="cellar-dialog" id="startSessionDialog" aria-labelledby="startSessionTitle">
+    <form class="cellar-dialog-form" id="startSessionForm">
+      <div class="cellar-dialog-head">
+        <h3 id="startSessionTitle">开启一场酒局</h3>
+        <button type="button" class="cellar-close-btn" data-close-dialog="startSessionDialog" aria-label="关闭">×</button>
+      </div>
+      <label class="form-label" for="sessionModeSelect">酒局组合</label>
+      <select class="form-input" id="sessionModeSelect" name="mode">
+        <option value="solo">独自小酌（无需聊天窗口）</option>
+        <option value="duo_user_aion">知 + 岚（沿用私聊或群聊）</option>
+        <option value="duo_user_lumi">知 + Lumi（沿用 Lumi 单聊或群聊）</option>
+        <option value="trio">知 + 岚 + Lumi（沿用群聊或新建群聊）</option>
+        <option value="duo_ai_only">岚 + Lumi 对饮（复用双人交流，保留开门/闭门规则）</option>
+      </select>
+
+      <div id="spaceLinkFieldWrap" hidden>
+        <label class="form-label" for="sessionSpaceSelect">关联聊天窗口</label>
+        <select class="form-input" id="sessionSpaceSelect" name="space_ref"></select>
+        <p class="form-hint" id="sessionSpaceHint">优先沿用已有聊天窗口继续对话，酒局散场后原聊天自然延续。</p>
+      </div>
+
+      <label class="cellar-check-row" id="createNewRoomWrap" hidden>
+        <input type="checkbox" id="createNewRoomCheck">
+        <span>确有新组局需求，创建一个新的群聊房间</span>
+      </label>
+
+      <label class="form-label" for="sessionTitleInput">酒局名称（可选）</label>
+      <input class="form-input" id="sessionTitleInput" name="title" maxlength="80" placeholder="例如：冬夜小酌、楼下试梅子酒">
+
+      <div class="btn-row">
+        <button type="button" class="btn-cancel" data-close-dialog="startSessionDialog">取消</button>
+        <button type="submit" class="btn-save" id="submitStartSessionBtn">开局</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="cellar-dialog" id="drinkDialog" aria-labelledby="drinkDialogTitle">
+    <form class="cellar-dialog-form" id="drinkForm">
+      <div class="cellar-dialog-head">
+        <h3 id="drinkDialogTitle">添新饮品</h3>
+        <button type="button" class="cellar-close-btn" data-close-dialog="drinkDialog" aria-label="关闭">×</button>
+      </div>
+      <input type="hidden" id="drinkIdInput">
+      <div class="cellar-form-grid">
+        <div>
+          <label class="form-label" for="drinkNameInput">饮品名称</label>
+          <input class="form-input" id="drinkNameInput" required maxlength="60" placeholder="例如：桂花米酒 / 白桃乌龙">
+        </div>
+        <div>
+          <label class="form-label" for="drinkNameEnInput">外文名（可选）</label>
+          <input class="form-input" id="drinkNameEnInput" maxlength="80" placeholder="可选">
+        </div>
+      </div>
+      <div class="cellar-form-grid">
+        <div>
+          <label class="form-label" for="drinkCategorySelect">类别</label>
+          <select class="form-input" id="drinkCategorySelect">
+            <option value="spirits">烈酒</option>
+            <option value="wine">葡萄酒</option>
+            <option value="fruit_wine">果酒与利口酒</option>
+            <option value="beer_sake">啤酒与清酒</option>
+            <option value="cocktail">经典调酒</option>
+            <option value="non_alcoholic">无酒精饮品</option>
+            <option value="sober_aid">醒酒饮品</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label" for="drinkCollectionInput">收藏系列（可选）</label>
+          <input class="form-input" id="drinkCollectionInput" maxlength="80" placeholder="如未来知酿系列">
+        </div>
+      </div>
+      <div class="cellar-form-grid cellar-form-grid-3">
+        <div>
+          <label class="form-label" for="drinkAbvInput">酒精度 (%)</label>
+          <input class="form-input" id="drinkAbvInput" type="number" min="0" max="96" step="0.5" value="0">
+        </div>
+        <div>
+          <label class="form-label" for="drinkMlInput">单杯 (ml)</label>
+          <input class="form-input" id="drinkMlInput" type="number" min="0" max="2000" step="10" value="200">
+        </div>
+        <div>
+          <label class="form-label" for="drinkStdInput">虚拟杯数</label>
+          <input class="form-input" id="drinkStdInput" type="number" min="-10" max="6" step="0.1" value="0">
+        </div>
+      </div>
+      <label class="form-label" for="drinkFlavorInput">风味描述</label>
+      <textarea class="form-input" id="drinkFlavorInput" rows="2" maxlength="500" placeholder="香气、口感、适宜饮法"></textarea>
+      <label class="form-label" for="drinkNotesInput">私人备注（可选）</label>
+      <textarea class="form-input" id="drinkNotesInput" rows="2" maxlength="1000" placeholder="来历、配餐或品鉴笔记"></textarea>
+      <div id="drinkImageUploadWrap" hidden>
+        <label class="form-label" for="drinkImageFileInput">饮品图片（PNG / JPG / WebP，可选）</label>
+        <input class="form-input" id="drinkImageFileInput" type="file" accept="image/png,image/jpeg,image/webp">
+      </div>
+      <div class="btn-row">
+        <button type="button" class="btn-cancel" data-close-dialog="drinkDialog">取消</button>
+        <button type="submit" class="btn-save" id="submitDrinkBtn">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="cellar-dialog cellar-dialog-wide" id="profileDialog" aria-labelledby="profileDialogTitle">
+    <form class="cellar-dialog-form" id="profileForm">
+      <div class="cellar-dialog-head">
+        <h3 id="profileDialogTitle">醉态与个人参数</h3>
+        <button type="button" class="cellar-close-btn" data-close-dialog="profileDialog" aria-label="关闭">×</button>
+      </div>
+      <input type="hidden" id="profileActorInput">
+      <div class="cellar-form-grid cellar-form-grid-3">
+        <div>
+          <label class="form-label" for="profileToleranceInput">耐受度</label>
+          <input class="form-input" id="profileToleranceInput" type="number" min="0.3" max="3.0" step="0.1">
+        </div>
+        <div>
+          <label class="form-label" for="profileDecayInput">每小时代谢</label>
+          <input class="form-input" id="profileDecayInput" type="number" min="0.2" max="4.0" step="0.1">
+        </div>
+        <div>
+          <label class="form-label" for="profileMaxInput">上限</label>
+          <input class="form-input" id="profileMaxInput" type="number" min="4.0" max="20.0" step="0.5">
+        </div>
+      </div>
+      <div id="profileTiersEditor" class="cellar-stack"></div>
+      <div class="btn-row">
+        <button type="button" class="btn-cancel" id="restoreProfileBtn" hidden>恢复上一版</button>
+        <button type="button" class="btn-cancel" data-close-dialog="profileDialog">取消</button>
+        <button type="submit" class="btn-save" id="submitProfileBtn">保存设定</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/common.js?v=20261228-6a48c5"></script>
+  <script src="/static/aion-dialog.js?v=20261203-ce9f07"></script>
+  <script src="/cellar-assets/cellar.js"></script>
+</body>
+</html>

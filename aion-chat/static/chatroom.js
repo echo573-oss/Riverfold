@@ -363,6 +363,14 @@ window.AionRps?.bind({
     tts_connor_voice: crTtsConnorVoice, whisper_mode: crWhisperMode }),
   onError: message => toast(message),
 });
+window.AionCellarBar?.bind({
+  host: document.getElementById('cellarBarHost'),
+  getContext: () => ({
+    space_type: currentRoom?.type === 'connor_1v1' ? 'chatroom_direct' : 'chatroom_group',
+    space_id: currentRoom?.id || '',
+  }),
+  onNotify: message => toast(message),
+});
 window.AionPat?.bind({
   container: document.getElementById('messages'),
   getContext: () => ({
@@ -3721,6 +3729,7 @@ async function selectRoom(roomId) {
   });
   crSyncIntimacy(roomId);
   window.AionRps?.refresh();
+  window.AionCellarBar?.refresh();
   crRenderProactiveOrbit();
   // 自动切换到对应 tab
   if (activeTab !== room.type) switchTab(room.type);
@@ -3751,6 +3760,7 @@ async function loadMessages() {
 async function refreshCurrentChatroomFromServer(options = {}) {
   if (!currentRoom) return false;
   window.AionRps?.refresh({live:true});
+  window.AionCellarBar?.refresh();
   // Android resume and reconnect can arrive together. Share both requests.
   if (!options.force && crRoomMessageLoad?.roomId === currentRoom.id) return crRoomMessageLoad.promise;
   const roomId = currentRoom.id;
@@ -7799,6 +7809,7 @@ function connectWS() {
         crAmbientApplyListenerState(data.data);
       }
       if (data.type === 'rps_updated' && data.data) window.AionRps?.onUpdate(data.data);
+      if (data.type === 'cellar_updated') window.AionCellarBar?.onUpdate(data);
       if (data.type === 'window_toc_updated' || data.type === 'window_toc_backfill_status') {
         if (typeof window !== 'undefined') window.WindowTocUI?.onWsEvent?.(data);
       }
@@ -8662,6 +8673,7 @@ function escWithTransfer(str) {
 /** 将文本中的 [[image:...]] 标记渲染为 <img>，[转账：N元] 渲染为卡片，其余部分转义 */
 function escWithImages(str) {
   if (window.AionRps) str = window.AionRps.stripCommands(str);
+  if (window.AionCellarBar) str = window.AionCellarBar.stripCommands(str);
   if (window.CompositionCards) str = window.CompositionCards.stripCommands(str);
   if (!str) return '';
   const imgRe = /\[\[image:(\S+?)\]\]/g;

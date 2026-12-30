@@ -1957,6 +1957,7 @@ function handleSync(msg) {
   if (msg.type === 'system_log') { addSystemLog(msg.data); return; }
   if (msg.type === 'skin_changed') { window.AionSkin?.apply(msg.data, { broadcast: false }); return; }
   if (msg.type === 'rps_updated') { window.AionRps?.onUpdate(msg.data); return; }
+  if (msg.type === 'cellar_updated') { window.AionCellarBar?.onUpdate(msg); return; }
   if (msg.type === 'generation_stopped') { _chatControl.remoteStop(msg.data); return; }
   if (msg.type === 'window_toc_updated' || msg.type === 'window_toc_backfill_status') { window.WindowTocUI?.onWsEvent?.(msg); return; }
   if (!_chatControl.accepts(msg)) return;
@@ -2395,6 +2396,7 @@ const PRIVATE_MESSAGE_SPECIAL_TOKEN_RE = /(\[\[image:\S+?\]\]|\[转账(?:给[^�
 function privateMarkdownMessageHtml(value, isUser) {
   if (!isUser && window.CompositionCards) value = window.CompositionCards.stripCommands(value);
   if (!isUser && window.AionRps) value = window.AionRps.stripCommands(value);
+  if (!isUser && window.AionCellarBar) value = window.AionCellarBar.stripCommands(value);
   const source = String(value || '').trim();
   const renderMarkdown = window.ChatroomMarkdown && window.ChatroomMarkdown.render
     ? input => window.ChatroomMarkdown.render(input, { indentLineBreaks: !isUser })
@@ -4257,6 +4259,7 @@ async function selectConv(id) {
   });
   syncPrivateIntimacy(id);
   window.AionRps?.refresh();
+  window.AionCellarBar?.refresh();
   localStorage.setItem('aion_last_conv', id);
   msgDebugData = {};
   _heartWhisperMsgIds.clear();
@@ -7982,6 +7985,11 @@ window.AionRps?.bind({
   getOptions: () => ({ context_limit: parseInt($('contextSlider').value) || 30,
     tts_enabled: ttsEnabled, tts_voice: ttsVoiceId, whisper_mode: whisperMode }),
   onError: message => (typeof aionAlert === 'function' ? aionAlert : alert)(message),
+});
+window.AionCellarBar?.bind({
+  host: $('cellarBarHost'),
+  getContext: () => ({ space_type: 'private_chat', space_id: currentConvId }),
+  onNotify: message => (typeof showToast === 'function' ? showToast(message) : (typeof aionAlert === 'function' ? aionAlert(message) : null)),
 });
 window.AionPat?.bind({
   container: $('messages'),
