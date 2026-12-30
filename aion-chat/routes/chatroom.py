@@ -9,7 +9,9 @@ import group_turns
 import group_room_options
 import group_anonymous
 import memory_store
-from memory_store import ROOM_TABLE, ROOM_SCOPE, legacy_source_selection, source_rows
+from memory_store import (
+    CELLAR_EVENT_SOURCE_NAME, ROOM_TABLE, ROOM_SCOPE, cellar_event_source_ids, legacy_source_selection, source_rows,
+)
 from toy_profiles import allow_legacy as allow_legacy_toy, state as toy_selection_state
 """
 聊天室 API 路由：房间 CRUD、发消息(SSE)、AI 互聊、记忆接口
@@ -7392,12 +7394,13 @@ async def get_memory_source(mem_id: str):
         db.row_factory = aiosqlite.Row
         rows = await source_rows(db, "chatroom", ids=list(selected_ids) if selected_ids else None,
                                  start=mem["source_start_ts"], end=mem["source_end_ts"])
+        cellar_ids = await cellar_event_source_ids(db, [r["id"] for r in rows if r["role"] == "system"])
     messages = [{
         "id": row["id"],
-        "role": "user" if row["role"] == "user" else "assistant",
-        "name": residents.display_name(row["role"], name_map),
+        "role": "system" if row["role"] == "system" else ("user" if row["role"] == "user" else "assistant"),
+        "name": CELLAR_EVENT_SOURCE_NAME if row["role"] == "system" else residents.display_name(row["role"], name_map),
         "content": row["content"], "created_at": row["created_at"],
-    } for row in rows if row["role"] != "system"]
+    } for row in rows if row["role"] != "system" or row["id"] in cellar_ids]
 
     exact_mode = bool(selected_ids)
     keywords = _chatroom_keyword_list(mem["keywords"])

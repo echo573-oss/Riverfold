@@ -366,11 +366,39 @@ async def source_rows(db, store, ids=None, start=None, end=None, page=None, limi
     return (rows, total) if page else rows
 
 
+CELLAR_EVENT_SOURCE_NAME = "不知归酒窖"
+
+
+def is_cellar_event_attachments(raw) -> bool:
+    """只认酒局开席/散场小结两类系统事件；酒窖模块不可用时一律不认。"""
+    try:
+        from cellar import is_memory_eligible_cellar_message
+    except Exception:
+        return False
+    return is_memory_eligible_cellar_message(raw)
+
+
+async def cellar_event_source_ids(db, source_ids) -> set[str]:
+    """从带命名空间的来源 ID 中挑出酒局成对事件，其余系统消息仍按原规则排除。"""
+    found: set[str] = set()
+    for namespace, table, author in (("private", "messages", "role"), ("chatroom", "chatroom_messages", "sender")):
+        raw_ids = [v.split(":", 1)[1] for v in source_ids or () if str(v).startswith(namespace + ":")]
+        if not raw_ids:
+            continue
+        rows = await (await db.execute(
+            f"SELECT id, attachments FROM {table} WHERE {author}='system' AND id IN (SELECT value FROM json_each(?))",
+            (json.dumps(raw_ids),),
+        )).fetchall()
+        found.update(f"{namespace}:{row[0]}" for row in rows if is_cellar_event_attachments(row[1]))
+    return found
+
+
 async def legacy_source_selection(db, store, requested):
-    """旧编辑器不展示系统事件；失效或越界的来源不得变成清空操作。"""
+    """旧编辑器不展示系统事件（酒局成对事件除外）；失效或越界的来源不得变成清空操作。"""
     ids = list(dict.fromkeys(value.strip() for value in requested))
     rows = await source_rows(db, store, ids=ids)
-    if {row["id"] for row in rows if row["role"] != "system"} != set(ids):
+    cellar_ids = await cellar_event_source_ids(db, [row["id"] for row in rows if row["role"] == "system"])
+    if {row["id"] for row in rows if row["role"] != "system" or row["id"] in cellar_ids} != set(ids):
         raise residents.IdentityError()
     return (ids, rows[0]["created_at"] if rows else None, rows[-1]["created_at"] if rows else None)
 

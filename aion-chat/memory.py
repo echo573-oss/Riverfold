@@ -434,28 +434,35 @@ async def _fetch_source_rows_by_ids(source_ids: list[str], user_name: str, ai_na
             prefix, raw_id = source_id.split(":", 1)
             if prefix == "private":
                 cur = await db.execute(
-                    "SELECT id, role, content, created_at FROM messages WHERE id=? AND role IN ('user','assistant')",
+                    "SELECT id, role, content, created_at FROM messages WHERE id=? "
+                    "AND role IN ('user','assistant','system')",
                     (raw_id,),
                 )
                 row = await cur.fetchone()
-                if row:
+                if row and (row["role"] != "system" or source_id in await memory_store.cellar_event_source_ids(db, [source_id])):
                     rows.append({
                         "id": f"private:{row['id']}",
-                        "name": user_name if row["role"] == "user" else ai_name,
+                        "name": (
+                            memory_store.CELLAR_EVENT_SOURCE_NAME if row["role"] == "system"
+                            else user_name if row["role"] == "user" else ai_name
+                        ),
                         "content": row["content"],
                         "created_at": row["created_at"],
                     })
             elif prefix == "chatroom":
                 cur = await db.execute(
-                    "SELECT id, sender, content, created_at FROM chatroom_messages m WHERE id=? AND sender != 'system' "
+                    "SELECT id, sender, content, created_at FROM chatroom_messages m WHERE id=? "
                     f"AND {scenes.source_filter(residents.PRIMARY)}",
                     (raw_id,),
                 )
                 row = await cur.fetchone()
-                if row:
+                if row and (row["sender"] != "system" or source_id in await memory_store.cellar_event_source_ids(db, [source_id])):
                     rows.append({
                         "id": f"chatroom:{row['id']}",
-                        "name": residents.display_name(row["sender"], chat_name_map),
+                        "name": (
+                            memory_store.CELLAR_EVENT_SOURCE_NAME if row["sender"] == "system"
+                            else residents.display_name(row["sender"], chat_name_map)
+                        ),
                         "content": row["content"],
                         "created_at": row["created_at"],
                     })

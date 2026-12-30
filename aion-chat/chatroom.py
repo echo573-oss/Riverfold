@@ -946,14 +946,17 @@ async def _fetch_chatroom_source_rows(source_ids: list[str], name_map: dict[str,
             prefix, raw_id = source_id.split(":", 1)
             if prefix == "chatroom":
                 cur = await db.execute(
-                    "SELECT sender, content, created_at FROM chatroom_messages m WHERE id=? AND sender != 'system' "
+                    "SELECT sender, content, created_at FROM chatroom_messages m WHERE id=? "
                     f"AND {scenes.source_filter(residents.COMPANION)}",
                     (raw_id,),
                 )
                 row = await cur.fetchone()
-                if row:
+                if row and (row["sender"] != "system" or source_id in await memory_store.cellar_event_source_ids(db, [source_id])):
                     rows.append({
-                        "name": residents.display_name(row["sender"], name_map),
+                        "name": (
+                            memory_store.CELLAR_EVENT_SOURCE_NAME if row["sender"] == "system"
+                            else residents.display_name(row["sender"], name_map)
+                        ),
                         "content": row["content"],
                         "created_at": row["created_at"],
                     })

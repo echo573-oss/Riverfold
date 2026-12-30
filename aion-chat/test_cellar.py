@@ -1255,6 +1255,83 @@ class TestCellarV1(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(any("酒窖动作未执行" in item for item in rejected))
 
+    async def test_memory_source_trace_finds_cellar_events_but_not_other_system_messages(self):
+        """记忆原文追溯：酒局开席/散场小结可被精确追溯与保留，其他系统消息仍被排除。"""
+        import aiosqlite
+        import chatroom
+        import memory
+        import residents
+        from cellar.service import consume_drink, end_session, start_session
+        from database import get_db
+        from memory_store import insert_actor_memory, legacy_source_selection
+        from room_messages import insert_room_message
+        from routes import chatroom as chatroom_routes
+        from routes import memories as memories_routes
+
+        spaces = await self._seed_chat_spaces()
+        p_sess = await start_session(mode="duo_user_aion", space_type="private_chat", space_id=spaces["conv_id"])
+        await consume_drink(p_sess["id"], actor_id="aion", drink_name="清酒")
+        await end_session(p_sess["id"])
+        d_sess = await start_session(mode="duo_user_lumi", space_type="chatroom_direct", space_id=spaces["direct_room_id"])
+        await consume_drink(d_sess["id"], actor_id="connor", drink_name="黑朗姆")
+        await end_session(d_sess["id"])
+
+        now = time.time()
+        async with get_db() as db:
+            await db.execute(
+                "INSERT INTO messages(id, conv_id, role, content, attachments, created_at) VALUES (?, ?, 'system', ?, '[]', ?)",
+                ("sys_noise_priv", spaces["conv_id"], "无关系统噪音_PRIV", now),
+            )
+            await insert_room_message(db, {
+                "id": "sys_noise_room", "room_id": spaces["direct_room_id"], "sender": "system",
+                "content": "无关系统噪音_ROOM", "created_at": now, "attachments": [],
+            })
+            priv_close = (await (await db.execute(
+                "SELECT id FROM messages WHERE conv_id=? AND attachments LIKE '%cellar_session_close%'",
+                (spaces["conv_id"],),
+            )).fetchone())[0]
+            room_close = (await (await db.execute(
+                "SELECT id FROM chatroom_messages WHERE room_id=? AND attachments LIKE '%cellar_session_close%'",
+                (spaces["direct_room_id"],),
+            )).fetchone())[0]
+            await insert_actor_memory(
+                db, residents.PRIMARY, memory_id="mem_cellar_main", room_id="", content="和知在楼下喝了清酒",
+                created_at=now, source_msg_id=json.dumps([f"private:{priv_close}", "private:sys_noise_priv"]),
+            )
+            await insert_actor_memory(
+                db, residents.COMPANION, memory_id="mem_cellar_lumi", room_id=spaces["direct_room_id"],
+                content="和知喝了黑朗姆", created_at=now,
+                source_msg_id=json.dumps([f"chatroom:{room_close}", "chatroom:sys_noise_room"]),
+            )
+            await db.commit()
+
+        main_src = await memories_routes.get_memory_source("mem_cellar_main")
+        main_texts = [m["content"] for m in main_src["messages"]]
+        self.assertTrue(any("散场小结" in t and "清酒" in t for t in main_texts))
+        self.assertFalse(any("无关系统噪音" in t for t in main_texts))
+        self.assertEqual(next(m["name"] for m in main_src["messages"] if "散场小结" in m["content"]), "不知归酒窖")
+
+        lumi_src = await chatroom_routes.get_memory_source("mem_cellar_lumi")
+        lumi_texts = [m["content"] for m in lumi_src["messages"]]
+        self.assertTrue(any("散场小结" in t and "黑朗姆" in t for t in lumi_texts))
+        self.assertFalse(any("无关系统噪音" in t for t in lumi_texts))
+
+        main_rows = await memory._fetch_source_rows_by_ids(
+            [f"private:{priv_close}", "private:sys_noise_priv"], "知", "岚")
+        self.assertEqual([r["name"] for r in main_rows], ["不知归酒窖"])
+        lumi_rows = await chatroom._fetch_chatroom_source_rows(
+            [f"chatroom:{room_close}", "chatroom:sys_noise_room"], {"user": "知", "aion": "岚", "connor": "Lumi"})
+        self.assertEqual([r["name"] for r in lumi_rows], ["不知归酒窖"])
+
+        async with get_db() as db:
+            db.row_factory = aiosqlite.Row
+            ids, _, _ = await legacy_source_selection(db, "main", [f"private:{priv_close}"])
+            self.assertEqual(ids, [f"private:{priv_close}"])
+            ids, _, _ = await legacy_source_selection(db, "chatroom", [f"chatroom:{room_close}"])
+            self.assertEqual(ids, [f"chatroom:{room_close}"])
+            with self.assertRaises(residents.IdentityError):
+                await legacy_source_selection(db, "main", ["private:sys_noise_priv"])
+
 
 if __name__ == "__main__":
     unittest.main()
