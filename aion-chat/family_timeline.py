@@ -10,10 +10,12 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 import json
 import time
 from typing import Any, Optional
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import aiosqlite
 
@@ -28,6 +30,7 @@ from memory_compression import list_compression_events
 
 VALID_VIEWERS = ("user", *residents.LEGACY_IDS)
 _RETURN_PARAM = quote("/family-dynamics", safe="")
+_BEIJING = ZoneInfo("Asia/Shanghai")
 
 _TIMELINE_IDLE_ACTIONS = {
     "home_dynamics",  # 保留历史“查看家庭动态”活动记录展示
@@ -57,13 +60,27 @@ _FAILED_BOOK_OUTCOMES = {
     "no_action",
 }
 
+_UNCOMPLETED_OUTCOMES = {
+    "cancelled",
+    "unavailable",
+    "failed",
+    "decision_failed",
+    "no_action",
+    "no_direction",
+    "tool_failed",
+    "round_limit",
+    "interrupted",
+    "finish_failed",
+    "summary_save_failed",
+    "takeaway_failed",
+}
+
 _BOOK_PAGE_CONFIG = {
     "river_browse": ("/river", "《河》", residents.PRIMARY),
     "nebula_browse": ("/memory-nebula", "《记忆星云》", residents.COMPANION),
 }
 
 _CROSS_RESIDENT_BASIC_TITLES = {
-    "private_chat": "{actor}给{user}发了一条私聊",
     "river_browse": "{actor}阅读了《河》",
     "nebula_browse": "{actor}阅读了《记忆星云》",
     "memory_browse": "{actor}翻看了记忆库",
@@ -295,13 +312,23 @@ def _build_book_link(
     return {"href": href, "label": f"去{book_name}阅读"}
 
 
-def _has_private_delivery(meta: dict[str, Any]) -> bool:
-    if meta.get("followup_chat") == "private_chat":
-        return True
+def _has_confirmed_private_delivery(meta: dict[str, Any]) -> bool:
+    """以真实投递凭据为准，判断本次唤醒是否实际发出了私聊/聊天窗口消息。"""
     deliveries = meta.get("deliveries")
     if isinstance(deliveries, list):
         return any(mode in {"private", "active_chat"} for mode in deliveries)
     return False
+
+
+def _may_contain_private_followup(meta: dict[str, Any]) -> bool:
+    return _has_confirmed_private_delivery(meta) or meta.get("followup_chat") == "private_chat"
+
+
+def _structured_action_trace(meta: dict[str, Any]) -> list[str]:
+    raw = meta.get("action_trace")
+    if not isinstance(raw, list):
+        return []
+    return [str(part).strip() for part in raw if isinstance(part, str) and str(part).strip()]
 
 
 def _format_cross_resident_idle_event(
@@ -311,6 +338,7 @@ def _format_cross_resident_idle_event(
     title: str,
     detail: str,
     result_type: str,
+    result_id: str,
     actor_name: str,
     user_name: str,
     meta: dict[str, Any],
@@ -322,12 +350,57 @@ def _format_cross_resident_idle_event(
         return None, "", []
 
     # 私密许愿沿用原有可见性规则：不向另一位居民展示。
-    if effective_action == "wish_pool":
-        if wish_visibility == "private":
-            return None, "", []
-        return f"{actor_name}查看了许愿池", "", []
+    if effective_action == "wish_pool" and wish_visibility == "private":
+        return None, "", []
 
-    # 明确区分活动事实与具体私密内容的个人/单线活动。
+    # 双方共同参与的公开台球约球与战报（非 wake_summary，不含个人私密动机）。
+    if action in ("billiards_invite", "billiards_result"):
+        return title, detail, []
+
+    is_wake_summary = action == "wake_summary"
+    outcome = str(meta.get("outcome") or "").strip()
+    receipt_v1 = meta.get("receipt_version") == 1
+    confirmed_private = _has_confirmed_private_delivery(meta)
+    may_have_private = _may_contain_private_followup(meta)
+
+    # 1. 先按真实执行结果处理：取消、失败、条件不满足或中断，绝不能按选中动作改写成既成事实。
+    if is_wake_summary and outcome in _UNCOMPLETED_OUTCOMES:
+        safe_title = title
+        if effective_action in _BOOK_PAGE_CONFIG and safe_title.count("《") >= 2:
+            safe_title = f"{actor_name}这次未能翻看{_BOOK_PAGE_CONFIG[effective_action][1]}"
+        return safe_title, "", []
+
+    # 2. 私聊活动以成功投递凭据为准，无凭据不得显示为已发送。
+    if effective_action == "private_chat":
+        if is_wake_summary and receipt_v1:
+            sent = outcome == "finished" and confirmed_private
+        else:
+            sent = outcome in ("", "finished") and (action != "private_chat" or bool(result_id))
+        if sent:
+            return f"{actor_name}给{user_name}发了一条私聊", "", []
+        return f"{actor_name}尝试给{user_name}发私聊，但没有发出", "", []
+
+    # 3. 白名单放行结构上可确认公开的详情（不含原始动机 reason 与私聊摘要）。
+    if effective_action == "album_browse":
+        if confirmed_private:
+            return f"{actor_name}浏览了相册，并给{user_name}发了消息", "", []
+        if not may_have_private and outcome in ("", "finished", "partial"):
+            shared_urls, all_shared = _shared_album_photo_urls(album_photos)
+            reflection = str(meta.get("album_reflection") or "").strip()
+            if all_shared and reflection:
+                return title, reflection, shared_urls
+        return f"{actor_name}浏览了家庭相册", "", []
+
+    if effective_action == "web_roam":
+        if confirmed_private:
+            return f"{actor_name}去网上冲浪了，并给{user_name}发了消息", "", []
+        if is_wake_summary and not may_have_private and outcome == "finished":
+            trace = _structured_action_trace(meta)
+            if trace:
+                return title, "；".join(trace), []
+        return title, "", []
+
+    # 4. 其余个人/单线与默认活动：只展示基本活动事实，绝不默认透传可能混入动机/私密感想的 detail。
     if effective_action in _CROSS_RESIDENT_BASIC_TITLES:
         basic = _CROSS_RESIDENT_BASIC_TITLES[effective_action].format(
             actor=actor_name,
@@ -335,23 +408,12 @@ def _format_cross_resident_idle_event(
         )
         return basic, "", []
 
-    # 翻看相册：若给知发了消息，只留基本行动说明；若未发消息且确认全属共享家庭相册，才保留公开感想。
-    if effective_action == "album_browse":
-        if _has_private_delivery(meta):
-            return f"{actor_name}浏览了相册，并给{user_name}发了消息", "", []
-        shared_urls, all_shared = _shared_album_photo_urls(album_photos)
-        if not all_shared:
-            return f"{actor_name}浏览了家庭相册", "", []
-        reflection = str(meta.get("album_reflection") or "").strip()
-        return title, reflection, shared_urls
-
-    # 其他公开活动：若混入了后续私聊摘要（无法从现有混合文本可靠分离），直接退回只展示基本行动说明。
-    if _has_private_delivery(meta):
-        if "给" not in title or "发了消息" not in title:
+    if confirmed_private:
+        if "发了消息" not in title:
             return f"{title}，并给{user_name}发了消息", "", []
         return title, "", []
 
-    return title, detail, []
+    return title, "", []
 
 
 def _thought_source_label(source_action: str) -> str:
@@ -367,12 +429,23 @@ async def list_family_timeline(
     viewer: str = "user",
     hours: int = 24,
     limit: int = 300,
+    _exclude_today_self_wake_summaries: bool = False,
+    _now: float | None = None,
 ) -> dict[str, Any]:
     """按阅读者视角聚合家庭动态。"""
     viewer_id = normalize_viewer(viewer)
     hours = max(1, min(int(hours), 24 * 30))
     limit = max(20, min(int(limit), 1000))
-    cutoff = time.time() - hours * 3600
+    ref_now = float(time.time() if _now is None else _now)
+    cutoff = ref_now - hours * 3600
+    today_start = 0.0
+    tomorrow_start = 0.0
+    if _exclude_today_self_wake_summaries and viewer_id in residents.LEGACY_IDS:
+        today_dt = datetime.fromtimestamp(ref_now, _BEIJING).replace(
+            hour=0, minute=0, second=0, microsecond=0,
+        )
+        today_start = today_dt.timestamp()
+        tomorrow_start = (today_dt + timedelta(days=1)).timestamp()
     names = _timeline_names()
     user_name = _actor_name("user", names)
     items: list[dict[str, Any]] = []
@@ -547,15 +620,24 @@ async def list_family_timeline(
             if r_ts < cutoff:
                 continue
             actor_id = _normalize_actor_id(r["actor"])
+            action = str(r["action"] or "")
+            if (
+                _exclude_today_self_wake_summaries
+                and action == "wake_summary"
+                and actor_id == viewer_id
+                and today_start <= r_ts < tomorrow_start
+                and r_ts <= ref_now
+            ):
+                continue
             actor = _actor_name(actor_id, names)
             title = _idle_event_timeline_title(r, actor, shown_diary_ids, shown_moment_ids)
             if not title:
                 continue
             meta = _parse_metadata(r["metadata"])
-            action = str(r["action"] or "")
             selected_action = str(meta.get("selected_action") or "")
             effective_action = selected_action if action == "wake_summary" else action
             result_type = str(r["result_type"] or "")
+            result_id = str(r["result_id"] or "")
             album_photos = meta.get("album_photos", []) if effective_action == "album_browse" else []
             detail = "" if result_type == "diary" else str(r["detail"] or "")
 
@@ -573,6 +655,7 @@ async def list_family_timeline(
                     title=title,
                     detail=detail,
                     result_type=result_type,
+                    result_id=result_id,
                     actor_name=actor,
                     user_name=user_name,
                     meta=meta,
@@ -694,10 +777,18 @@ async def format_timeline_for_autonomy(
     *,
     hours: int = 24,
     limit: int = 60,
+    exclude_today_self_wakes: bool = False,
+    now: float | None = None,
 ) -> str:
     """将按居民视角筛选后的近期家庭动态格式化为闲时唤醒参考文本。"""
     viewer_id = residents.require_actor(str(actor or "").strip().lower())
-    data = await list_family_timeline(viewer=viewer_id, hours=hours, limit=limit)
+    data = await list_family_timeline(
+        viewer=viewer_id,
+        hours=hours,
+        limit=limit,
+        _exclude_today_self_wake_summaries=exclude_today_self_wakes,
+        _now=now,
+    )
     items = list(data.get("items") or [])
     if not items:
         return ""

@@ -916,13 +916,19 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
         + json.dumps(niche_index, ensure_ascii=False)
         if niche_index else ""
     )
+    wake_now = time.time()
     try:
-        today_hint = await today_wake_context(actor, now=time.time())
+        today_hint = await today_wake_context(actor, now=wake_now)
     except aiosqlite.Error:
         today_hint = ""
     try:
         from family_timeline import format_timeline_for_autonomy
-        family_hint = await format_timeline_for_autonomy(actor, hours=24)
+        family_hint = await format_timeline_for_autonomy(
+            actor,
+            hours=24,
+            exclude_today_self_wakes=bool(today_hint),
+            now=wake_now,
+        )
     except (aiosqlite.Error, Exception):
         family_hint = ""
     rest_hint = (
