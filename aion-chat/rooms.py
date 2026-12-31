@@ -1663,24 +1663,40 @@ async def list_diary_timeline_events(
     db: aiosqlite.Connection,
     since_ts: float,
     limit: int = 100,
+    *,
+    viewer_id: str = "user",
 ) -> list[dict[str, Any]]:
-    """家庭动态专用：仅返回状态为 diary 的极简事件，绝不包含标题、正文、摘要或私人页/暗号页。"""
+    """家庭动态专用：按 viewer_id 校验阅读权限，仅返回有权阅读的日记标题事件，绝不包含正文或私人页/暗号页。"""
+    viewer = validate_actor(viewer_id)
     await _ensure_db(db)
+    scan_limit = max(int(limit) * 3, int(limit), 1)
     cur = await db.execute(
-        "SELECT id, owner_id, created_at FROM room_notes "
+        "SELECT id, owner_id, status, title, readers_json, passphrase_updated_at, created_at "
+        "FROM room_notes "
         "WHERE status='diary' AND created_at >= ? ORDER BY created_at DESC LIMIT ?",
-        (since_ts, limit),
+        (since_ts, scan_limit),
     )
-    rows = await cur.fetchall()
-    return [
-        {
-            "id": str(r["id"]),
-            "owner_id": str(r["owner_id"]),
-            "actor_name": ACTOR_LABELS.get(str(r["owner_id"]), str(r["owner_id"])),
-            "created_at": float(r["created_at"]),
-        }
-        for r in rows
-    ]
+    rows = [dict(r) for r in await cur.fetchall()]
+    if not rows:
+        return []
+    access_map = await _load_access_map(db, [str(r["id"]) for r in rows], viewer)
+    events: list[dict[str, Any]] = []
+    for note in rows:
+        _, can_read = _classify_access(note, viewer, access_map.get(str(note["id"])))
+        if not can_read:
+            continue
+        events.append(
+            {
+                "id": str(note["id"]),
+                "owner_id": str(note["owner_id"]),
+                "actor_name": ACTOR_LABELS.get(str(note["owner_id"]), str(note["owner_id"])),
+                "title": str(note.get("title") or "").strip(),
+                "created_at": float(note["created_at"]),
+            }
+        )
+        if len(events) >= limit:
+            break
+    return events
 
 
 # ── AI 读写辅助（日常聊天 / Digest / 自主回房间） ─────────────────────────

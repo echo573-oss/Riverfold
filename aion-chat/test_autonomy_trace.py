@@ -211,12 +211,12 @@ class WakeTraceRunTests(IsolatedTraceData, unittest.IsolatedAsyncioTestCase):
              patch.object(autonomy, "_run_private_chat", side_effect=WakeDeliverySkipped(reason="user_active")):
             result = await autonomy._run_actor_once("aion")
         cancelled = await self._assert_record(result, "cancelled", "private_chat")
-        with patch.object(autonomy, "_select_action", return_value={"action": "home_dynamics"}), \
-             patch.object(autonomy, "_run_home_dynamics", return_value={}), \
+        with patch.object(autonomy, "_select_action", return_value={"action": "room_visit"}), \
+             patch.object(autonomy, "_run_room_visit", return_value={}), \
              patch.object(autonomy, "_maybe_post_action_chat", side_effect=WakeDeliverySkipped(reason="user_active")):
             result = await autonomy._run_actor_once("aion")
         self.assertNotIn("skipped", result)
-        finished = await self._assert_record(result, "finished", "home_dynamics")
+        finished = await self._assert_record(result, "finished", "room_visit")
         for record in (cancelled, finished):
             self.assertEqual({"sent": False, "channels": [], "skipped": "user_active",
                               "reason": "刚刚有新消息，用户正在活跃对话中，为免打扰取消主动发消息"}, record["delivery"])

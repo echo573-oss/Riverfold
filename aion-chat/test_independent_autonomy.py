@@ -24,11 +24,13 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("cam_check", autonomy.ACTION_DEFS)
 
     def test_internal_wake_event_is_hidden_from_family_timeline(self):
+        import family_timeline
+
         row = {
             "action": "cam_check", "result_type": "", "result_id": "",
             "metadata": '{"autonomy_wake_internal":true}', "actor": "aion", "title": "查看了监控",
         }
-        self.assertIsNone(autonomy._idle_event_home_title(row, set(), set()))
+        self.assertIsNone(family_timeline._idle_event_timeline_title(row, "Aion", set(), set()))
 
     def test_old_private_chat_wake_summary_uses_objective_timeline_title(self):
         from routes import activity
@@ -123,8 +125,8 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("状态包", prompts[0])
 
     async def test_disabled_rest_is_not_offered_or_reported_for_bad_model_responses(self):
-        cfg = {"actions": {"rest": False, "home_dynamics": True}}
-        for response in ({"action": "home_dynamics"}, {}, None, [], {"action": "rest"}, RuntimeError("offline")):
+        cfg = {"actions": {"rest": False, "memory_browse": True}}
+        for response in ({"action": "memory_browse"}, {}, None, [], {"action": "rest"}, RuntimeError("offline")):
             ask = AsyncMock(side_effect=response) if isinstance(response, Exception) else AsyncMock(return_value=response)
             with self.subTest(response=response), \
                  patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=cfg)), \
@@ -132,9 +134,9 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
                  patch.object(autonomy, "_ask_actor_json", new=ask):
                 result = await autonomy._select_action("connor")
                 self.assertNotIn("- rest:", ask.await_args.args[1])
-                self.assertIn("- home_dynamics:", ask.await_args.args[1])
-                if response == {"action": "home_dynamics"}:
-                    self.assertEqual("home_dynamics", result["action"])
+                self.assertIn("- memory_browse:", ask.await_args.args[1])
+                if response == {"action": "memory_browse"}:
+                    self.assertEqual("memory_browse", result["action"])
                 else:
                     self.assertEqual("", result["action"])
                     self.assertEqual("decision_failed", result["outcome"])

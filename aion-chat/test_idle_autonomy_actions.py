@@ -66,7 +66,8 @@ class IdleAutonomyActionTests(unittest.TestCase):
 
         self.assertIn("memory_browse", autonomy.ACTION_DEFS)
         self.assertTrue(cfg["actions"]["memory_browse"])
-        self.assertIn("home_dynamics", cfg["actions"])
+        self.assertNotIn("home_dynamics", autonomy.ACTION_DEFS)
+        self.assertNotIn("home_dynamics", cfg["actions"])
         self.assertIn("web_roam", autonomy.ACTION_DEFS)
         self.assertIn("web_roam", cfg["actions"])
 
@@ -83,9 +84,10 @@ class IdleAutonomyActionTests(unittest.TestCase):
 
         with patch.object(autonomy, "SETTINGS", stale_settings), \
              patch.object(autonomy, "save_settings") as save_settings:
-            cfg = autonomy.save_idle_config(actions={"home_dynamics": False})
+            cfg = autonomy.save_idle_config(actions={"web_roam": False})
 
         self.assertTrue(cfg["actions"]["memory_browse"])
+        self.assertFalse(cfg["actions"]["web_roam"])
         self.assertTrue(stale_settings["idle_autonomy_actions"]["memory_browse"])
         save_settings.assert_called_once_with(stale_settings)
 
@@ -185,7 +187,7 @@ class IdleAutonomyWebRoamTests(unittest.IsolatedAsyncioTestCase):
     async def test_truncated_or_unknown_action_reports_choice_failure(self):
         config = {
             "enabled": True,
-            "actions": {"private_chat": True, "home_dynamics": True},
+            "actions": {"private_chat": True, "memory_browse": True},
         }
         for response in ({}, {"action": "private_chat_but_truncated"}):
             with self.subTest(response=response), \
@@ -204,7 +206,7 @@ class IdleAutonomyWebRoamTests(unittest.IsolatedAsyncioTestCase):
             return {"action": "web_roam", "reason": "按用户要求测试上网冲浪"}
 
         with patch.object(autonomy, "get_idle_config", return_value={
-            "actions": {"web_roam": True, "home_dynamics": True},
+            "actions": {"web_roam": True, "memory_browse": True},
         }), \
              patch.object(autonomy, "_is_idle_web_roam_available", return_value=False), \
              patch.object(autonomy, "_ask_actor_json", new=fake_ask):
@@ -383,7 +385,7 @@ class IdleAutonomyFriendVisitSelectionTests(unittest.IsolatedAsyncioTestCase):
             return {"action": "friend_visit", "reason": "想去看看朋友"}
 
         with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value={
-            "actions": {"friend_visit": True, "home_dynamics": True},
+            "actions": {"friend_visit": True, "memory_browse": True},
         })), \
              patch.object(autonomy, "eligible_lounge_friends", return_value=[], create=True), \
              patch.object(autonomy, "_ask_actor_json", new=fake_ask):
@@ -401,7 +403,7 @@ class IdleAutonomyFriendVisitSelectionTests(unittest.IsolatedAsyncioTestCase):
             return {"action": "friend_visit", "reason": "想去看看朋友"}
 
         with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value={
-            "actions": {"friend_visit": True, "home_dynamics": True},
+            "actions": {"friend_visit": True, "memory_browse": True},
         })), \
              patch("visitor_lounge.home_board.live_chat_enabled", return_value=True), \
              patch.object(autonomy, "eligible_lounge_friends", return_value=[object()], create=True), \
@@ -420,7 +422,7 @@ class IdleAutonomyFriendVisitSelectionTests(unittest.IsolatedAsyncioTestCase):
             return {"action": "friend_visit", "reason": "用户正在测试"}
 
         with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value={
-            "actions": {"friend_visit": True, "home_dynamics": True},
+            "actions": {"friend_visit": True, "memory_browse": True},
         })), \
              patch.object(autonomy, "eligible_lounge_friends", return_value=[], create=True), \
              patch.object(autonomy, "_ask_actor_json", new=fake_ask):
@@ -579,7 +581,6 @@ class IdleAutonomyPostActionChatTests(unittest.IsolatedAsyncioTestCase):
             "wish_pool",
             "seeky_interaction",
             "memory_browse",
-            "home_dynamics",
             "album_browse",
             "board_check",
             "web_roam",

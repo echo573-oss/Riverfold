@@ -29,7 +29,6 @@ ACTION_IDS = (
     "private_chat",
     "role_chat",
     "billiards_play",
-    "home_dynamics",
     "study_visit",
     "memory_browse",
     "room_visit",

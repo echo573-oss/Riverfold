@@ -1401,6 +1401,7 @@
     bindEvents();
     const params = new URLSearchParams(window.location.search);
     const reqRoom = params.get('room');
+    const reqNote = (params.get('note') || '').trim();
     if (reqRoom && ROOM_ORDER.includes(reqRoom)) {
       activeRoom = reqRoom;
     }
@@ -1410,6 +1411,9 @@
       loadRoomNotes({ recordVisit: true }),
       loadRecentThoughts(),
     ]);
+    if (reqNote) {
+      openNoteDetail(activeRoom, reqNote);
+    }
 
     connectCommonWS(msg => {
       if (msg.type === 'rooms_changed') {
