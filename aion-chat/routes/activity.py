@@ -2,12 +2,11 @@
 设备活动日志 API：上报、查询日期列表、查询指定日期日志、查询最近 N 小时日志
 """
 
-import json, time
+import time
 
 from fastapi import APIRouter
 from pydantic import BaseModel
 from typing import Literal, Optional
-import aiosqlite
 
 from activity import (
     append_activity_log, read_activity_logs, read_recent_activity,
@@ -19,17 +18,7 @@ from activity import (
     get_device_context_for_prompt, is_device_usage_entry,
 )
 from ws import manager
-from database import get_db
-from config import load_worldbook
-from chatroom import load_chatroom_config
-from location import load_location_status
-from autonomy_state import wake_summary_timeline_title
-from memory_compression import list_compression_events
-from family_events import (
-    build_user_timeline_items,
-    list_grouped_user_events,
-    record_user_event,
-)
+from family_events import record_user_event
 
 router = APIRouter()
 
@@ -192,201 +181,15 @@ def _resolve_entries(entries: list) -> list:
     return result
 
 
-def _json_list(raw) -> list:
-    if not raw:
-        return []
-    if isinstance(raw, list):
-        return raw
-    try:
-        data = json.loads(raw)
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
-
-
-def _clip(text: str, max_len: int = 180) -> str:
-    text = (text or "").strip()
-    if len(text) <= max_len:
-        return text
-    return text[:max_len].rstrip() + "..."
-
-
-def _timeline_names() -> dict:
-    wb = load_worldbook()
-    try:
-        cr = load_chatroom_config()
-    except Exception:
-        cr = {}
-    return {
-        "user": wb.get("user_name", "用户"),
-        "assistant": wb.get("ai_name", "AI"),
-        "aion": wb.get("ai_name", "AI"),
-        "connor": cr.get("connor_name", "第二位AI"),
-        "system": "系统",
-    }
-
-
-def _actor_name(actor: str, names: dict) -> str:
-    return names.get(actor, actor or "未知")
-
-
-def _timeline_item(ts: float, kind: str, actor: str, title: str, detail: str = "", source_id: str = "", attachments=None) -> dict:
-    return {
-        "timestamp": ts,
-        "time": time.strftime("%H:%M", time.localtime(ts)),
-        "kind": kind,
-        "actor": actor,
-        "title": title,
-        "detail": detail,
-        "source_id": source_id,
-        "attachments": attachments or [],
-    }
-
-
-def _idle_event_timeline_title(row, actor: str, shown_diary_ids: set[str], shown_moment_ids: set[str]) -> Optional[str]:
-    action = str(row["action"] or "")
-    result_type = str(row["result_type"] or "")
-    result_id = str(row["result_id"] or "")
-    try:
-        meta = json.loads(row["metadata"] or "{}")
-    except Exception:
-        meta = {}
-
-    if meta.get("autonomy_wake_internal") and action != "wake_summary":
-        return None
-    if action == "select":
-        return None
-    if action == "wake_summary":
-        return wake_summary_timeline_title(row["title"], actor, meta)
-    if action == "seeky_interaction":
-        # 心树内容只有本人可见，活动流里只说"去待了一会儿"，不露说了什么。
-        return f"{actor}在自己的心树里待了一会儿"
-    if action == "home_dynamics_result":
-        return None
-    if action in ("billiards_invite", "billiards_result"):
-        return row["title"]
-    if action.endswith("_result") and result_type == "message":
-        return None
-    if action == "memory_browse_result":
-        if result_type == "diary" and result_id in shown_diary_ids:
-            return None
-        if result_type == "moment" and result_id in shown_moment_ids:
-            return None
-        if result_type not in ("diary", "moment"):
-            return None
-    if action not in (
-        "home_dynamics",
-        "memory_browse",
-        "memory_browse_result",
-        "private_chat",
-        "seeky_interaction",
-        "role_chat",
-        "cam_check",
-        "web_roam",
-        "xhs_roam",
-        "friend_visit_completed",
-        "friend_visit_interrupted",
-        "wish_pool",
-        "error",
-    ):
-        return None
-    return row["title"]
+from family_timeline import (
+    _idle_event_timeline_title,
+    list_family_timeline,
+)
 
 
 @router.get("/api/timeline")
 async def get_timeline(hours: int = 24, limit: int = 300):
-    hours = max(1, min(hours, 24 * 30))
-    limit = max(20, min(limit, 1000))
-    cutoff = time.time() - hours * 3600
-    names = _timeline_names()
-    user_name = _actor_name("user", names)
-    items = []
-    shown_moment_ids: set[str] = set()
-    shown_diary_ids: set[str] = set()
-
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-
-        cur = await db.execute(
-            "SELECT id, author, content, attachments, created_at FROM moments "
-            "WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            actor = _actor_name(r["author"], names)
-            atts = _json_list(r["attachments"])
-            shown_moment_ids.add(str(r["id"]))
-            title = f"{actor} 发布了朋友圈"
-            if atts:
-                title += f"（{len(atts)}张图）"
-            items.append(_timeline_item(r["created_at"], "moment", actor, title, _clip(r["content"]), r["id"], atts))
-
-        from rooms import list_diary_timeline_events
-        for evt in await list_diary_timeline_events(db, cutoff, limit):
-            actor = _actor_name(evt["owner_id"], names)
-            shown_diary_ids.add(evt["id"])
-            items.append(_timeline_item(evt["created_at"], "diary", actor, f"{actor}写了一篇日记", "", evt["id"]))
-
-        cur = await db.execute(
-            "SELECT id, image_path, message, created_at, sender FROM gifts "
-            "WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            actor = _actor_name(r["sender"] or "aion", names)
-            image_path = (r["image_path"] or "").strip()
-            atts = [image_path if image_path.startswith("/uploads/") else f"/uploads/{image_path}"] if image_path else []
-            items.append(_timeline_item(
-                r["created_at"], "gift", actor,
-                f"{actor} 给 {user_name} 送了礼物",
-                _clip(r["message"]), r["id"], atts,
-            ))
-
-        cur = await db.execute(
-            "SELECT id, actor, action, title, detail, target_type, target_id, result_type, result_id, metadata, created_at FROM idle_events "
-            "WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            actor = _actor_name(r["actor"], names)
-            title = _idle_event_timeline_title(r, actor, shown_diary_ids, shown_moment_ids)
-            if not title:
-                continue
-            try:
-                meta = json.loads(r["metadata"] or "{}")
-            except (ValueError, TypeError):
-                meta = {}
-            album_photos = meta.get("album_photos", []) if meta.get("selected_action") == "album_browse" else []
-            photo_urls = [p["url"] for p in album_photos[:2]
-                          if isinstance(p, dict) and str(p.get("url", "")).startswith("/uploads/album/")]
-            items.append(_timeline_item(
-                r["created_at"], "idle_event", actor,
-                title, "" if str(r["result_type"] or "") == "diary" else (r["detail"] if meta.get("selected_action") == "album_browse" else _clip(r["detail"])), r["id"], photo_urls,
-            ))
-
-    user_groups = await list_grouped_user_events(since=cutoff, limit=limit)
-    items.extend(build_user_timeline_items(user_groups, user_name))
-    items.extend(await list_compression_events(since=cutoff, limit=limit))
-
-    status = load_location_status()
-    changed_at = float(status.get("state_changed_at") or 0)
-    if changed_at >= cutoff:
-        state = status.get("state", "unknown")
-        state_label = {"at_home": "在家", "outside": "外出", "unknown": "未知"}.get(state, state)
-        detail_parts = []
-        if status.get("address"):
-            detail_parts.append(status.get("address"))
-        dist = status.get("distance_from_home")
-        if isinstance(dist, (int, float)) and dist >= 0 and state == "outside":
-            detail_parts.append(f"距家约 {int(dist)} 米")
-        items.append(_timeline_item(
-            changed_at, "location", user_name,
-            f"{user_name} 的位置状态变为{state_label}",
-            "；".join(detail_parts),
-        ))
-
-    items.sort(key=lambda x: x["timestamp"], reverse=True)
-    return {"items": items[:limit], "hours": hours, "total": len(items)}
+    return await list_family_timeline(viewer="user", hours=hours, limit=limit)
 
 
 @router.get("/api/activity/dates")

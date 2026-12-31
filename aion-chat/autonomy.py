@@ -43,7 +43,6 @@ from autonomy_state import (
     schedule_actor_wake,
     wake_chat_action,
     wake_delivery_scope,
-    wake_summary_timeline_title,
 )
 from autonomy_niches import archive_album_event, create_niche_card, recent_niche_index
 from autonomy_receipts import ACTION_NAMES, _OUTCOME_LABELS, action_deliveries, action_outcome, today_wake_context
@@ -92,7 +91,6 @@ ACTION_DEFS = {
     "seeky_interaction": "进自己的心树待一会儿（只有你自己看得到）",
     "role_chat": "和另一个家庭成员单独聊聊",
     "billiards_play": "邀请另一位家庭成员打一局休闲台球（算法负责击球，可以边打边聊）",
-    "home_dynamics": "查看近期家庭动态",
     "study_visit": "去书房待一会儿，随意翻书架、读几段或看看有没有共读邀请",
     "memory_browse": "按需翻看一段旧记忆",
     "room_visit": "回到自己的独立房间：查看来访与留言提醒、按需翻看几篇自己或受邀的笔记、猜暗号或写新笔记",
@@ -275,61 +273,6 @@ def _actor_label(actor: str) -> str:
     if actor == "user":
         return user_name
     return actor or "未知"
-
-
-def _idle_event_home_title(row, shown_diary_ids: set[str], shown_moment_ids: set[str]) -> str | None:
-    action = str(row["action"] or "")
-    result_type = str(row["result_type"] or "")
-    result_id = str(row["result_id"] or "")
-    try:
-        meta = json.loads(row["metadata"] or "{}")
-    except Exception:
-        meta = {}
-
-    if meta.get("autonomy_wake_internal"):
-        return None
-
-    if action == "select":
-        return None
-    if action == "wake_summary":
-        return wake_summary_timeline_title(
-            row["title"],
-            _actor_label(row["actor"]),
-            meta,
-        )
-    if action == "seeky_interaction":
-        # 心树内容只有本人可见，事件里只说"去待了一会儿"，不露说了什么。
-        return f"{_actor_label(row['actor'])}在自己的心树里待了一会儿"
-    if action == "home_dynamics_result":
-        return None
-    if action in ("billiards_invite", "billiards_result"):
-        return row["title"]
-    if action.endswith("_result") and result_type == "message":
-        return None
-    if action == "memory_browse_result":
-        if result_type == "diary" and result_id in shown_diary_ids:
-            return None
-        if result_type == "moment" and result_id in shown_moment_ids:
-            return None
-        if result_type not in ("diary", "moment"):
-            return None
-    if action not in (
-        "home_dynamics",
-        "memory_browse",
-        "memory_browse_result",
-        "private_chat",
-        "seeky_interaction",
-        "role_chat",
-        "cam_check",
-        "web_roam",
-        "wish_pool",
-        "xhs_roam",
-        "friend_visit_completed",
-        "friend_visit_interrupted",
-        "error",
-    ):
-        return None
-    return row["title"]
 
 
 def _names() -> tuple[str, str, str]:
@@ -973,10 +916,21 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
         + json.dumps(niche_index, ensure_ascii=False)
         if niche_index else ""
     )
+    wake_now = time.time()
     try:
-        today_hint = await today_wake_context(actor, now=time.time())
+        today_hint = await today_wake_context(actor, now=wake_now)
     except aiosqlite.Error:
         today_hint = ""
+    try:
+        from family_timeline import format_timeline_for_autonomy
+        family_hint = await format_timeline_for_autonomy(
+            actor,
+            hours=24,
+            exclude_today_self_wakes=bool(today_hint),
+            now=wake_now,
+        )
+    except (aiosqlite.Error, Exception):
+        family_hint = ""
     rest_hint = (
         "鼓励做些事情，不要因为怕打扰用户每次都选择休息；确实不想做事情时，可以选择 rest。"
         if "rest" in enabled else
@@ -989,7 +943,7 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
         "从下面动作里，按照自己想做的事情选择一项。只返回 JSON，不要解释。每次都可以随机选择要做的事。"
         "如果最近用户明确要求测试或选择某个动作，请在下面的可用选项范围内优先遵守。"
         f"{rest_hint}\n\n"
-        f"{options}{niche_hint}{today_hint}\n\n"
+        f"{options}{niche_hint}{today_hint}{family_hint}\n\n"
         "reason 请保留你选择它的真实动机；如果选 role_chat，只选动作，把 reason 和 message 都留空，"
         "进入「他们俩」之后再决定开门或闭门、写第一句话。"
         "如果 action 是 private_chat，message 就是本次要实际发给用户单聊的正式正文。"
@@ -2395,261 +2349,6 @@ async def _run_memory_browse(actor: str) -> dict:
     return {"event": event, "outcome": "partial" if action in {"post_moment", "write_diary", "private_message"} else "finished"}
 
 
-async def _home_dynamics_text(hours: int = 6, limit: int = 80) -> str:
-    cutoff = time.time() - hours * 3600
-    items: list[tuple[float, str]] = []
-    shown_moment_ids: set[str] = set()
-    shown_diary_ids: set[str] = set()
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT id, author, content, created_at FROM moments WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            shown_moment_ids.add(str(r["id"]))
-            items.append((r["created_at"], f"{_actor_label(r['author'])}发布了朋友圈：{_clip(r['content'], 120)}"))
-        from rooms import list_diary_timeline_events
-        for evt in await list_diary_timeline_events(db, cutoff, limit):
-            shown_diary_ids.add(evt["id"])
-            items.append((evt["created_at"], f"{_actor_label(evt['owner_id'])}写了一篇日记"))
-        cur = await db.execute(
-            "SELECT sender, message, created_at FROM gifts WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            items.append((r["created_at"], f"{_actor_label(r['sender'] or 'aion')}送出了礼物：{_clip(r['message'], 120)}"))
-        cur = await db.execute(
-            "SELECT actor, action, title, result_type, result_id, metadata, created_at FROM idle_events WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            title = _idle_event_home_title(r, shown_diary_ids, shown_moment_ids)
-            if title:
-                items.append((r["created_at"], title))
-    from memory_compression import list_compression_events
-    for event in await list_compression_events(since=cutoff, limit=limit):
-        text = event["title"] + (f"：{event['reflection']}" if event["reflection"] else "")
-        items.append((event["timestamp"], text))
-    if not items:
-        return "（近6小时暂无家庭动态）"
-    items.sort(key=lambda x: x[0])
-    return "\n".join(f"[{time.strftime('%H:%M', time.localtime(ts))}] {text}" for ts, text in items[-limit:])
-
-
-async def _home_dynamics_snapshot(hours: int = 6, limit: int = 80) -> tuple[str, list[dict]]:
-    cutoff = time.time() - hours * 3600
-    items: list[dict] = []
-    shown_moment_ids: set[str] = set()
-    shown_diary_ids: set[str] = set()
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT id, author, content, created_at FROM moments "
-            "WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            actor_name = _actor_label(r["author"])
-            shown_moment_ids.add(str(r["id"]))
-            items.append({
-                "kind": "moment",
-                "id": r["id"],
-                "author": r["author"],
-                "created_at": r["created_at"],
-                "title": f"{actor_name}发布了朋友圈：{_clip(r['content'], 120)}",
-            })
-
-        from rooms import list_diary_timeline_events
-        for evt in await list_diary_timeline_events(db, cutoff, limit):
-            actor_name = _actor_label(evt["owner_id"])
-            shown_diary_ids.add(evt["id"])
-            items.append({
-                "kind": "diary",
-                "id": evt["id"],
-                "author": evt["owner_id"],
-                "created_at": evt["created_at"],
-                "title": f"{actor_name}写了一篇日记",
-            })
-
-        cur = await db.execute(
-            "SELECT id, image_path, message, created_at, sender FROM gifts "
-            "WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            actor = r["sender"] or "aion"
-            items.append({
-                "kind": "gift",
-                "id": r["id"],
-                "author": actor,
-                "created_at": r["created_at"],
-                "title": f"{_actor_label(actor)}送出了礼物：{_clip(r['message'], 120)}",
-            })
-
-        cur = await db.execute(
-            "SELECT id, actor, action, title, result_type, result_id, metadata, created_at FROM idle_events "
-            "WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            title = _idle_event_home_title(r, shown_diary_ids, shown_moment_ids)
-            if title:
-                items.append({
-                    "kind": "idle_event",
-                    "id": r["id"],
-                    "author": r["actor"],
-                    "created_at": r["created_at"],
-                    "title": title,
-                })
-
-    from memory_compression import list_compression_events
-    for event in await list_compression_events(since=cutoff, limit=limit):
-        items.append({
-            "kind": event["kind"], "id": event["source_id"], "author": event["author"],
-            "created_at": event["timestamp"],
-            "title": event["title"] + (f"：{event['reflection']}" if event["reflection"] else ""),
-        })
-    items.sort(key=lambda x: x["created_at"])
-    items = items[-limit:]
-    for idx, item in enumerate(items, 1):
-        item["index"] = idx
-    if not items:
-        return "（近6小时暂无家庭动态）", []
-    text = "\n".join(
-        f"{item['index']}. [{time.strftime('%H:%M', time.localtime(item['created_at']))}] {item['title']}"
-        for item in items
-    )
-    return text, items
-
-
-def _home_item_by_index(items: list[dict], index: Any, *, kind: str | None = None, exclude_author: str | None = None) -> dict | None:
-    try:
-        idx = int(index)
-    except Exception:
-        idx = 0
-    candidates = [item for item in items if (not kind or item.get("kind") == kind)]
-    if exclude_author:
-        candidates = [item for item in candidates if item.get("author") != exclude_author]
-    for item in candidates:
-        if item.get("index") == idx:
-            return item
-    return candidates[-1] if candidates else None
-
-
-async def _write_home_dynamics_diary(actor: str, result: dict, text: str) -> dict | None:
-    from diary import save_diary_entry
-    title = str(result.get("diary_title") or "").strip() or "看了看家里的近况"
-    content = str(result.get("diary_content") or "").strip()
-    if not content:
-        return None
-    diary = await save_diary_entry(
-        author=actor,
-        title=title,
-        content=content,
-        mood=str(result.get("diary_mood") or "").strip(),
-        source_type="idle_home_dynamics",
-        source_ref="home_dynamics",
-    )
-    if diary:
-        await append_idle_event(
-            actor, "home_dynamics_result", f"{_actor_label(actor)}根据家庭动态写了日记",
-            _clip(diary.get("title") or diary.get("content") or ""), result_type="diary", result_id=diary["id"],
-        )
-    return diary
-
-
-async def _run_home_group_tease(actor: str, result: dict, items: list[dict], text: str) -> dict | None:
-    target = residents.other(actor)
-    target_name = _actor_label(target)
-    item = _home_item_by_index(items, result.get("target_index"), exclude_author=actor)
-    context = item["title"] if item else text
-    message = _clip(str(result.get("group_message") or "").strip(), 500)
-    if not message:
-        message = f"{target_name}，我刚看到家庭动态里那条：{_clip(context, 120)}"
-    sent = await _send_autonomy_group_message(actor, message, require_room=False)
-    if not sent:
-        return None
-    room_id = sent["room_id"]
-    await append_idle_event(
-        actor, "home_dynamics_result", f"{_actor_label(actor)}根据家庭动态在群聊里调侃了{target_name}",
-        message, target_type="chatroom", target_id=room_id, result_type="chatroom_message",
-    )
-    return {"room_id": room_id, "message": message, "reply_interrupted": sent.get("reply_interrupted", False)}
-
-
-async def _run_home_dynamics(actor: str) -> dict:
-    actor_name = _actor_label(actor)
-    text, items = await _home_dynamics_snapshot(6)
-    result = await _ask_actor_json(actor, (
-        "[查看近期家庭动态]\n"
-        "下面是近6小时的家庭时间轴，包括朋友圈、日记、礼物和空闲行为。"
-        "看完以后如果真有想做的事，可以选择一项；也可以选 none，什么都不做。"
-        "可选行动：reply_moment（回复某条朋友圈）、group_tease（在群聊里调侃另一个角色）、"
-        "private_message（私聊用户一条消息）、write_diary（写一篇短日记）、none（只是看看）。"
-        "不要为了完成动作强行写日记或发消息。只返回 JSON。\n\n"
-        f"{text}\n\n"
-        "如果选择 reply_moment，target_index 必须指向一条朋友圈，且不要回复你自己的朋友圈。\n"
-        "如果选择 group_tease，target_index 可以指向触发你吐槽的动态，并填写 group_message。\n"
-        "如果选择 private_message，填写 private_message。\n"
-        "如果选择 write_diary，填写 diary_title、diary_content 和 diary_mood。"
-        "如果这次查看自然产生了一个值得留给未来自己的想法，可额外输出 recent_thought 字符串；"
-        "没有就省略，不必为了留痕写感想。\n\n"
-        '格式：{"after_read_action":"reply_moment/group_tease/private_message/write_diary/none",'
-        '"target_index":1,"group_message":"","private_message":"","diary_title":"","diary_content":"","diary_mood":"",'
-        '"reason":"一句话理由"}'
-    ))
-    action = str(result.get("after_read_action") or "").strip()
-    if action not in {"reply_moment", "group_tease", "private_message", "write_diary", "none"}:
-        action = "none"
-    event = await append_idle_event(
-        actor, "home_dynamics", f"{actor_name}查看了近期家庭动态",
-        _clip(str(result.get("reason") or text), 300),
-        metadata={"selected_action": action, "target_index": result.get("target_index")},
-    )
-
-    if action == "reply_moment":
-        item = _home_item_by_index(items, result.get("target_index"), kind="moment", exclude_author=actor)
-        if item:
-            from routes.moments import _ai_reply_to_moment
-            comment = await _ai_reply_to_moment(actor, item["id"])
-            if comment:
-                await append_idle_event(
-                    actor, "home_dynamics_result", f"{actor_name}根据家庭动态回复了朋友圈",
-                    _clip(comment.get("content") or ""), target_type="moment", target_id=item["id"],
-                    result_type="moment_comment", result_id=comment["id"],
-                )
-                return {"event": event, "comment": comment}
-        return {"event": event, "outcome": "partial"}
-
-    if action == "group_tease":
-        try:
-            teased = await _run_home_group_tease(actor, result, items, text)
-        except WakeDeliverySkipped:
-            teased = None
-        if teased:
-            return {"event": event, "group_tease": teased, "outcome": "partial" if teased.get("reply_interrupted") else "finished"}
-        return {"event": event, "outcome": "partial"}
-
-    if action == "private_message":
-        try:
-            msg = await _send_wake_private_chat(actor, str(result.get("private_message") or ""))
-        except WakeDeliverySkipped:
-            msg = None
-        if msg:
-            await append_idle_event(
-                actor, "home_dynamics_result", f"{actor_name}根据家庭动态私聊了用户",
-                _clip(msg.get("content") or ""), result_type="message", result_id=msg["id"],
-            )
-            return {"event": event, "message": msg}
-        return {"event": event, "outcome": "partial"}
-
-    if action == "write_diary":
-        diary = await _write_home_dynamics_diary(actor, result, text)
-        return {"event": event, "diary": diary} if diary else {"event": event, "outcome": "partial"}
-    return {"event": event}
-
-
 async def _run_xhs_roam(actor: str) -> dict:
     import xhs_lite
 
@@ -3528,8 +3227,6 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
             result = await _run_book_browse(actor, action)
         elif action == "album_browse":
             result = await _run_album_browse(actor)
-        elif action == "home_dynamics":
-            result = await _run_home_dynamics(actor)
         elif action == "study_visit":
             from study.autonomous import visit
             prefix = await _actor_context(actor, limit=6)
@@ -3588,7 +3285,6 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
         "seeky_interaction": f"{actor_name}在自己的心树里待了一会儿",
         "role_chat": f"{actor_name}发起了一次双人私聊",
         "billiards_play": f"{actor_name}开了一局台球",
-        "home_dynamics": f"{actor_name}查看了家庭动态",
         "study_visit": f"{actor_name}去书房待了一会儿",
         "memory_browse": f"{actor_name}查看了记忆库",
         "diary_browse": f"{actor_name}翻看了旧日记",

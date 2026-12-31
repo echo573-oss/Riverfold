@@ -200,18 +200,20 @@ class RoomsSystemTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(locked["id"], legacy_ids)
         self.assertNotIn(uninvited_diary["id"], legacy_ids)
 
-        # 家庭动态与上下文摘要绝不泄露日记标题正文、私人页与暗号页
+        # 家庭动态按阅读权限展示日记标题，绝不泄露正文、未授权日记、私人页与暗号页
         tl = client.get("/api/timeline?hours=24").json()
         tl_text = str(tl)
-        self.assertNotIn("OPEN_DIARY_TITLE", tl_text)
+        self.assertIn("OPEN_DIARY_TITLE", tl_text)
         self.assertNotIn("OPEN_DIARY_BODY", tl_text)
+        self.assertNotIn("UNINVITED_TITLE", tl_text)
+        self.assertNotIn("UNINVITED_BODY", tl_text)
         self.assertNotIn("PRIVATE_SECRET", tl_text)
         self.assertNotIn("LOCKED_SECRET", tl_text)
         diary_tl = [item for item in tl["items"] if item.get("kind") == "diary"]
-        self.assertEqual(len(diary_tl), 2)
-        for evt in diary_tl:
-            self.assertEqual(evt["detail"], "")
-            self.assertIn("写了一篇日记", evt["title"])
+        self.assertEqual(len(diary_tl), 1)
+        self.assertEqual(diary_tl[0]["detail"], "")
+        self.assertIn("OPEN_DIARY_TITLE", diary_tl[0]["title"])
+        self.assertIn(f"/rooms?room=aion&note={open_diary['id']}", diary_tl[0]["link"]["href"])
 
         prompt_dyn = activity.get_user_dynamics_for_prompt(hours=24)
         self.assertIn("写了一篇日记", prompt_dyn)
@@ -219,10 +221,16 @@ class RoomsSystemTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("PRIVATE_SECRET", prompt_dyn)
         self.assertNotIn("LOCKED_SECRET", prompt_dyn)
 
-        snap_text, snap_items = await autonomy._home_dynamics_snapshot(hours=24)
-        self.assertNotIn("OPEN_DIARY_TITLE", snap_text)
-        self.assertNotIn("PRIVATE_SECRET", snap_text)
-        self.assertNotIn("LOCKED_SECRET", str(snap_items))
+        import family_timeline
+        connor_tl = await family_timeline.list_family_timeline(viewer="connor", hours=24)
+        connor_diaries = [item for item in connor_tl["items"] if item.get("kind") == "diary"]
+        self.assertEqual([item["source_id"] for item in connor_diaries], [uninvited_diary["id"]])
+        self.assertIn("UNINVITED_TITLE", connor_diaries[0]["title"])
+        self.assertNotIn("UNINVITED_BODY", str(connor_tl))
+        self.assertNotIn("OPEN_DIARY_TITLE", str(connor_tl))
+        self.assertNotIn("OPEN_DIARY_BODY", str(connor_tl))
+        self.assertNotIn("PRIVATE_SECRET", str(connor_tl))
+        self.assertNotIn("LOCKED_SECRET", str(connor_tl))
 
     async def test_passphrase_normalization_per_reader_unlock_and_freeze_on_first_open(self):
         note = await rooms.create_room_note(

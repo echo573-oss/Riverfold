@@ -111,18 +111,25 @@ class AutonomyJourneyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("博物馆", prompts[0])
         self.assertNotIn("reflection", prompts[0])
 
-    async def test_home_dynamics_saves_native_thought_with_one_model_call(self):
+    async def test_album_browse_saves_native_thought_with_one_model_call(self):
         # The activity decides to save a thought in its existing model response;
         # the finalizer only performs storage, never a second "thought interview".
         native = {
-            "after_read_action": "none",
-            "reason": "看过了，安静待一会儿",
-            "recent_thought": "原来以前写下的心情，隔一段时间再读会有新的意思。",
+            "reflection": "光线很温柔，像刚下过雨的下午。",
+            "share": False,
+            "share_message": "",
+            "recent_thought": "原来以前拍下的照片，隔一段时间再看会有新的意思。",
         }
+        fake_store = type("Store", (), {
+            "random_unseen_photos": lambda _self, _actor: [{
+                "id": "p1", "url": "/uploads/album/p1.jpg", "title": "窗台", "taken_on": "2026-12-30", "source": "manual",
+            }],
+            "mark_viewed": lambda _self, _actor, _ids: None,
+        })()
         with patch.object(autonomy, "_select_action", new=AsyncMock(return_value={
-                 "action": "home_dynamics", "reason": "想看看家里", "message": "",
+                 "action": "album_browse", "reason": "想翻翻相册", "message": "",
              })), \
-             patch.object(autonomy, "_home_dynamics_snapshot", new=AsyncMock(return_value=("家里很安静", []))), \
+             patch.object(autonomy, "get_album_store", return_value=fake_store), \
              patch.object(autonomy, "_actor_context", new=AsyncMock(return_value=[])), \
              patch.object(autonomy, "_call_actor", new=AsyncMock(return_value=__import__("json").dumps(native, ensure_ascii=False))) as model, \
              patch("proactive_companionship.inject_proactive_ability"), \
@@ -131,19 +138,25 @@ class AutonomyJourneyTests(unittest.IsolatedAsyncioTestCase):
             outcome = await autonomy._run_actor_once("aion")
 
         self.assertTrue(outcome["ok"])
-        self.assertEqual("home_dynamics", outcome["action"])
+        self.assertEqual("album_browse", outcome["action"])
         self.assertEqual({"id": "thought-1"}, outcome["recent_thought"])
         model.assert_awaited_once()
         save.assert_awaited_once()
         self.assertEqual(native["recent_thought"], save.await_args.args[1])
-        self.assertEqual("home_dynamics", save.await_args.kwargs["source_action"])
+        self.assertEqual("album_browse", save.await_args.kwargs["source_action"])
 
     async def test_no_native_thought_means_no_extra_call_or_memory_write(self):
-        native = {"after_read_action": "none", "reason": "看看就好"}
+        native = {"reflection": "安安静静看了一会儿。", "share": False, "share_message": ""}
+        fake_store = type("Store", (), {
+            "random_unseen_photos": lambda _self, _actor: [{
+                "id": "p2", "url": "/uploads/album/p2.jpg", "title": "旧书桌", "taken_on": "2026-12-30", "source": "manual",
+            }],
+            "mark_viewed": lambda _self, _actor, _ids: None,
+        })()
         with patch.object(autonomy, "_select_action", new=AsyncMock(return_value={
-                 "action": "home_dynamics", "reason": "想看看家里", "message": "",
+                 "action": "album_browse", "reason": "想翻翻相册", "message": "",
              })), \
-             patch.object(autonomy, "_home_dynamics_snapshot", new=AsyncMock(return_value=("没什么新鲜事", []))), \
+             patch.object(autonomy, "get_album_store", return_value=fake_store), \
              patch.object(autonomy, "_actor_context", new=AsyncMock(return_value=[])), \
              patch.object(autonomy, "_call_actor", new=AsyncMock(return_value=__import__("json").dumps(native, ensure_ascii=False))) as model, \
              patch("proactive_companionship.inject_proactive_ability"), \

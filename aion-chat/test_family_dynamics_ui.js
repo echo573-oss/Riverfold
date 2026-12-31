@@ -20,9 +20,16 @@ for (const asset of privateSpaceAssets) {
   assert.ok(fs.statSync(asset).size < 350 * 1024, `${asset} should stay mobile-friendly`);
 }
 
+assert.match(family, /<html lang="zh-CN" data-page-theme="subpage">/);
+assert.match(family, /\.sub-page\{max-width:780px\}/);
 assert.match(family, /id="timelinePane"/);
 assert.match(family, /id="autonomyControls"/);
 assert.doesNotMatch(family, /id="autonomyPane"/);
+assert.match(family, /function openTimelineLink\(href\)/);
+assert.match(family, /function toggleTimelineExpand\(btn\)/);
+const roomsJs = fs.readFileSync('static/rooms.js', 'utf8');
+assert.match(roomsJs, /const reqNote = \(params\.get\('note'\) \|\| ''\)\.trim\(\);/);
+assert.match(roomsJs, /openNoteDetail\(activeRoom, reqNote\)/);
 assert.match(family, /id="privateSpaceTabs"/);
 assert.match(family, /id="privateSpacePane"/);
 assert.match(family, /id="privateSpaceScene"/);
@@ -105,6 +112,50 @@ const withReflection = renderContext.renderTimelineEvent({...baseEvent, reflecti
 assert.match(withReflection, /event-reflection/);
 assert.match(withReflection, /&lt;img/);
 assert.doesNotMatch(withReflection, /<img/);
+
+require('node:test').test('时间线直接展开正文，长文提供折叠，日记与书卷提供阅读跳转', () => {
+  const shortThought = renderContext.renderTimelineEvent({
+    kind: 'recent_thought',
+    title: '岚记下了一个想法',
+    detail: '想在窗台再种一盆迷迭香。',
+    timestamp: 1700000000,
+  }, 1);
+  assert.match(shortThought, /近期想法/);
+  assert.match(shortThought, /event-body/);
+  assert.match(shortThought, /想在窗台再种一盆迷迭香/);
+  assert.doesNotMatch(shortThought, /展开全文/);
+
+  const longMoment = renderContext.renderTimelineEvent({
+    kind: 'moment',
+    title: '岚 发布了朋友圈',
+    detail: '长正文段落。'.repeat(70),
+    timestamp: 1700000100,
+  }, 2);
+  assert.match(longMoment, /event-body is-clamped/);
+  assert.match(longMoment, /展开全文/);
+
+  const diaryEvent = renderContext.renderTimelineEvent({
+    kind: 'diary',
+    title: '岚写了一篇日记：《雨夜茶香》',
+    detail: '',
+    link: { href: '/rooms?room=aion&note=note_1&return=%2Ffamily-dynamics', label: '去房间阅读' },
+    timestamp: 1700000200,
+  }, 3);
+  assert.match(diaryEvent, /雨夜茶香/);
+  assert.match(diaryEvent, /openTimelineLink\('\/rooms\?room=aion&amp;note=note_1&amp;return=%2Ffamily-dynamics'\)/);
+  assert.match(diaryEvent, /去房间阅读 ↗/);
+
+  const nebulaEvent = renderContext.renderTimelineEvent({
+    kind: 'idle_event',
+    title: 'Lumi翻看了《记忆星云》的《冬夜星图》',
+    detail: '星图很亮。',
+    link: { href: '/memory-nebula?chapter=chap_9&return=%2Ffamily-dynamics', label: '去《记忆星云》阅读' },
+    timestamp: 1700000300,
+  }, 4);
+  assert.match(nebulaEvent, /星图很亮/);
+  assert.match(nebulaEvent, /\/memory-nebula\?chapter=chap_9&amp;return=%2Ffamily-dynamics/);
+  assert.match(nebulaEvent, /去《记忆星云》阅读 ↗/);
+});
 
 require('node:test').test('测试唤醒优先显示实际结果，并在结束后刷新两处', async () => {
   const cases = [
