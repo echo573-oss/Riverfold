@@ -184,15 +184,21 @@ test('daybook opens only the original for the associated transaction', async () 
       await link.waitFor({timeout:5000});
       assert.equal(await tab.locator('article p').filter({hasText:'旧事务'}).locator('a').count(),0);
       assert.equal(await link.getAttribute('href'),url);
-      const more = tab.getByRole('button',{name:'整理选项'});
+      const more = tab.getByRole('button',{name:'更多选项'});
       const run = tab.getByText('立即整理',{exact:true});
       await tab.locator('[role="switch"]').waitFor({state:'attached',timeout:5000});
       assert.equal(await run.isVisible(),false);
+      const ink = tab.getByRole('button',{name:'墨色'});
+      assert.equal(await ink.isVisible(),false);
+      assert.equal(await tab.getByRole('button',{name:'返回',exact:true}).innerText(),'‹');
       await more.click();
+      await ink.click();
+      assert.ok(await tab.locator('#inks').isVisible());
       assert.ok(await tab.getByRole('switch').isChecked());
       assert.ok(await run.isVisible());
       await more.click();
       assert.equal(await run.isVisible(),false);
+      assert.equal(await tab.locator('#inks').isVisible(),false);
       await link.click();
       assert.equal(await tab.locator('body').innerText(),'original');
     }

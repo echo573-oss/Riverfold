@@ -65,6 +65,14 @@
     $('#ink').setAttribute('aria-expanded',String(!palette.hidden));
     if (!palette.hidden) palette.scrollIntoView({block:'nearest'});
   };
+  const footer=$('footer'), back=$('#back'), ink=$('#ink');
+  function resetFooter() {
+    footer.append(ink,back);
+    footer.hidden=false;
+    back.textContent='返回';
+    $('#inks').hidden=true;
+    ink.setAttribute('aria-expanded','false');
+  }
   const records = key => days[key]?.fields || {};
   const open = key => navigate('day',dateOf(key));
   const showPicker = visible => {
@@ -100,6 +108,7 @@
     $('header').hidden=mode==='week';
     $('#date').textContent=({day:md(d),month:y+'.'+pad(d.getMonth()+1),year:y,five:md(d)})[mode];
     if (mode==='day') node($('#date'),'small',weekday(d));
+    resetFooter();
     article.replaceChildren();
     window.scrollTo(0,0);
     const dates=mode==='five' ? Array.from({length:5},(_,i)=>new Date(y+fiveOffset-i,d.getMonth(),d.getDate(),12))
@@ -142,6 +151,10 @@
     }
     const tools=node(article,'div',null,'status');
     const actions=node(tools,'div',null,'day-actions');
+    footer.hidden=true;
+    back.textContent='‹';
+    back.setAttribute('aria-label','返回');
+    actions.append(back);
     button(actions,Object.values(fields).some(v=>v.length)?'编辑日记':(key===iso(new Date())?'写下今天':'写下这一天'),()=>editor(key));
     const panel=node(tools,'div',null,'day-actions');
     panel.id='diary-options';
@@ -149,10 +162,13 @@
     const more=button(actions,'⋯',()=>{
       panel.hidden=!panel.hidden;
       more.setAttribute('aria-expanded',String(!panel.hidden));
+      if (panel.hidden && !$('#inks').hidden) ink.click();
+      if (!panel.hidden) panel.scrollIntoView({block:'nearest'});
     });
     more.setAttribute('aria-controls',panel.id);
     more.setAttribute('aria-expanded','false');
-    more.setAttribute('aria-label','整理选项');
+    more.setAttribute('aria-label','更多选项');
+    panel.append(ink);
     const label=node(panel,'label','自动整理');
     const control=node(label,'span',null,'toggle-switch');
     const status=node(panel,'div');
@@ -175,7 +191,8 @@
           await refresh();
         };
         if (info.enabled) {
-          if (info.last_run_at) node(status,'small','上次整理 '+new Date(info.last_run_at*1000).toLocaleString());
+          if (info.pending) node(status,'small','待整理 '+info.pending+' 条');
+          else if (info.last_run_at) node(status,'small','上次整理 '+new Date(info.last_run_at*1000).toLocaleString());
           const run=button(status,'立即整理',async()=>{
             run.disabled=true;
             try {
@@ -186,15 +203,14 @@
             finally { run.disabled=false; }
           });
         }
-        more.textContent=info.enabled && info.pending?'待整理 '+info.pending+' 条 ⋯':'⋯';
-        more.setAttribute('aria-label',more.textContent==='⋯'?'整理选项':more.textContent+' 整理选项');
         notice.textContent=info.last_error || (info.failed?'有消息未能整理，请查看任务记录':'');
-      } catch(err) { panel.hidden=more.hidden=true;notice.textContent=err.message; }
+      } catch(err) { label.hidden=true;notice.textContent=err.message; }
     }
     refresh();
   }
   function editor(key) {
     const fields=records(key), revision=days[key]?.revision||empty;
+    resetFooter();
     article.replaceChildren();
     const form=node(article,'form'), readers={};
     window.scrollTo(0,0);

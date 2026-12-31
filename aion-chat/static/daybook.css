@@ -38,8 +38,10 @@ footer,.tools,.status,.empty,.more{color:var(--rubric)}
 footer{margin-top:2rem;font-size:.88rem}
 [data-mode="day"] footer{margin-top:.35rem}
 .day-actions,.day-actions label{display:flex;align-items:center;justify-content:center}
-.day-actions{gap:.4rem}
-#diary-options{flex-wrap:wrap;gap:0 1.2rem}
+.status>.day-actions:first-child{display:grid;grid-template-columns:44px 1fr 44px;max-width:15rem;margin:auto}
+.day-actions #back{font:1.45rem/1 "Times New Roman",serif;padding-bottom:.14em}
+.day-actions [aria-controls="diary-options"]{font-size:1.25rem}
+#diary-options{flex-wrap:wrap;gap:0 .75rem}
 #diary-options>div{display:contents}
 #diary-options small{order:1;flex-basis:100%}
 .day-actions label{gap:.55rem;min-height:44px;cursor:pointer}
