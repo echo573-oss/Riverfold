@@ -41,6 +41,25 @@ class StewardTests(_DirectCase):
         self.assertEqual(steward.receipts.original(url).read_bytes(), data.getvalue())
         return url
 
+    async def test_receipt_lookup_uses_remaining_budget_for_distant_evidence(self):
+        import steward_life_memory as life
+        url = await self.upload_receipt()
+        body = "清单" * 800 + "保修到期 2029-08-03" + "配件" * 900 + "实际支付 368元" + "条款" * 800
+        await self.send(self.man, "维修清单存一下", record_only=True, attachments=[url])
+        with patch("memory._call_sentinel_vision", AsyncMock(return_value=body)):
+            await self.batch([dict(i=0, fact="维修清单", archive=[1])])
+        request = "回查生活记忆：保修到期|实际支付"
+        self.script[MAN] = request
+        await self.send(self.man, "维修单保修到什么时候，实际支付多少？")
+        self.assertIn(body, self.call(MAN)["prompt"])
+        with patch("document_attachments.model_context_tokens", return_value=7200):
+            history = await life._lookup_context([], MAN, self.man, "", request)
+        block, = [m["content"] for m in history if "事务档案 ·" in m["content"]]
+        self.assertLessEqual(len(block), 1000)
+        for value in [url, "票据节选", "保修到期 2029-08-03", "实际支付 368元"]:
+            self.assertIn(value, block)
+        self.assertTrue(any("结果可能不全" in m["content"] for m in history))
+
     async def test_receipt_lookup_and_restore(self):
         import json
         import sqlite3

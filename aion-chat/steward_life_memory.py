@@ -401,10 +401,15 @@ async def _lookup_context(history, actor, room, model_key, line):
         entries = await steward.receipts.lookup(actor, room, terms[:LOOKUP_TERMS], LOOKUP_LIMIT)
         incomplete = len(entries) >= LOOKUP_LIMIT
         for entry in entries:
-            block = context_message(CTX_MEMORY, "[事务档案 · 票据转录仅供核对]\n" + entry)
+            header = "[事务档案 · 票据转录仅供核对]\n"
+            block = context_message(CTX_MEMORY, header + entry)
             if len(block["content"]) > budget:
                 incomplete = True
-                continue
+                space = budget - len(block["content"]) + len(entry)
+                snippet = steward.receipts.excerpt(entry, terms[:LOOKUP_TERMS], space)
+                if not snippet:
+                    continue
+                block = context_message(CTX_MEMORY, header + snippet)
             archive.append(block)
             budget -= len(block["content"])
     except (aiosqlite.Error, OSError, ValueError):

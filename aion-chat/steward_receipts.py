@@ -149,27 +149,17 @@ def _matches(root, rows, terms, limit):
                 docs.append(link + record.get("error", "") + "\n" + record["text"])
         text = "\n".join([date, fact, *(doc.partition("\n")[2] for doc in docs)]).casefold()
         score = 0
-        focus = ""
         for term in terms:
             word = term.casefold()
             if word in text:
                 score += 4
-                focus = word
             else:
                 pairs = dict.fromkeys(re.findall(r"(?=([一-鿿]{2}))", word))
                 found = [pair for pair in pairs if pair in text]
                 if found:
                     score += len(found) / len(pairs)
-                    focus = focus or found[0]
         if score:
-            snippets = []
-            for doc in docs:
-                label, body = doc.split("\n", 1)
-                if len(body) > 1500:
-                    offset = max(0, body.casefold().find(focus) - 300)
-                    body = body[:450] + "…（节选）" + body[max(450, offset):max(450, offset)+650] + "…" + body[-400:]
-                snippets.append(label + "\n" + body)
-            hits.append((score, ts, f"记录于{date}：{fact}\n" + "\n".join(snippets)))
+            hits.append((score, ts, "\n".join([f"记录于{date}：{fact}", *docs])))
     return [entry for _, _, entry in sorted(hits, reverse=True)[:limit]]
 
 
@@ -184,3 +174,39 @@ async def lookup(actor, room, terms, limit):
             return []
         rows = await (await db.execute(_SOURCE + "AND j.parent_id=?", ("steward:" + actor, room))).fetchall()
     return await asyncio.to_thread(_matches, steward.transaction_root(), rows, terms, limit)
+
+
+def excerpt(entry, terms, space):
+    """只有完整事务超出剩余预算时才调用；保留原件归属和各检索词附近的证据。"""
+    chunks = re.split(r"\n(?=\[查看原件\]\(/cr-uploads/|原件缺失)", entry)
+    title = chunks[0] + "（票据节选，非全文）"
+    docs = [chunk.partition("\n") for chunk in chunks[1:]]
+    remaining = space - len(title) - sum(len(label) + 2 for label, _, _ in docs)
+    if remaining < 0:
+        return ""
+    matches = []
+    for _, _, body in docs:
+        text = body.lower()
+        positions = set()
+        for term in terms:
+            pos = text.find(term.lower())
+            if pos >= 0:
+                positions.add(pos)
+            else:
+                pairs = re.findall(r"(?=([一-鿿]{2}))", term)
+                positions.update(text.find(pair) for pair in pairs if pair in text)
+        matches.append(sorted(positions or {0}))
+    width = remaining // max(1, sum(map(len, matches))) - 2
+    if width < 1:
+        return ""
+    lines = [title]
+    for (label, _, body), positions in zip(docs, matches):
+        lines.append(label)
+        end = 0
+        pieces = []
+        for pos in positions:
+            start = max(0, min(pos - width // 3, len(body) - width))
+            pieces.append(("…" if start > end else "") + body[max(start, end):start + width])
+            end = start + width
+        lines.append("".join(pieces) + ("…" if end < len(body) else ""))
+    return "\n".join(lines)
