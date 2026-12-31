@@ -1,16 +1,16 @@
 // 书卷与星空截图自审：先启动同目录 narrative-fixture.py，只读合成内容。
-// 用法：node scripts/device-visual/narrative-shot.js <库外截图目录> [变体,逗号分隔]
+// 用法：node scripts/device-visual/narrative-shot.js <库外截图目录>
 'use strict';
 const {loadPlaywright} = require('./chat-fixtures');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const out = process.argv[2];
-const variants = (process.argv[3] || 'atlas').split(',').map(s => s.trim()).filter(Boolean);
 const base = 'http://127.0.0.1:' + (process.env.NARRATIVE_FIXTURE_PORT || '18747');
 if (!out) throw new Error('请给出截图目录');
 fs.mkdirSync(out, {recursive: true});
-const VIEWPORTS = [['desktop', 1280, 800, 1.5, false], ['phone', 343, 764, 3.25, true]];
+// 手机外屏 343×764、内屏 698×750（Find N3 实测 CSS 视口，见 docs/device-display-profile.md）。
+const VIEWPORTS = [['desktop', 1280, 800, 1.5, false], ['phone', 343, 764, 3.25, true], ['fold', 698, 750, 3.25, true]];
 
 async function openPage(browser, url, [name, width, height, dpr, mobile], theme, prepare) {
   const page = await browser.newPage({viewport: {width, height}, deviceScaleFactor: dpr,
@@ -29,15 +29,12 @@ async function openPage(browser, url, [name, width, height, dpr, mobile], theme,
 (async () => {
   const browser = await loadPlaywright().chromium.launch({channel: 'msedge'});
   try {
-    for (const variant of variants) {
+    {
       for (const viewport of VIEWPORTS) {
         for (const theme of ['light', 'dark']) {
-          if (variant === 'night' && theme === 'dark') continue;
-          const label = `nebula-${variant}-${viewport[0]}-${theme}`;
-          const {page, errors} = await openPage(browser, '/memory-nebula', viewport, theme, async p => {
-            await p.evaluate(v => { document.body.dataset.variant = v; }, variant);
-            await p.waitForSelector('#readerArticle:not([hidden])');
-          });
+          const label = `nebula-${viewport[0]}-${theme}`;
+          const {page, errors} = await openPage(browser, '/memory-nebula', viewport, theme,
+            p => p.waitForSelector('#readerArticle:not([hidden])'));
           await page.screenshot({path: path.join(out, label + '-front.png')});
           const group = page.locator('.river-directory-group').first();
           await group.locator('summary').click();
