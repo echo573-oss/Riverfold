@@ -41,11 +41,15 @@
 - 篇章与修改历史：`river_chapters` / `river_revisions`，`nebula_chapters` / `nebula_revisions`（星云多一列星图属性）。
 - 目录：`*_groups`（卷与主题）、`*_group_members`（归属与顺序）；整理记录：`*_index_events`；星线：`nebula_links`；扉页：`nebula_frontmatter` 与其历史表。
 - 续写记录与进度：`*_digest_runs`、`*_digest_state`。页边札记：`*_margin_notes`。
-- 都在 `chat.db` 里，随现有备份一起备份。
+- 都在 `chat.db` 里，随小家每天的备份包（`data/backups/aionshome-backup-*.zip`，含 `chat.db` 在线快照与 `settings.json` 里的续写开关）一起备份，不需要另设备份。
+- `memory-sky/data/` 是切换前旧版星云的数据，保留作历史，现在没有任何程序再写它。
 
 目录以数据库为准。《河》原来的 `data/river_navigation.json` 与续写追加关联在第一次读取目录时一次性迁入，原文件不改不删。旧星星没有原始聊天编号的，只保留真实已有的写入批次时间，不补造溯源。
 
 ## 切换（`scripts/narrative_cutover.py`）
+
+2026-12-31 已完成正式切换：旧星云和 317 条旧日私聊的补写成果迁入书稿，《记忆星云》自动续写已开启。旧的每日更新工具（`memory-sky/tools/lumi_sky/`）和它的计划任务注册脚本已删除；计划任务 `AionsHome-LumiSky` 保持停用，不要再启用。切换前的备份在 `backups/narrative-cutover-20261231-213204/`（`chat.db`、导航文件、设置、旧星云数据、迁入包和核对报告），只在本机。下面的用法留给核对与排障。
+
 
 - 不带参数：在临时副本上迁入《河》目录与旧版记忆星云并逐项核对（篇章与历史资产指纹、目录与改造前一致、星星与星座与连线一致、续写游标接上），副本随即删除。
 - `--history`：在 `backups/narrative-rehearsal/` 的持久副本上，让 Lumi 用自己的全局线路补写旧星云开始之前主窗口的私聊，按发生时间排在已有篇章前面，可以新开卷和主题。失败或中断后再次运行从停下处接着补写，已评估的段不再调用模型。补完后导出迁入包 `history-bundle.json`，并在另一份同底稿的新副本上演练迁入、比对一致。副本与迁入包含私人内容，只留在本机 `backups/`。

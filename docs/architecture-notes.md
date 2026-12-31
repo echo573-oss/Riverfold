@@ -27,6 +27,7 @@
 - **记忆四写入路径与覆盖去重**：自动 digest（私聊 `main._auto_digest_loop` / 聊天室 `chatroom._connor_1v1_auto_digest_loop` 门槛 ≥40 条）、手动总结（`manual_digest` 无门槛 vs `digest_chatroom` 硬编码 ≥40）、显式 `[MEMORY:...]`（`memory_write_policy.py` 分类）。跨通道防重用 `memory_coverage.py` 按来源消息 ID 整轮登记与过滤（不要用向量相似度判重，实测不可分）；`homecoming_summary_coverage` 表仅在归巢回传后才创建，此前 fail-open。
 - **日历三级压缩与 Seeky 封存**：使用 `memory_compression.py`（stage0→日→周→月，旧原料标 `archive_state='cold'` 保留溯源）。**Seeky「记忆整理」（`static/seeky.html` 禁用按钮及 `routes/seeky.py` 旧逻辑）口径不匹配且会硬删数据，继续保持封存不动**。
 - **记忆治理模块化拆分、过期替代与离线标尺**：记忆检索核已从 `memory.py` 渐进拆分出 `memory_vectors.py`（模型指纹、基于 SQLite 触发器代际的向量矩阵缓存、缺失待补表与有界补算）、`memory_ranking.py`（RRF 融合、超时词法降级、时间意图加权、FTS 寒暄防噪与去重）及 `memory_fts.py`（零依赖 CJK bigram FTS5 与分块后台预热）；长期记忆替代关系（`superseded_by`）直接复用 `archive_state='cold'`，命中已替代冷记忆时由 `active_memory_search.py` 沿替代链标注「已过期旧事实」并附最新替代事实；零 LLM 离线评测标尺见 `aion-chat/eval_memory_ruler.py`，综合回归见 `aion-chat/test_memory_governance.py`。
+- **共同叙事书页（`narrative/`）**：《河》（岚）与《记忆星云》（Lumi）共用存储、续写、目录与闲时翻看实现，按 `narrative/works.py` 分表（`river_*` / `nebula_*`）并各自绑定居民、素材范围、记忆库、模型线路与进度；书稿只存 `chat.db`，星空由书稿实时换算，不双写。续写进度只走过连续评估完的原文，模型失败、输出无效或任一素材来源读失败都不推进。用法与切换记录见 `aion-chat/docs/narrative-books.md`。
 - **生活日记（`life_diary.py` / `life_diary_format.py`）**：能力开关 `life_diary` 默认关，写入 `D:\obvault\DiaryInbox\YYYY-MM\YYYY-MM-DD.md`。定位与 `post_sentinel` 互补，**禁止合并**；写文件只改允许的 frontmatter 白名单，其余章节和手写内容原样保留并原子替换；测试严禁碰真实 `D:\obvault`（用 `AIONSHOME_LIFE_DIARY_ROOT` 指向临时目录）。
 
 ## 安全限制、前端共享契约与独立功能
