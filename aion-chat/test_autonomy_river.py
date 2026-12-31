@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 import aiosqlite
 
 import autonomy
+from narrative import store as narrative_store
 from routes import river
 
 
@@ -15,7 +16,7 @@ class AutonomyRiverBrowseTests(unittest.IsolatedAsyncioTestCase):
         self.db_path = Path(self.temp.name) / "river_autonomy.db"
         river._schema_ready = False
         self.river_db_patch = patch.object(
-            river, "get_db", side_effect=lambda: aiosqlite.connect(self.db_path)
+            narrative_store, "get_db", side_effect=lambda: aiosqlite.connect(self.db_path)
         )
         self.autonomy_db_patch = patch.object(
             autonomy, "get_db", side_effect=lambda: aiosqlite.connect(self.db_path)

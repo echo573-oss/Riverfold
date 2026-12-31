@@ -2636,21 +2636,18 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False, force
         and followup_model_calls_allowed
     ):
         try:
-            from capabilities import is_capability_enabled
+            from river_digest import maybe_continue_river_from_digest
 
-            if force_river or is_capability_enabled("river_digest"):
-                from river_digest import maybe_continue_river_from_digest
-
-                river_generation = await maybe_continue_river_from_digest(
-                    batch_msgs=new_msgs,
-                    created_memories=created_memories,
-                    model_key=model_key,
-                    ai_name=ai_name,
-                    user_name=user_name,
-                    persona_block=persona_block,
-                )
-            else:
-                river_generation["message"] = "《河》自动续写未开启"
+            # 开关关闭时只记下“这段不写”；续写失败时进度不动，下次整理接着评估。
+            river_generation = await maybe_continue_river_from_digest(
+                batch_msgs=new_msgs,
+                created_memories=created_memories,
+                model_key=model_key,
+                ai_name=ai_name,
+                user_name=user_name,
+                persona_block=persona_block,
+                forced=force_river,
+            )
         except Exception as e:
             print(f"[digest] river continuation failed: {e}")
             river_generation = {

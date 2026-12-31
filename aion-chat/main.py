@@ -825,7 +825,7 @@ try:
     app.include_router(future_letters_routes.router)
 except Exception as exc:
     print(f"[future_letters] module unavailable: {type(exc).__name__}")
-# Optional: Lumi memory nebula (read-only view of memory-sky/data/sky.json); failures must not block startup.
+# Optional: Lumi 的《记忆星云》书卷与星空（书稿与《河》共用 narrative/）；failures must not block startup.
 try:
     from memory_nebula.routes import install as install_memory_nebula
     install_memory_nebula(app)

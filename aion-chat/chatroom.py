@@ -1125,7 +1125,8 @@ async def save_chatroom_memory(
     return mem_id
 
 
-async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_wishes: bool = False) -> dict:
+async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_wishes: bool = False,
+                          force_nebula: bool = False) -> dict:
     """对 Connor 的所有消息（1v1 + 群聊）统一进行总结，通过 Codex 生成记忆。
     支持分组（每批 20-50 条），总结后生成日记 + 可选朋友圈 + 礼物判断。
     room_id 参数保留兼容性但不再用于限定数据源。"""
@@ -1282,6 +1283,7 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
     groups = _split_into_groups(msgs)
     total_new = 0
     all_summaries = []
+    created_memories = []
     digest_incomplete = False
     store_room_id = connor_room["id"] if connor_room else (group_room["id"] if group_room else "connor_unified")
 
@@ -1381,6 +1383,14 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
                 total_new += 1
                 group_created += 1
                 all_summaries.append(item["content"])
+                created_memories.append({
+                    "id": mem_id,
+                    "content": item["content"],
+                    "type": item["memory_type"],
+                    "source_message_ids": list(item["source_message_ids"]),
+                    "source_start_ts": item["source_start_ts"],
+                    "source_end_ts": item["source_end_ts"],
+                })
                 # 登记 digest 已覆盖的来源消息，显式写入可据此避开重复。
                 if item["source_message_ids"]:
                     try:
@@ -1610,15 +1620,38 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
         except Exception as e:
             print(f"[chatroom_digest] wish decision failed: {e}")
 
+    # 《记忆星云》：只读 Lumi 自己单聊里的原文；失败时进度不动，下次整理接着评估。
+    nebula_generation = {"ok": True, "decision": "skipped", "written": False, "reflection_added": False,
+                         "message": "本轮未触发《记忆星云》续写"}
+    if total_new > 0 and not digest_incomplete:
+        try:
+            from narrative import digest as narrative_digest
+            from narrative import runtime as narrative_runtime
+            from narrative.works import NEBULA
+
+            nebula_generation = await narrative_digest.continue_from_digest(
+                NEBULA, await narrative_runtime.nebula_runtime(), batch_msgs=msgs,
+                created_memories=created_memories, forced=force_nebula,
+            )
+        except Exception as e:
+            print(f"[chatroom_digest] nebula continuation failed: {type(e).__name__}: {e}")
+            nebula_generation = {"ok": False, "decision": "error", "written": False, "reflection_added": False,
+                                 "message": f"《记忆星云》续写失败：{type(e).__name__}"}
+
+    message = (
+        f"总结完成：处理了 {len(msgs)} 条消息（{len(groups)} 组），生成了 {total_new} 条新记忆"
+        + ("；部分后续消息未完成，锚点停在最后成功写入的分组，可稍后继续重试" if digest_incomplete else "")
+    )
+    if nebula_generation.get("written") or nebula_generation.get("reflection_added") or \
+            nebula_generation.get("decision") == "error" or force_nebula:
+        message += f"；{nebula_generation.get('message') or ''}"
     return {
         "ok": True,
-        "message": (
-            f"总结完成：处理了 {len(msgs)} 条消息（{len(groups)} 组），生成了 {total_new} 条新记忆"
-            + ("；部分后续消息未完成，锚点停在最后成功写入的分组，可稍后继续重试" if digest_incomplete else "")
-        ),
+        "message": message,
         "new_memories_count": total_new,
         "processed_messages": len(msgs),
         "ai_wish_created": ai_wish_created,
+        "narrative_generation": nebula_generation,
     }
 
 

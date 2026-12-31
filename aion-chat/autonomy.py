@@ -34,6 +34,7 @@ from ws import manager
 from autonomy_state import (
     ACTOR_IDS,
     WakeDeliverySkipped,
+    BOOK_ACTIONS,
     action_allowed_for_actor,
     check_wake_delivery,
     claim_due_wake,
@@ -96,6 +97,7 @@ ACTION_DEFS = {
     "memory_browse": "按需翻看一段旧记忆",
     "room_visit": "回到自己的独立房间：查看来访与留言提醒、按需翻看几篇自己或受邀的笔记、猜暗号或写新笔记",
     "river_browse": "翻看《河》里的章节，重温你们一起走过的故事，想起什么都可以，也可以什么都不做",
+    "nebula_browse": "翻看《记忆星云》里的一篇，重温你们俩的故事，想起什么都可以，也可以什么都不做",
     "album_browse": "翻看家庭相册（随机两张未看过的照片）",
     "web_roam": "上网冲浪搜索感兴趣的内容",
     "wish_pool": "查看许愿池并尝试实现用户的愿望",
@@ -855,17 +857,22 @@ def _idle_duration_text(minutes: int) -> str:
     return f"{remaining} 分钟"
 
 
-async def _has_readable_river_chapters() -> bool:
+async def _has_readable_book(action: str) -> bool:
+    from narrative.browse import has_readable
+    from narrative.works import WORKS
+
     async with get_db() as db:
-        cur = await db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='river_chapters' LIMIT 1"
-        )
-        if not await cur.fetchone():
-            return False
-        cur = await db.execute(
-            "SELECT 1 FROM river_chapters WHERE status <> 'archived' LIMIT 1"
-        )
-        return await cur.fetchone() is not None
+        return await has_readable(WORKS[BOOK_ACTIONS[action]], db)
+
+
+def _book_title(action: str) -> str:
+    from narrative.works import WORKS
+
+    return WORKS[BOOK_ACTIONS[action]].book_title
+
+
+async def _has_readable_river_chapters() -> bool:
+    return await _has_readable_book("river_browse")
 
 
 async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int = 0) -> dict:
@@ -874,10 +881,10 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
     actions = cfg.get("actions", {})
     enabled = []
     filtered_out = []
-    river_unavailable = "仅有岚可阅读或《河》暂无可读新章节"
+    book_unavailable = "只能翻看自己的书，或书里暂无可读篇章"
     for key, label in ACTION_DEFS.items():
-        if key == "river_browse" and not action_allowed_for_actor(key, actor):
-            filtered_out.append({"action": key, "label": label, "reason": river_unavailable})
+        if key in BOOK_ACTIONS and not action_allowed_for_actor(key, actor):
+            filtered_out.append({"action": key, "label": label, "reason": book_unavailable})
         elif actions.get(key, key == "rest"):
             enabled.append(key)
         else:
@@ -887,8 +894,9 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
         enabled.remove(key)
         filtered_out.append({"action": key, "label": ACTION_DEFS[key], "reason": reason})
 
-    if "river_browse" in enabled and not await _has_readable_river_chapters():
-        exclude("river_browse", river_unavailable)
+    for book_action in BOOK_ACTIONS:
+        if book_action in enabled and not await _has_readable_book(book_action):
+            exclude(book_action, book_unavailable)
     if "study_visit" in enabled:
         from study.autonomous import available
         if not available():
@@ -2213,87 +2221,56 @@ async def _run_room_visit(actor: str) -> dict:
     return payload
 
 
-async def _run_river_browse(actor: str) -> dict:
-    """重读非归档章节，可以留下札记，不修改书稿或记忆。"""
-    if actor != "aion":
-        event = await append_idle_event(actor, "river_browse", f"{_actor_label(actor)}没有翻看《河》")
+async def _run_book_browse(actor: str, action: str) -> dict:
+    """翻看自己的书：重读一篇，可以留下札记或顺手整理目录，不改写正文或记忆。"""
+    from narrative.browse import browse
+    from narrative.works import WORKS
+
+    work = WORKS[BOOK_ACTIONS[action]]
+    book = work.book_title
+    if not action_allowed_for_actor(action, actor):
+        event = await append_idle_event(actor, action, f"{_actor_label(actor)}没有翻看{book}")
         return {"event": event, "outcome": "unavailable"}
 
-    row = None
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        table_cur = await db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='river_chapters' LIMIT 1"
-        )
-        if await table_cur.fetchone():
-            cur = await db.execute(
-                "SELECT id,source_key,title,subtitle,period_label,content,reflection,status,version "
-                "FROM river_chapters WHERE status <> 'archived' ORDER BY RANDOM() LIMIT 1"
-            )
-            row = await cur.fetchone()
-    if not row:
-        event = await append_idle_event(actor, "river_browse", f"{_actor_label(actor)}没有找到可阅读的《河》章节")
-        return {"event": event, "outcome": "unavailable"}
+    async def ask(who: str, instruction: str) -> dict:
+        return await _ask_actor_json(who, instruction, limit=18)
 
-    entry = dict(row)
+    result = await browse(work, ask)
+    if result is None:
+        event = await append_idle_event(actor, action, f"{_actor_label(actor)}没有找到{book}里可阅读的篇章")
+        return {"event": event, "outcome": "unavailable"}
+    entry = result["entry"]
     title = str(entry.get("title") or "无题").strip()
-    subtitle = str(entry.get("subtitle") or "").strip()
     period_label = str(entry.get("period_label") or "").strip()
-    status_label = "已成篇" if entry.get("status") == "published" else "草稿"
-    raw_content = str(entry.get("content") or "")
-    body_text = raw_content[:8000]
-    if len(raw_content) > 8000:
-        body_text += "\n……（本章较长，以上为前 8000 字）"
-    existing_reflection = str(entry.get("reflection") or "").strip()[:1500]
-
-    header_parts = [f"你在「书写 → 河」里打开了章节《{title}》"]
-    if subtitle:
-        header_parts.append(f"副标题：{subtitle}")
-    if period_label:
-        header_parts.append(f"发生时间：{period_label}")
-    header_parts.append(f"状态：{status_label}")
-
-    prompt = (
-        "[翻看《河》里的章节]\n"
-        + "；".join(header_parts)
-        + "。\n"
-        + f"章节正文：\n{body_text}\n"
-        + (f"\n后来 · 我现在怎样理解：\n{existing_reflection}\n" if existing_reflection else "")
-        + "\n请安静地读一读这一章。这是有关你们的书，你可以只是重温当时的光景，也可以对过去生出一点新的理解。"
-        "不必把读后感发给用户，更不必为了完成动作强行产生感想。"
-        "reflection 是这次阅读后你自己的简短感受（可以为空，会留在家庭动态里）。"
-        "margin_note 是你明确想和知一起留在这一篇旁边的页边札记，最多 600 字。"
-        "它会出现在这篇正文旁边，不会改写正文或「后来怎样理解」；只想读一读时请留空。"
-        "recent_thought 只有当你真有一条以后还想继续琢磨、或想在主聊天里自然提起的念头时才写，"
-        "否则留空。不要改动《河》原文，也不要编造章节里没有的经历。只返回 JSON："
-        '{"reflection":"","margin_note":"","recent_thought":""}'
-    )
-    decision = await _ask_actor_json(actor, prompt, limit=18)
-    reflection = str(decision.get("reflection") or "").strip()[:500]
-    thought = str(decision.get("recent_thought") or "").strip()[:380]
-    note = decision.get("margin_note")
-    note_saved = False
-    if isinstance(note, str) and note.strip():
-        from routes.river import add_autonomy_margin_note
-        note_saved = await add_autonomy_margin_note(actor, entry["id"], entry["version"], note)
-    detail_bits = [bit for bit in (period_label, reflection) if bit]
+    reflection = result["reflection"]
+    detail_bits = [bit for bit in (period_label, reflection, "；".join(result["maintenance"])) if bit]
     event = await append_idle_event(
         actor,
-        "river_browse",
-        f"{_actor_label(actor)}重读了《河》的《{title[:70]}》",
+        action,
+        f"{_actor_label(actor)}重读了{book}的《{title[:70]}》",
         "；".join(detail_bits)[:600],
-        target_type="river_chapter",
+        target_type=f"{work.table_prefix}_chapter",
         target_id=entry["id"],
     )
-    return {
+    payload = {
         "event": event,
-        "read_river_id": entry["id"],
-        "read_river_title": title,
-        "margin_note_saved": note_saved,
+        "book": work.id,
+        "read_chapter_id": entry["id"],
+        "read_chapter_title": title,
+        "margin_note_saved": result["margin_note_saved"],
+        "maintenance": result["maintenance"],
+        "opened": result["opened"],
         "period_label": period_label,
         "reflection": reflection,
-        "recent_thought": thought,
+        "recent_thought": result["recent_thought"],
     }
+    if action == "river_browse":
+        payload.update(read_river_id=entry["id"], read_river_title=title)
+    return payload
+
+
+async def _run_river_browse(actor: str) -> dict:
+    return await _run_book_browse(actor, "river_browse")
 
 
 async def _maybe_save_autonomous_thought(
@@ -2312,7 +2289,7 @@ async def _maybe_save_autonomous_thought(
     from recent_thoughts import save_recent_thought
 
     source_id = (
-        result.get("study_source") or result.get("read_diary_id") or result.get("read_river_id") or result.get("read_book_id")
+        result.get("study_source") or result.get("read_diary_id") or result.get("read_chapter_id") or result.get("read_book_id")
         if isinstance(result, dict) else None
     )
     source_ref = str(source_id or session_id)
@@ -3258,6 +3235,7 @@ async def _run_agent_delegation(actor: str) -> dict:
 POST_ACTION_CHAT_ACTIONS = frozenset({
     "room_visit",
     "river_browse",
+    "nebula_browse",
     "billiards_play",
     "taobao_roam",
     "xhs_roam",
@@ -3275,17 +3253,19 @@ def _build_post_action_followup_context(action: str, result: Any) -> str | None:
     if action == "room_visit":
         custom = str(result.get("_followup_context") or "").strip()
         return custom or "回自己的房间看了一圈。"
-    if action == "river_browse":
-        if not result.get("read_river_id"):
+    if action in BOOK_ACTIONS:
+        if not result.get("read_chapter_id"):
             return None
-        title = str(result.get("read_river_title") or "无题").strip()
+        title = str(result.get("read_chapter_title") or "无题").strip()
         period = str(result.get("period_label") or "").strip()
         refl = str(result.get("reflection") or "").strip()
-        parts = [f"翻看了《河》里的章节《{title}》"]
+        parts = [f"翻看了{_book_title(action)}里的《{title}》"]
         if period:
             parts.append(f"时间：{period}")
         if refl:
             parts.append(f"读后感受：{refl}")
+        if result.get("maintenance"):
+            parts.append("顺手整理：" + "；".join(result["maintenance"]))
         return "；".join(parts)
     if action == "billiards_play":
         if not result.get("billiards_id") or not result.get("accepted"):
@@ -3544,8 +3524,8 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
             result = await _run_diary_browse(actor)
         elif action == "room_visit":
             result = await _run_room_visit(actor)
-        elif action == "river_browse":
-            result = await _run_river_browse(actor)
+        elif action in BOOK_ACTIONS:
+            result = await _run_book_browse(actor, action)
         elif action == "album_browse":
             result = await _run_album_browse(actor)
         elif action == "home_dynamics":
@@ -3614,6 +3594,7 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
         "diary_browse": f"{actor_name}翻看了旧日记",
         "room_visit": f"{actor_name}回自己房间待了一会儿",
         "river_browse": f"{actor_name}翻看了《河》",
+        "nebula_browse": f"{actor_name}翻看了《记忆星云》",
         "album_browse": f"{actor_name}翻看了家庭相册",
         "web_roam": f"{actor_name}去网上冲浪了",
         "wish_pool": f"{actor_name}查看了许愿池",
@@ -3660,18 +3641,19 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
             title = f"{actor_name}逛了淘宝，这次没有选中商品"
     if action == "room_visit":
         detail_parts = []
-    if action == "river_browse" and outcome in {"finished", "unavailable"}:
-        read_title = str(result.get("read_river_title") or "").strip()
+    if action in BOOK_ACTIONS and outcome in {"finished", "unavailable"}:
+        read_title = str(result.get("read_chapter_title") or "").strip()
         if read_title:
-            title = f"{actor_name}翻看了《河》的《{_clip(read_title, 40)}》"
+            title = f"{actor_name}翻看了{_book_title(action)}的《{_clip(read_title, 40)}》"
             river_details = [
-                part for part in (result.get("period_label", ""), result.get("reflection", ""))
+                part for part in (result.get("period_label", ""), result.get("reflection", ""),
+                                  "；".join(result.get("maintenance") or []))
                 if part
             ]
             if river_details:
                 detail_parts = river_details
         else:
-            title = f"{actor_name}想去读《河》，但还没有可阅读的章节"
+            title = f"{actor_name}想去读{_book_title(action)}，但还没有可阅读的篇章"
     album_photos = []
     if action == "album_browse" and outcome in {"finished", "partial", "unavailable"}:
         album_photos = result.get("photos", [])

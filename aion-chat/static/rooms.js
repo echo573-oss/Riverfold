@@ -32,6 +32,7 @@
     memory_browse: '翻看记忆',
     diary_browse: '重读旧日记',
     river_browse: '重读《河》',
+    nebula_browse: '重读《记忆星云》',
     album_browse: '翻看相册',
     home_dynamics: '查看家庭动态',
     web_roam: '上网冲浪',

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 import aiosqlite
 from fastapi import HTTPException
 
+from narrative import store as narrative_store
 from routes import river
 
 
@@ -15,19 +16,25 @@ class RiverChapterTests(unittest.IsolatedAsyncioTestCase):
         fd, self.path = tempfile.mkstemp(suffix=".sqlite3")
         os.close(fd)
         river._schema_ready = False
-        self.db_patch = patch.object(river, "get_db", side_effect=lambda: aiosqlite.connect(self.path))
-        self.notify_patch = patch.object(river, "_notify", new=AsyncMock())
+        self.db_patch = patch.object(narrative_store, "get_db", side_effect=lambda: aiosqlite.connect(self.path))
+        self.notify_patch = patch.object(narrative_store, "notify", new=AsyncMock())
         self.db_patch.start()
         self.notify_patch.start()
         # In this project the memories table exists before river routes are called.
         async with aiosqlite.connect(self.path) as db:
+            # 记忆一律经由 memory_store 按作用域读取，这里给出它读取的完整列。
             await db.execute(
                 "CREATE TABLE memories("
                 "id TEXT PRIMARY KEY,content TEXT,type TEXT,created_at REAL,"
-                "archive_state TEXT,source_conv TEXT,keywords TEXT,importance REAL)"
+                "archive_state TEXT,source_conv TEXT,keywords TEXT,importance REAL,"
+                "source_start_ts REAL,source_end_ts REAL,source_msg_id TEXT,unresolved INTEGER,"
+                "evidence_summary TEXT,evidence_detail_level TEXT,archived_at REAL,period_kind TEXT,"
+                "period_start_ts REAL,period_end_ts REAL,compression_stage INTEGER,compression_batch_id TEXT,"
+                "source_memory_ids TEXT,superseded_by TEXT,embedding BLOB,embedding_model TEXT)"
             )
             await db.execute(
-                "INSERT INTO memories VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT INTO memories(id,content,type,created_at,archive_state,source_conv,keywords,importance) "
+                "VALUES(?,?,?,?,?,?,?,?)",
                 ("mem_original", "在旧窗口谈到换窗与连续性", "important",
                  1700000000, "active", "original-chat", "换窗", 0.8),
             )

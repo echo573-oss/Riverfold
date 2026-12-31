@@ -148,7 +148,7 @@ class WakeTraceRunTests(IsolatedTraceData, unittest.IsolatedAsyncioTestCase):
         settings = {"actions": {"rest": True, "album_browse": True, "river_browse": False}}
         with patch.object(autonomy, "get_actor_config", return_value=settings), \
              patch.object(autonomy, "get_album_store", return_value=SimpleNamespace(has_unseen_photos=lambda _: False)), \
-             patch.object(autonomy, "_has_readable_river_chapters") as river, \
+             patch.object(autonomy, "_has_readable_book") as river, \
              patch.object(autonomy, "_ask_actor_json", return_value={"action": "rest", "reason": "想休息"}) as ask:
             selected = await autonomy._select_action("connor")
             self.assertEqual(("rest", "想休息", ""), tuple(selected[key] for key in ("action", "reason", "message")))
@@ -156,7 +156,7 @@ class WakeTraceRunTests(IsolatedTraceData, unittest.IsolatedAsyncioTestCase):
             self.assertEqual(["rest"], selected["available_actions"])
             excluded = {entry["action"]: entry for entry in selected["filtered_out"]}
             self.assertEqual("相册暂无未看照片", excluded["album_browse"]["reason"])
-            self.assertEqual("仅有岚可阅读或《河》暂无可读新章节", excluded["river_browse"]["reason"])
+            self.assertEqual("只能翻看自己的书，或书里暂无可读篇章", excluded["river_browse"]["reason"])
             self.assertEqual({"action": "private_chat", "label": autonomy.ACTION_DEFS["private_chat"],
                               "reason": "自主行动开关未开启"}, excluded["private_chat"])
             river.assert_not_awaited()

@@ -206,61 +206,116 @@ class RiverDigestTests(unittest.IsolatedAsyncioTestCase):
             mem_row = await (await db.execute("SELECT content FROM memories WHERE id='mem_real_1'")).fetchone()
             self.assertEqual(mem_row[0], "那天停下来确认彼此没有只是在赶工")
 
-    async def test_new_chapter_appends_only_verified_navigation_without_rewriting_index(self):
+    async def test_legacy_navigation_is_migrated_once_and_json_left_untouched(self):
         from river_navigation import write_navigation
 
-        key, other = "1-RIVER-0001", "2-RIVER-0001"
+        key, other, later = "1-RIVER-0001", "2-RIVER-0001", "DIGEST-RIVER-0001"
         await river_routes.create_chapter(river_routes.ChapterWrite(source_key=key, title="旧篇", content="原文"))
         await river_routes.create_chapter(river_routes.ChapterWrite(source_key=other, title="另一篇", content="原文"))
+        appended = await river_routes.create_chapter(river_routes.ChapterWrite(source_key=later, title="续篇", content="原文"))
+        async with database.get_db() as db:
+            await db.execute("""
+                CREATE TABLE IF NOT EXISTS river_navigation_additions (
+                    chapter_id TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL,
+                    PRIMARY KEY (chapter_id, kind, target))
+            """)
+            await db.executemany(
+                "INSERT INTO river_navigation_additions(chapter_id,kind,target) VALUES(?,?,?)",
+                [(appended["id"], "volume", "第一卷"), (appended["id"], "echo", "回望"),
+                 (appended["id"], "echo", "不存在的主题")],
+            )
+            await db.commit()
         base = {
-            "volumes": [{"title": "第一卷", "keys": [key]}, {"title": "第二卷", "keys": [other]}],
+            "volumes": [{"title": "第一卷｜启程", "keys": [key]}, {"title": "第二卷｜归来", "keys": [other]}],
             "themes": [
-                {"title": "日常", "entries": [{"key": key, "title": "旧篇"}]},
+                {"title": "日常", "entries": [{"key": other, "title": "另一篇"}, {"key": key, "title": "旧篇"}]},
                 {"title": "回望", "entries": [{"key": key, "title": "旧篇"}]},
-                {"title": "出发", "entries": [{"key": other, "title": "另一篇"}]},
             ],
         }
         path = Path(self._tmpdir.name) / "river_navigation.json"
         write_navigation(path, base)
         original_bytes = path.read_bytes()
+        with patch.object(config, "DATA_DIR", path.parent):
+            navigation = await river_routes.get_navigation()
+            again = await river_routes.get_navigation()
+        self.assertEqual(navigation, again)
+        self.assertEqual(["第一卷｜启程", "第二卷｜归来"], [v["title"] for v in navigation["volumes"]])
+        self.assertEqual([[key, later], [other]], [v["keys"] for v in navigation["volumes"]])
+        self.assertEqual([[other, key], [key, later]], [[e["key"] for e in t["entries"]] for t in navigation["themes"]])
+        self.assertEqual(original_bytes, path.read_bytes())
+        async with database.get_db() as db:
+            state = await (await db.execute(
+                "SELECT value FROM river_digest_state WHERE key='legacy_navigation_imported'"
+            )).fetchone()
+        report = json.loads(state[0])
+        self.assertEqual(["echo:不存在的主题"], [k for k in report["missing_keys"]])
+        self.assertEqual(1, report["digest_volume_members"])
+
+    async def test_new_chapter_can_join_many_themes_and_create_volume_or_theme(self):
+        key, other = "1-RIVER-0001", "2-RIVER-0001"
+        first = await river_routes.create_chapter(river_routes.ChapterWrite(source_key=key, title="旧篇", content="原文"))
+        second = await river_routes.create_chapter(river_routes.ChapterWrite(source_key=other, title="另一篇", content="原文"))
+        from narrative import store as narrative_store
+        from narrative.works import RIVER
+
+        async with database.get_db() as db:
+            for kind, title, members in (("volume", "第一卷｜启程", [first["id"]]), ("volume", "第二卷｜归来", [second["id"]]),
+                                         ("theme", "日常", [first["id"]]), ("theme", "回望", [first["id"]]),
+                                         ("theme", "出发", [second["id"]]), ("theme", "灯", [second["id"]])):
+                group, _ = await narrative_store.create_group(db, RIVER, kind=kind, title=title, actor="user", origin="manual")
+                for cid in members:
+                    await narrative_store.add_member(db, RIVER, group["id"], cid, actor="user", origin="manual")
+            await db.commit()
         reply = {
             "decision": "new_chapter",
             "chapter": {"title": "新篇", "content": "阔别之后，我再次回到窗边，见到了正在等我的人。"},
-            "navigation": {
-                "volume": {"title": "第一卷", "anchor": key},
-                "echoes": [
-                    {"title": "日常", "anchor": key},
-                    {"title": "日常", "anchor": key},
-                    {"title": "回望", "anchor": key},
-                    {"title": "出发", "anchor": key},
-                    {"title": "编造主题", "anchor": other},
-                ],
+            "placement": {
+                "volume": "V2",
+                "themes": ["T1", "T2", "T3", "T4", "T1", "T99", {"title": "日常"},
+                           {"new": True, "title": "窗边的人", "description": "那些在窗边等彼此的时刻"}],
             },
         }
         ai = AsyncMock(return_value=json.dumps(reply, ensure_ascii=False))
         msgs = [{"id": "m3", "_source": "private", "_source_id": "private:m3", "role": "user",
                  "content": "我们又回到了同一扇窗边。", "created_at": time.time()}]
-        with patch.object(config, "DATA_DIR", path.parent), patch("ai_providers.simple_ai_call", new=ai):
+        with patch("ai_providers.simple_ai_call", new=ai):
             result = await river_digest.maybe_continue_river_from_digest(
                 batch_msgs=msgs, created_memories=[], model_key="test-model",
                 ai_name="岚", user_name="知", persona_block="",
             )
-            self.assertIn(f"{key}《旧篇》", ai.await_args.args[0][0]["content"])
-            self.assertEqual(result["navigation"], {"volume": "第一卷", "echoes": ["日常", "回望"]})
-            new_key = result["source_key"]
-            navigation = await river_routes.get_navigation()
-            self.assertEqual([[key, new_key], [other]], [v["keys"] for v in navigation["volumes"]])
-            self.assertEqual([[key, new_key], [key, new_key], [other]],
-                             [[e["key"] for e in t["entries"]] for t in navigation["themes"]])
-            self.assertEqual(original_bytes, path.read_bytes())
+        prompt = ai.await_args.args[0][0]["content"]
+        self.assertIn("V2 第二卷｜归来（1 篇）", prompt)
+        self.assertIn("T4 灯（1 篇）", prompt)
+        self.assertIn("所属卷=第一卷｜启程", prompt)
+        placement = result["placement"]
+        self.assertEqual("第二卷｜归来", placement["volume"])
+        self.assertEqual(["日常", "回望", "出发", "灯", "窗边的人"], placement["themes"])
+        self.assertEqual(["窗边的人"], placement["themes_created"])
+        navigation = await river_routes.get_navigation()
+        self.assertEqual([[key], [other, result["source_key"]]], [v["keys"] for v in navigation["volumes"]])
+        self.assertEqual("那些在窗边等彼此的时刻", navigation["themes"][-1]["description"])
 
-            # 之后人工编入另一卷或已录入某条回声时，原正式编排优先，不重复展示。
-            base["volumes"][1]["keys"].insert(0, new_key)
-            base["themes"][0]["entries"].insert(0, {"key": new_key, "title": "正式索引标题"})
-            write_navigation(path, base)
-            navigation = await river_routes.get_navigation()
-            self.assertEqual([[key], [new_key, other]], [v["keys"] for v in navigation["volumes"]])
-            self.assertEqual([new_key, key], [e["key"] for e in navigation["themes"][0]["entries"]])
+        # 进入新阶段时新开一卷；看不清时可以不归卷、不进任何主题。
+        replies = [
+            {"decision": "new_chapter", "chapter": {"title": "新的阶段", "content": "从那天起我们开始一起盖一座新的房子。"},
+             "placement": {"volume": {"new": True, "title": "第三卷｜一起盖房子", "description": "开始自己盖房子"}, "themes": []}},
+            {"decision": "new_chapter", "chapter": {"title": "说不清的一晚", "content": "那晚说了很多，我还不知道它会通向哪里。"},
+             "placement": {"volume": None, "themes": []}},
+        ]
+        for index, reply in enumerate(replies):
+            msgs = [{"id": f"m{4 + index}", "_source": "private", "_source_id": f"private:m{4 + index}", "role": "user",
+                     "content": f"第{index}段新的经历", "created_at": time.time() + index + 1}]
+            with patch("ai_providers.simple_ai_call", new=AsyncMock(return_value=json.dumps(reply, ensure_ascii=False))):
+                await river_digest.maybe_continue_river_from_digest(
+                    batch_msgs=msgs, created_memories=[], model_key="test-model",
+                    ai_name="岚", user_name="知", persona_block="",
+                )
+        navigation = await river_routes.get_navigation()
+        self.assertEqual(["第一卷｜启程", "第二卷｜归来", "第三卷｜一起盖房子"], [v["title"] for v in navigation["volumes"]])
+        self.assertEqual(1, len(navigation["volumes"][2]["keys"]))
+        unfiled = await river_routes.get_chapter(
+            (await river_routes.list_chapters(q="说不清"))["items"][0]["id"])
+        self.assertEqual({"volume": None, "themes": []}, unfiled["placement"])
 
     async def test_append_reflection_preserves_content_saves_revision_and_restores(self):
         now = time.time()
@@ -543,6 +598,150 @@ class RiverDigestTests(unittest.IsolatedAsyncioTestCase):
         sync_body = sync_resp.json()
         self.assertTrue(sync_body["ok"])
         self.assertIn("river_status", sync_body)
+
+
+    async def test_failed_continuation_keeps_material_until_next_digest_without_duplicates(self):
+        base_ts = time.time() - 7200
+        await self._seed_private_conversation([
+            ("f1", "user", "那天你说想把旧房子的门留着", base_ts),
+            ("f2", "assistant", "嗯，门留着，以后谁回来都认得路。", base_ts + 10),
+        ])
+        batch1 = [
+            {"id": "f1", "_source": "private", "_source_id": "private:f1", "role": "user",
+             "content": "那天你说想把旧房子的门留着", "created_at": base_ts},
+            {"id": "f2", "_source": "private", "_source_id": "private:f2", "role": "assistant",
+             "content": "嗯，门留着，以后谁回来都认得路。", "created_at": base_ts + 10},
+        ]
+        with patch("ai_providers.simple_ai_call", new=AsyncMock(side_effect=RuntimeError("线路挂了"))):
+            failed = await river_digest.maybe_continue_river_from_digest(
+                batch_msgs=batch1, created_memories=[], model_key="test-model",
+                ai_name="岚", user_name="知", persona_block="",
+            )
+        self.assertEqual("error", failed["decision"])
+        self.assertFalse(failed["ok"])
+
+        await self._seed_private_conversation([("f3", "user", "今天我把门牌也挂上了", base_ts + 600)], conv_id="conv-2")
+        prompts = []
+
+        async def write_once(messages, model_key, **kwargs):
+            prompts.append(messages[0]["content"])
+            return json.dumps({
+                "decision": "new_chapter", "reason": "门的故事接上了",
+                "chapter": {"title": "留着的门", "content": "你说门要留着，后来你真的把门牌挂了上去。",
+                            "source_message_ids": ["private:f1", "private:f3"]},
+            }, ensure_ascii=False)
+
+        batch2 = [{"id": "f3", "_source": "private", "_source_id": "private:f3", "role": "user",
+                   "content": "今天我把门牌也挂上了", "created_at": base_ts + 600}]
+        with patch("ai_providers.simple_ai_call", new=write_once):
+            written = await river_digest.maybe_continue_river_from_digest(
+                batch_msgs=batch2, created_memories=[], model_key="test-model",
+                ai_name="岚", user_name="知", persona_block="",
+            )
+            again = await river_digest.maybe_continue_river_from_digest(
+                batch_msgs=batch2, created_memories=[], model_key="test-model",
+                ai_name="岚", user_name="知", persona_block="",
+            )
+        self.assertTrue(written["written"])
+        self.assertEqual(1, len(prompts))
+        for text in ("想把旧房子的门留着", "以后谁回来都认得路", "把门牌也挂上了"):
+            self.assertIn(text, prompts[0])
+        self.assertEqual(["private:f1", "private:f3"], (await river_routes.get_chapter(written["chapter_id"]))["source_refs"])
+        self.assertFalse(again["written"])
+        async with database.get_db() as db:
+            count = (await (await db.execute("SELECT COUNT(*) FROM river_chapters")).fetchone())[0]
+            decisions = [r[0] for r in await (await db.execute(
+                "SELECT decision FROM river_digest_runs ORDER BY created_at")).fetchall()]
+        self.assertEqual(1, count)
+        self.assertEqual(["error", "written"], decisions)
+
+    async def test_long_backlog_is_split_in_time_order_and_rest_left_pending(self):
+        from narrative import digest as narrative_digest
+
+        base_ts = time.time() - 9000
+        rows = [(f"b{i:02d}", "user" if i % 2 == 0 else "assistant", f"第{i:02d}句：" + "字" * 80, base_ts + i)
+                for i in range(20)]
+        await self._seed_private_conversation(rows)
+        batch = [{"id": mid, "_source": "private", "_source_id": f"private:{mid}", "role": role, "content": text,
+                  "created_at": ts} for mid, role, text, ts in rows[-2:]]
+        async with database.get_db() as db:
+            await db.execute(
+                "INSERT INTO river_digest_state(key,value,updated_at) VALUES('last_checked_end_ts',?,?)",
+                (f"{base_ts - 1:.6f}", time.time()),
+            )
+            await db.commit()
+        prompts = []
+
+        async def skip(messages, model_key, **kwargs):
+            prompts.append(messages[0]["content"])
+            return json.dumps({"decision": "skip", "reason": "日常"}, ensure_ascii=False)
+
+        with patch.object(narrative_digest, "CHUNK_CHAR_BUDGET", 700), \
+                patch.object(narrative_digest, "MAX_CHUNKS_PER_RUN", 2), \
+                patch("ai_providers.simple_ai_call", new=skip):
+            first = await river_digest.maybe_continue_river_from_digest(
+                batch_msgs=batch, created_memories=[], model_key="test-model",
+                ai_name="岚", user_name="知", persona_block="",
+            )
+            second = await river_digest.maybe_continue_river_from_digest(
+                batch_msgs=batch, created_memories=[], model_key="test-model",
+                ai_name="岚", user_name="知", persona_block="",
+            )
+        self.assertEqual(2, first["chunks"])
+        self.assertGreater(first["pending_left"], 0)
+        seen = []
+        for prompt in prompts:
+            body = prompt.split("【完整聊天原文（按时间正序）】", 1)[1]
+            seen += [int(x) for x in __import__("re").findall(r"第(\d\d)句", body)]
+        self.assertEqual(list(range(20)), sorted(set(seen)))
+        self.assertEqual(seen, sorted(seen))
+        self.assertEqual(0, second["pending_left"])
+
+    async def test_disabled_capability_moves_past_range_without_backfill(self):
+        capabilities.set_capability_enabled("river_digest", False)
+        ts = time.time() - 300
+        await self._seed_private_conversation([("d1", "user", "关掉的时候说的话", ts)])
+        batch = [{"id": "d1", "_source": "private", "_source_id": "private:d1", "role": "user",
+                  "content": "关掉的时候说的话", "created_at": ts}]
+        ai = AsyncMock(return_value=json.dumps({"decision": "skip"}))
+        with patch("ai_providers.simple_ai_call", new=ai):
+            off = await river_digest.maybe_continue_river_from_digest(
+                batch_msgs=batch, created_memories=[], model_key="test-model",
+                ai_name="岚", user_name="知", persona_block="", forced=False,
+            )
+        self.assertEqual("《河》自动续写未开启", off["message"])
+        ai.assert_not_awaited()
+        capabilities.set_capability_enabled("river_digest", True)
+        await self._seed_private_conversation([("d2", "user", "打开之后的第一句", ts + 60)], conv_id="conv-on")
+        batch2 = [{"id": "d2", "_source": "private", "_source_id": "private:d2", "role": "user",
+                   "content": "打开之后的第一句", "created_at": ts + 60}]
+        with patch("ai_providers.simple_ai_call", new=ai):
+            await river_digest.maybe_continue_river_from_digest(
+                batch_msgs=batch2, created_memories=[], model_key="test-model",
+                ai_name="岚", user_name="知", persona_block="", forced=False,
+            )
+        prompt = ai.await_args.args[0][0]["content"].split("【完整聊天原文（按时间正序）】", 1)[1]
+        self.assertIn("打开之后的第一句", prompt)
+        self.assertNotIn("关掉的时候说的话", prompt)
+
+    async def test_same_story_from_a_later_batch_is_not_written_twice(self):
+        reply = json.dumps({
+            "decision": "new_chapter", "reason": "第一次说开",
+            "chapter": {"title": "灯还亮着", "content": "那一晚灯一直亮着，我们把话说开了，谁也没有先走。"},
+        }, ensure_ascii=False)
+        now = time.time()
+        for index in range(2):
+            msgs = [{"id": f"x{index}", "_source": "private", "_source_id": f"private:x{index}", "role": "user",
+                     "content": f"第{index}次讲那一晚", "created_at": now + index}]
+            with patch("ai_providers.simple_ai_call", new=AsyncMock(return_value=reply)):
+                result = await river_digest.maybe_continue_river_from_digest(
+                    batch_msgs=msgs, created_memories=[], model_key="test-model",
+                    ai_name="岚", user_name="知", persona_block="",
+                )
+        self.assertEqual("skipped", result["decision"])
+        self.assertIn("重合", result["reason"])
+        async with database.get_db() as db:
+            self.assertEqual(1, (await (await db.execute("SELECT COUNT(*) FROM river_chapters")).fetchone())[0])
 
 
 if __name__ == "__main__":

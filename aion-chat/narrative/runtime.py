@@ -1,0 +1,113 @@
+"""两部作品接到真实运行环境的地方：作者身份与人设、模型线路、记忆整理锚点。
+
+《河》跟随岚这次记忆整理所用的模型；《记忆星云》每次调用时读取 Lumi 的全局默认聊天线路，
+换线后下一次续写自然生效，不读窗口单独选的模型。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Awaitable, Callable
+
+from narrative.works import NEBULA, RIVER, NarrativeWork
+
+NEBULA_ANCHOR_KEY = "connor_unified"
+
+
+@dataclass
+class Runtime:
+    ai_name: str
+    user_name: str
+    persona_block: str
+    model_label: str
+    call: Callable[[str], Awaitable[str]]
+
+
+def _worldbook_persona(wb: dict) -> tuple[str, str, str]:
+    user_name = wb.get("user_name", "用户")
+    ai_name = wb.get("ai_name", "AI")
+    block = ""
+    if wb.get("ai_persona"):
+        block += f"[{ai_name}的人设]\n{wb['ai_persona']}\n\n"
+    if wb.get("user_persona"):
+        block += f"[{user_name}的人设]\n{wb['user_persona']}\n\n"
+    return ai_name, user_name, block
+
+
+async def _river_active_model() -> str:
+    from config import DEFAULT_MODEL
+
+    try:
+        from memory import _get_active_model_and_conv
+
+        model_key, _ = await _get_active_model_and_conv()
+        return model_key or DEFAULT_MODEL
+    except Exception:
+        return DEFAULT_MODEL
+
+
+async def river_runtime(*, model_key: str | None = None, ai_name: str | None = None,
+                        user_name: str | None = None, persona_block: str | None = None) -> Runtime:
+    from config import DEFAULT_MODEL, load_worldbook
+
+    if ai_name is None or user_name is None or persona_block is None:
+        wb_ai, wb_user, wb_block = _worldbook_persona(load_worldbook())
+        ai_name = wb_ai if ai_name is None else ai_name
+        user_name = wb_user if user_name is None else user_name
+        persona_block = wb_block if persona_block is None else persona_block
+    chosen = model_key or await _river_active_model() or DEFAULT_MODEL
+
+    async def call(prompt: str) -> str:
+        from ai_providers import simple_ai_call
+
+        return await simple_ai_call([{"role": "user", "content": prompt}], chosen, trace_label=RIVER.trace_label)
+
+    return Runtime(ai_name, user_name, persona_block, chosen, call)
+
+
+def _nebula_model_label() -> str:
+    from chatroom import load_chatroom_config
+
+    return (load_chatroom_config().get("connor_model") or "Codex").strip() or "Codex"
+
+
+async def nebula_runtime() -> Runtime:
+    from chatroom import _read_connor_persona, get_chatroom_names
+    from config import load_worldbook
+
+    user_name, _primary_name, lumi_name = get_chatroom_names()
+    block = ""
+    persona = _read_connor_persona()
+    if persona:
+        block += f"[{lumi_name}的人设]\n{persona}\n\n"
+    wb = load_worldbook()
+    if wb.get("user_persona"):
+        block += f"[{user_name}的信息]\n{wb['user_persona']}\n\n"
+
+    async def call(prompt: str) -> str:
+        from chatroom import simple_connor_cli_call
+
+        # model_key=None：调用时再读全局默认线路，与 Lumi 的记忆整理走同一条调用链。
+        return await simple_connor_cli_call(
+            prompt, None, trace_label=NEBULA.trace_label, include_device_context=False,
+        ) or ""
+
+    return Runtime(lumi_name, user_name, block, _nebula_model_label(), call)
+
+
+async def runtime_for(work: NarrativeWork) -> Runtime:
+    return await (river_runtime() if work.id == RIVER.id else nebula_runtime())
+
+
+async def digest_anchor(db, work: NarrativeWork) -> float:
+    """记忆整理已经推进到的位置；叙事只评估已经整理过的原文。"""
+    if work.id == RIVER.id:
+        from config import load_digest_anchor
+
+        return float(load_digest_anchor() or 0)
+    try:
+        row = await (await db.execute(
+            "SELECT anchor_ts FROM chatroom_digest_anchors WHERE room_id=?", (NEBULA_ANCHOR_KEY,)
+        )).fetchone()
+    except Exception:
+        return 0.0
+    return float(row[0]) if row else 0.0

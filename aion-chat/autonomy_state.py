@@ -34,6 +34,7 @@ ACTION_IDS = (
     "memory_browse",
     "room_visit",
     "river_browse",
+    "nebula_browse",
     "album_browse",
     "web_roam",
     "xhs_roam",
@@ -46,8 +47,11 @@ ACTION_IDS = (
     "agent_delegation",
 )
 DEFAULT_OFF_ACTIONS = {"album_browse", "board_check", "board_visit", "billiards_play", "study_visit", "agent_delegation"}
+# 翻看自己的书：每位作者只翻自己那一部（narrative/works.py）。
+BOOK_ACTIONS = {"river_browse": "river", "nebula_browse": "nebula"}
 ACTOR_ONLY_ACTIONS: dict[str, tuple[str, ...]] = {
-    "river_browse": ("aion",),
+    "river_browse": (residents.PRIMARY,),
+    "nebula_browse": (residents.COMPANION,),
 }
 
 

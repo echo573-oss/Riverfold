@@ -598,7 +598,8 @@ class AionsHomeFutureLettersHost:
 
     # ── 《河》可选只读探索实现（仅 actor == "aion" 且存在 river_chapters 时可用） ──
     async def _river_list_catalog(self, args: dict[str, Any]) -> dict[str, Any]:
-        from river_navigation import merge_navigation_additions, read_local_navigation
+        from narrative import store as narrative_store
+        from narrative.works import RIVER
 
         vol_filter = str(args.get("volume") or "").strip().lower()
         theme_filter = str(args.get("theme") or "").strip().lower()
@@ -624,11 +625,8 @@ class AionsHomeFutureLettersHost:
             )).fetchall()
 
             try:
-                base_nav = await read_local_navigation()
-                has_add = await (await db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='river_navigation_additions' LIMIT 1"
-                )).fetchone()
-                nav = await merge_navigation_additions(db, base_nav) if has_add else base_nav
+                nav = await narrative_store.navigation(db, RIVER)
+                await db.commit()
             except Exception:
                 nav = {"volumes": [], "themes": []}
 
@@ -729,7 +727,8 @@ class AionsHomeFutureLettersHost:
         return _decode(row) if row else None
 
     async def _river_read_chapter(self, args: dict[str, Any]) -> dict[str, Any]:
-        from river_navigation import merge_navigation_additions, read_local_navigation
+        from narrative import store as narrative_store
+        from narrative.works import RIVER
         from routes.river import _linked_memories, _resolve_source_links
 
         include_narrative = bool(args.get("include_narrative", True))
@@ -750,11 +749,8 @@ class AionsHomeFutureLettersHost:
             skey = str(ch.get("source_key") or "").upper()
             if skey:
                 try:
-                    base_nav = await read_local_navigation()
-                    has_add = await (await db.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='river_navigation_additions' LIMIT 1"
-                    )).fetchone()
-                    nav = await merge_navigation_additions(db, base_nav) if has_add else base_nav
+                    nav = await narrative_store.navigation(db, RIVER)
+                    await db.commit()
                     for theme in nav.get("themes") or []:
                         keys = [str(e.get("key") or "").upper() for e in theme.get("entries") or []]
                         if skey in keys:

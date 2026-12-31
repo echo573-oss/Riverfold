@@ -22,6 +22,7 @@ ACTION_NAMES = {
     "room_visit": "回房间",
     "diary_browse": "翻旧日记",
     "river_browse": "读《河》",
+    "nebula_browse": "读《记忆星云》",
     "album_browse": "翻相册",
     "web_roam": "上网冲浪",
     "wish_pool": "看许愿池",

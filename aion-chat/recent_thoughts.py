@@ -49,6 +49,7 @@ _ACTION_LABELS = {
     "study_visit": "书房阅读",
     "album_browse": "翻看相册",
     "river_browse": "重读《河》",
+    "nebula_browse": "重读《记忆星云》",
     "memory_browse": "翻看记忆",
     "home_dynamics": "家庭动态",
     "wish_pool": "许愿池",
