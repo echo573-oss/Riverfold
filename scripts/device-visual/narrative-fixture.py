@@ -3,6 +3,7 @@
     python scripts/device-visual/narrative-fixture.py [--port 18747]
 
 页面：/river（岚的《河》）、/memory-nebula（Lumi 的书卷）、/memory-nebula/sky（星空）。
+真机：验收包连 http://127.0.0.1:<port>/memory-nebula，会经 /chat 外壳打开。
 """
 import argparse
 import asyncio
@@ -137,6 +138,11 @@ def build_app() -> FastAPI:
     @app.get("/river")
     def river_page():
         return FileResponse(home / "static" / "river.html")
+
+    # 验收包一律经聊天外壳 /chat?page=... 打开子页，真机验收需要这层外壳。
+    @app.get("/chat")
+    def chat_shell():
+        return FileResponse(home / "static" / "chat.html")
 
     return app
 
