@@ -393,114 +393,122 @@ class StewardLifeMemoryTests(_DirectCase):
         self.assertEqual(len(diary_files), 1)
         self.assertIn("厨房净水器滤芯", diary_files[0].read_text(encoding="utf-8"))
 
-    async def test_dedupe_in_batch_and_cross_batch_with_existing_context(self):
-        # 1) 同批内：正文仅标点差异时合并来源；同来源同标题不重复拆分；同来源不同事项保留两张。
-        batch = [
-            {"message_id": "m0", "source_ts": 100.0, "content": "第一条"},
-            {"message_id": "m1", "source_ts": 200.0, "content": "第二条"},
-        ]
-        parsed = life._parse_cards({"cards": [
-            {
-                "title": "更换滤芯",
-                "category": "事务记录",
-                "content": "2026-12-20 更换厨房净水器滤芯，花费320元。",
-                "scenarios": "净水器、滤芯",
-                "sources": [0],
-            },
-            {
-                "title": "更换滤芯",
-                "category": "事务记录",
-                "content": "2026-12-20 更换厨房净水器滤芯，花费 320 元",
-                "scenarios": "换芯",
-                "sources": [1],
-            },
-            {
-                "title": "冬游保暖",
-                "category": "事务记录",
-                "content": "2026-12-20 在动物园冻僵了手。",
-                "scenarios": "动物园",
-                "sources": [0],
-            },
-            {
-                "title": "冬游保暖",
-                "category": "生活经验",
-                "content": "2026-12-20 冬天在动物园冻僵了手，以后寒冷天气长时间户外要带保暖手套。",
-                "scenarios": "冬季户外、保暖",
-                "sources": [0],
-            },
-            {
-                "title": "安静房间偏好",
-                "category": "个人偏好",
-                "content": "住酒店偏好安静远离电梯的房间。",
-                "scenarios": "订酒店、住宿",
-                "sources": [0],
-            },
-        ]}, batch)
-        self.assertEqual(len(parsed), 3)
-        by_title = {item["title"]: item for item in parsed}
-        self.assertEqual([s["message_id"] for s in by_title["更换滤芯"]["sources"]], ["m0", "m1"])
-        self.assertEqual(by_title["冬游保暖"]["category"], "生活经验")
-        self.assertEqual(by_title["安静房间偏好"]["category"], "个人偏好")
+    async def test_only_source_consumption_is_idempotent(self):
+        first = "2026-12-20 更换滤芯 RO-400，花费32.5元。"
+        facts = [first, first, first.replace("32.5", "325"), first.replace("32.5", "-32.5"),
+                 first.replace("RO-400", "RO400"), first.replace("12-20", "12-21")]
+        await self.send(self.man, "；".join(facts), record_only=True)
+        cards = [dict(CARD, title="换滤芯", category="事务记录", content=text, sources=[0]) for text in facts]
+        await self.extract(cards)
+        self.assertCountEqual([item["content"] for item in await self.get_items()], facts)
+        await self.send(self.man, "另一次陈述", record_only=True)
+        model = await self.extract(cards[:1])
+        prompt = model.call_args.args[0]
+        self.assertNotIn("已有记忆卡", prompt)
+        self.assertNotIn(first, prompt)
+        self.assertIn("另一次陈述", prompt)
+        items = await self.get_items()
+        self.assertCountEqual([item["content"] for item in items], facts + [first])
+        sources = [(await library.detail(self.man, item["id"]))["sources"] for item in items]
+        self.assertEqual(sorted(len(rows) for rows in sources), [1] * 7)
+        first_msg, second_msg = await self.messages(self.man)
+        self.assertCountEqual([rows[0]["id"] for rows in sources], [first_msg[0]] * 6 + [second_msg[0]])
+        hits = await life.recall(MAN, self.man, "滤芯", lookup=True)
+        self.assertCountEqual([item["content"] for item in hits], facts + [first])
+        (await self.extract(cards)).assert_not_awaited()
 
-        # 2) 跨批防重：下一批提示词携带本房有效卡（不含别房或已失效卡），且落库时跳过重复正文。
-        room2 = (await self.open_dm(MAN))["id"]
-        await self.send(self.man, "今天换了厨房净水器滤芯，型号 RO-400，花了 320 元。", record_only=True)
-        await self.send(self.man, "今天买了一把折叠伞，准备退掉。", record_only=True)
-        await self.send(room2, "在二号窗口交了物业费 1800 元。", record_only=True)
-        first_card = {
-            "title": "更换厨房净水器滤芯",
-            "category": "事务记录",
-            "content": "2026-12-20 更换厨房净水器滤芯，型号 RO-400，花费 320 元。",
-            "scenarios": "净水器、滤芯",
-            "sources": [0],
-        }
-        cold_card = {
-            "title": "购买折叠伞",
-            "category": "事务记录",
-            "content": "2026-12-20 购买折叠伞一把。",
-            "scenarios": "折叠伞",
-            "sources": [1],
-        }
-        room2_card = {
-            "title": "缴纳物业费",
-            "category": "事务记录",
-            "content": "2026-12-20 在二号窗口缴纳物业费 1800 元。",
-            "scenarios": "物业费",
-            "sources": [0],
-        }
-        with patch.object(resident_memory, "get_embedding", AsyncMock(return_value=[1.0, 0.0])):
-            await self.extract([dict(first_card), dict(cold_card)])
-            await self.extract([dict(room2_card)])
-        # 删除第二条原消息使其关联卡失效，确认已失效卡不会作为防重参考送入下一批。
-        second_msg_id = (await self.messages(self.man))[1][0]
-        await rooms.delete_message(second_msg_id)
-
-        await self.send(self.man, "昨天换完净水器滤芯后水味淡多了；另外今天交了水费 120 元。", record_only=True)
-        dup_and_new = [
-            {
-                "title": "重复滤芯记录",
-                "category": "事务记录",
-                "content": "2026-12-20 更换厨房净水器滤芯，型号RO-400，花费320元",
-                "scenarios": "净水器",
-                "sources": [0],
-            },
-            {
-                "title": "缴纳水费",
-                "category": "事务记录",
-                "content": "2026-12-21 缴纳水费 120 元。",
-                "scenarios": "水费、缴费",
-                "sources": [0],
-            },
-        ]
-        with patch.object(resident_memory, "get_embedding", AsyncMock(return_value=[1.0, 0.0])):
-            model2 = await self.extract(dup_and_new)
-        prompt2 = model2.call_args.args[0]
-        self.assertIn("已有记忆卡（仅防重参考，不是来源）", prompt2)
-        self.assertIn("更换厨房净水器滤芯", prompt2)
-        self.assertNotIn("购买折叠伞", prompt2)
-        self.assertNotIn("二号窗口缴纳物业费", prompt2)
-
-        active_items = [item for item in await self.get_items() if item["valid"]]
-        self.assertEqual([item["title"] for item in active_items], ["缴纳水费", "更换厨房净水器滤芯"])
-        # 重复卡被跳过后，该批任务仍标记为 done，不反复重跑。
+    async def test_long_input_full_retry_without_partial_commit(self):
+        text = "甲" * 50 + "中间保修编号AB-12。" + "乙" * 50
+        await self.send(self.man, text, record_only=True)
+        self.enterContext(patch.object(life, "INPUT_CHARS", 40))
+        result = {"cards": [dict(CARD, sources=[0])]}
+        with patch.object(life_diary, "_call_model", AsyncMock(side_effect=[result, ValueError()])):
+            await life.run_due()
+        self.assertFalse(await self.get_items())
+        async with self.connect() as db:
+            await db.execute("UPDATE life_diary_jobs SET next_attempt_at=0 WHERE scope=?", (life.PREFIX + MAN,))
+            await db.commit()
+        model = await self.extract(result["cards"])
+        parts = [json.loads(call.args[0].split("主人消息：\n")[-1])[0]["主人原话"] for call in model.await_args_list]
+        self.assertEqual("".join(parts), text)
+        self.assertTrue(all(len(part) <= 40 for part in parts))
+        self.assertEqual(len(await self.get_items()), len(parts))
         (await self.extract([])).assert_not_awaited()
+
+    async def test_model_lookup_through_direct_stream(self):
+        await self.send(self.man, "多笔维修", record_only=True)
+        cards = [dict(CARD, sources=[0], content="维修费" + "甲" * 1180 + f"尾款{i}元") for i in range(6)]
+        with patch.object(resident_memory, "get_embedding", AsyncMock(return_value=[1., 0.])):
+            await self.extract(cards)
+        with patch.object(chatroom, "get_embedding", AsyncMock(return_value=[0., 1.])):
+            self.assertFalse(await life.recall(MAN, self.man, "晚上好"))
+        self.script[MAN] = "回查生活记忆：维修费|尾款"
+        with patch.object(chatroom, "get_embedding", AsyncMock(return_value=[1., 0.])):
+            await self.send(self.man, "逐笔回查维修开销")
+        turns = [call["prompt"] for call in self.calls if call["actor"] == MAN]
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(sum(card["content"] in turns[0] for card in cards), 4)
+        for card in cards:
+            self.assertEqual(turns[1].count(card["content"]), 1)
+        self.assertNotIn("回查生活记忆：", str(await self.messages(self.man)))
+
+    async def test_lookup_revoked_source_and_window_isolation(self):
+        await self.collect()
+        await self.extract([dict(CARD)])
+        other = (await self.open_dm(MAN))["id"]
+        self.assertFalse(await life.recall(MAN, other, "手套", lookup=True))
+        source = (await self.messages(self.man))[0][0]
+        prior = await life.recall(MAN, self.man, "手套", lookup=True)
+        self.assertEqual(len(prior), 1)
+        calls = []
+
+        async def generate(history):
+            calls.append(history)
+            if len(calls) == 1:
+                await rooms.delete_message(source)
+                yield "回查生活"
+                yield "记忆：手套"
+            else:
+                yield "资料不足"
+
+        output = [chunk async for chunk in life.stream_with_lookup(
+            life.card_blocks(prior, 6000), MAN, self.man, "", generate)]
+        self.assertEqual(output, ["资料不足"])
+        self.assertNotIn(CARD["content"], str(calls[1]))
+
+    async def test_long_lookup_never_saved_as_reply(self):
+        self.script[MAN] = "回查生活记忆：" + "内部检索词" * 150
+        await self.send(self.man, "查一下过去的开销")
+        turns = [call["prompt"] for call in self.calls if call["actor"] == MAN]
+        self.assertEqual(len(turns), 2)
+        self.assertIn("检索请求过长", turns[1])
+        self.assertNotIn("内部检索词", turns[1])
+        self.assertNotIn("回查生活记忆", str(await self.messages(self.man)))
+
+        async def repeated(history):
+            yield "回查生活"
+            yield "记忆:" + "内部检索词" * 150
+
+        output = [c async for c in life.stream_with_lookup([], MAN, self.man, "", repeated)]
+        self.assertEqual(output, ["这次没能完成回查，请稍后重试。"])
+
+    async def test_lookup_database_error_keeps_other_results(self):
+        await self.collect()
+        await self.extract([dict(CARD)])
+        original = life.recall
+
+        async def search(actor, room, query, **kwargs):
+            if query == "维修费":
+                raise life.aiosqlite.OperationalError("database is locked")
+            return await original(actor, room, query, **kwargs)
+
+        self.script[MAN] = "回查生活记忆：维修费|手套"
+        with patch.object(life, "recall", search):
+            await self.send(self.man, "帮我回查两件事")
+        turns = [call["prompt"] for call in self.calls if call["actor"] == MAN]
+        self.assertEqual(len(turns), 2)
+        self.assertNotIn(CARD["content"], turns[0])
+        self.assertIn(CARD["content"], turns[1])
+        self.assertIn("结果可能不全", turns[1])
+        self.assertNotIn("database is locked", turns[1])
+        self.assertEqual((await self.messages(self.man))[-1][1], MAN)

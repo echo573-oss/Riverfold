@@ -210,21 +210,6 @@ async def fetch_steward_life_cards(db, actor: str, room_id: str, *,
     return await (await db.execute(f"SELECT {_LIFE_COLUMNS} {_LIFE_FROM}{clause}", params)).fetchall()
 
 
-async def active_steward_life_cards(db, actor: str, room_id: str, *, limit: int | None = None) -> list:
-    """按最近发生倒序返回本房有效生活记忆卡，供提炼防重参考与落库去重。"""
-    params: list = [room_id, steward_life_scope(actor, room_id)]
-    limit_sql = ""
-    if limit is not None:
-        limit_sql = " LIMIT ?"
-        params.append(limit)
-    db.row_factory = aiosqlite.Row
-    return await (await db.execute(
-        f"SELECT {_LIFE_COLUMNS} {_LIFE_FROM} AND m.archive_state='active' "
-        f"ORDER BY m.source_end_ts DESC, m.id DESC{limit_sql}",
-        params,
-    )).fetchall()
-
-
 async def edit_steward_life_card(db, row, actor, room_id, *, title, content, scenarios):
     """调用方在同一写事务核过版本。正文变动时立即丢掉旧向量，走共享补算。"""
     mid = row["id"]

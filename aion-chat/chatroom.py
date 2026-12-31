@@ -633,7 +633,7 @@ async def recall_chatroom_memories(
 
 async def _recall_chatroom_memories(
     query_text: str, scope: str, query_keywords: list[str] | None, top_k: int,
-    threshold: float, min_results: int, *, recall_trace, budget: RecallBudget,
+    threshold: float, min_results: int, *, recall_trace, budget: RecallBudget, life_lookup=False,
 ) -> list[dict]:
     if recall_trace is not None:
         if scope == "connor" and recall_trace.store == "chatroom":
@@ -758,6 +758,11 @@ async def _recall_chatroom_memories(
         recall_trace=recall_trace,
         check_deadline=budget.check,
     )
+    if scope.startswith(memory_store.STEWARD_LIFE_PREFIX):
+        # 生活卡只排名，不按正文重合度折叠。主动查账不能用最高分落差淘汰多笔相近记录。
+        if life_lookup:
+            return [m for m in all_scored if m["score"] >= threshold or m["lexical_score"] >= 0.45][:top_k]
+        return passed[:top_k]
     matched = dedupe_memories(
         passed, recall_trace=recall_trace, check_deadline=budget.check,
     )[:top_k]
@@ -2240,29 +2245,13 @@ async def scene_group_context(
     )
     memory_blocks = []
     if steward_turn and scene == scenes.DIRECT and not anon_active:
-        from steward_life_memory import recall as recall_life_memory
-        chars_left = 2200
+        from steward_life_memory import card_blocks, recall as recall_life_memory
+        chars_left = 6000
         try:
             life_cards = await recall_life_memory(actor, room_id, query_text or latest_user_text)
         except aiosqlite.Error:
             life_cards = []
-        for card in life_cards:
-            date = time.strftime("%Y-%m-%d", time.localtime(card["source_end_ts"]))
-            category = str(card.get("category") or "").strip()
-            if category == "事务记录":
-                header = f"[管家生活记忆 · 事务记录 · 记录于 {date}]"
-                note = ("以上为已发生的历史事务记录，回查时可直接据此回答（正文写明发生日期时以正文为准）；"
-                        "如涉及后续变更或当前状态，以更新记录为准，勿与未执行计划混淆。")
-            else:
-                header = f"[管家生活记忆 · {category} · {date}]" if category else f"[管家生活记忆 · {date}]"
-                note = "仅在确实适用时参考；条件不明则给条件性建议，不把历史体验当作当前事实。"
-            block = context_message(CTX_MEMORY, f"{header}\n{card['content']}\n{note}")
-            if len(block["content"]) > chars_left:
-                continue
-            chars_left -= len(block["content"])
-            block["_steward_life_card"] = {key: card[key] for key in
-                ("id", "revision", "scope", "room_id", "source_message_ids", "source_start_ts", "source_end_ts")}
-            memory_blocks.append(block)
+        memory_blocks.extend(card_blocks(life_cards, chars_left))
     # 生活卡只概括个别经历，不参与整章覆盖判定。近期原文仍由目录按本房消息边界去重。
     if toc_refresh_out is not None:
         toc_refresh_out.clear()
