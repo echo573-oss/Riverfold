@@ -475,3 +475,40 @@ class StewardLifeMemoryTests(_DirectCase):
             life.card_blocks(prior, 6000), MAN, self.man, "", generate)]
         self.assertEqual(output, ["资料不足"])
         self.assertNotIn(CARD["content"], str(calls[1]))
+
+    async def test_long_lookup_never_saved_as_reply(self):
+        self.script[MAN] = "回查生活记忆：" + "内部检索词" * 150
+        await self.send(self.man, "查一下过去的开销")
+        turns = [call["prompt"] for call in self.calls if call["actor"] == MAN]
+        self.assertEqual(len(turns), 2)
+        self.assertIn("检索请求过长", turns[1])
+        self.assertNotIn("内部检索词", turns[1])
+        self.assertNotIn("回查生活记忆", str(await self.messages(self.man)))
+
+        async def repeated(history):
+            yield "回查生活"
+            yield "记忆:" + "内部检索词" * 150
+
+        output = [c async for c in life.stream_with_lookup([], MAN, self.man, "", repeated)]
+        self.assertEqual(output, ["这次没能完成回查，请稍后重试。"])
+
+    async def test_lookup_database_error_keeps_other_results(self):
+        await self.collect()
+        await self.extract([dict(CARD)])
+        original = life.recall
+
+        async def search(actor, room, query, **kwargs):
+            if query == "维修费":
+                raise life.aiosqlite.OperationalError("database is locked")
+            return await original(actor, room, query, **kwargs)
+
+        self.script[MAN] = "回查生活记忆：维修费|手套"
+        with patch.object(life, "recall", search):
+            await self.send(self.man, "帮我回查两件事")
+        turns = [call["prompt"] for call in self.calls if call["actor"] == MAN]
+        self.assertEqual(len(turns), 2)
+        self.assertNotIn(CARD["content"], turns[0])
+        self.assertIn(CARD["content"], turns[1])
+        self.assertIn("结果可能不全", turns[1])
+        self.assertNotIn("database is locked", turns[1])
+        self.assertEqual((await self.messages(self.man))[-1][1], MAN)
