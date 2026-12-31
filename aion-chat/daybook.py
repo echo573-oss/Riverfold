@@ -10,7 +10,7 @@ FIELDS = (*fmt.ALLOWED_FIELDS, *fmt.WRITABLE_BLOCKS)
 SINGLE_LINE_FIELDS = (*fmt.ALLOWED_FIELDS, '完成')
 PERIOD_MAX_SPAN_DAYS = 14
 PERIOD = re.compile(r' <!-- period:(start|end):(\d{4}-\d\d-\d\d) -->')
-SOURCE = re.compile(r' <!-- source:[^<>\r\n]+ -->$')
+SOURCE = re.compile(r' <!-- source:([^<>\r\n]+) -->$')
 
 
 def normalize_items(key, items):
@@ -176,7 +176,13 @@ def period_mark(fact, sent):
     return f' <!-- period:{event}:{day} -->'
 
 
-def read_range(start, end, root, steward_root, *, calendar=True):
+def transaction_lines(path):
+    for line in path.read_text('utf8').splitlines():
+        if line.startswith('> ') and (source := SOURCE.search(line)):
+            yield source[1], line[2:source.start()]
+
+
+def read_range(start, end, root, steward_root, *, calendar=True, originals=None):
     result = {}
     pattern = f'{start[:7]}/{start}.md' if start == end else '????-??/????-??-??.md'
     for path in root.glob(pattern):
@@ -190,16 +196,17 @@ def read_range(start, end, root, steward_root, *, calendar=True):
     for path in steward_root.glob(pattern):
         if not path.resolve().is_relative_to(steward_root.resolve()):
             continue
-        for line in path.read_text('utf8').splitlines():
-            if not line.startswith('> ') or not SOURCE.search(line):
-                continue
-            fact = SOURCE.sub('', line[2:])
+        for message_id, fact in transaction_lines(path):
             marker = PERIOD.search(fact)
             if marker and marker.end() == len(fact) and period_mark(fact[:marker.start()], path.stem) == marker[0]:
                 events.add((marker[2], marker[1]))
                 fact = fact[:marker.start()]
             if start <= path.stem <= end:
-                result.setdefault(path.stem, {}).setdefault('facts', []).append(fact)
+                entry = result.setdefault(path.stem, {})
+                facts = entry.setdefault('facts', [])
+                if originals and message_id in originals:
+                    entry.setdefault('originals', {})[str(len(facts))] = originals[message_id]
+                facts.append(fact)
     opened = None
     for day, event in sorted(events, key=lambda pair: (pair[0], pair[1] == 'end')):
         if event == 'start':

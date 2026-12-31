@@ -4104,10 +4104,11 @@ async def chatroom_upload(file: UploadFile = File(...)):
         except ValueError as exc:
             return {"error": str(exc)}
         day_dir = _cr_upload_dir()
-        fname = f"{int(time.time()*1000)}{spec.ext}"
+        fname = f"{time.time_ns()}{spec.ext}"
         fpath = day_dir / fname
-        fpath.write_bytes(content)
-        url = f"/cr-uploads/{date.today().isoformat()}/{fname}"
+        with fpath.open("xb") as stream:
+            stream.write(content)
+        url = f"/cr-uploads/{day_dir.name}/{fname}"
         return build_document_metadata(
             url=url,
             name=file.filename or fname,
@@ -4125,10 +4126,11 @@ async def chatroom_upload(file: UploadFile = File(...)):
     if len(content) > 100 * 1024 * 1024:
         return {"error": "文件太大，最大 100MB"}
     day_dir = _cr_upload_dir()
-    fname = f"{int(time.time()*1000)}{ext}"
+    fname = f"{time.time_ns()}{ext}"
     fpath = day_dir / fname
-    fpath.write_bytes(content)
-    url = f"/cr-uploads/{date.today().isoformat()}/{fname}"
+    with fpath.open("xb") as stream:
+        stream.write(content)
+    url = f"/cr-uploads/{day_dir.name}/{fname}"
     return {"url": url, "type": file.content_type, "name": file.filename}
 
 
@@ -5312,7 +5314,7 @@ async def _save_msg(
             if steward_entry:
                 if sender != "user" or not steward.designated(await scenes.roster(db, room_id)):
                     raise scenes.RosterChanged()
-                await steward.enqueue(db, msg)
+                await steward.enqueue(db, msg, record_only=record_only)
             if retry_inputs is not None:
                 await db.execute('INSERT INTO chatroom_image_retries(message_id,snapshot) VALUES (?,?)',
                                  (msg_id, retry_inputs))

@@ -113,3 +113,5 @@ form button[aria-pressed="true"]::before{content:"✓ "}
 #inks button::before{content:"";width:.86em;height:.86em;border-radius:50%;background:var(--ink-light)}
 :root[data-theme="dark"] #inks button::before{background:var(--ink-dark)}
 #inks [aria-pressed="true"]::before{outline:1px solid var(--rubric);outline-offset:3px}
+
+article p a{margin-inline-start:.6em;color:var(--rubric);white-space:nowrap;text-underline-offset:.2em}

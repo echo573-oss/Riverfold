@@ -131,7 +131,14 @@
     }
     if (days[key]?.facts?.length) {
       const box=section(article,'管家事务');
-      days[key].facts.forEach(item=>node(box,'p',item));
+      days[key].facts.forEach((item,index)=>{
+        const line=node(box,'p',item);
+        const links=days[key].originals?.[index] || [];
+        links.forEach((url,i)=>{
+          const link=node(line,'a',links.length===1?'查看原件':'原件 '+(i+1));
+          link.href=url;
+        });
+      });
     }
     const tools=node(article,'div',null,'status');
     const actions=node(tools,'div',null,'day-actions');

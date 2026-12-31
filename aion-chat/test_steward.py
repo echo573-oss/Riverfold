@@ -22,6 +22,125 @@ class StewardTests(_DirectCase):
         self.enterContext(patch.object(life_diary, "_daily_moment", return_value=(0, 0)))
         await life_diary.ensure_schema()
 
+    async def upload_receipt(self, height=400):
+        from io import BytesIO
+        from PIL import Image
+        from starlette.datastructures import UploadFile, Headers
+        from routes import chatroom
+        import config
+
+        root = self.tmp_root / "connor_uploads"
+        self.enterContext(patch.object(config, "CODEX_UPLOADS_DIR", root))
+        self.enterContext(patch.object(chatroom, "CODEX_UPLOADS_DIR", root))
+        data = BytesIO()
+        Image.new("RGB", (320, height), "white").save(data, "PNG")
+        data.seek(0)
+        uploaded = await chatroom.chatroom_upload(UploadFile(
+            data, filename="sample.png", headers=Headers({"content-type": "image/png"})))
+        url = uploaded["url"]
+        self.assertEqual(steward.receipts.original(url).read_bytes(), data.getvalue())
+        return url
+
+    async def test_receipt_lookup_and_restore(self):
+        import json
+        import sqlite3
+        import backup_service
+        from scripts import restore_backup
+        from routes.life_diary import pages
+        from routes import chatroom
+
+        first = await self.upload_receipt(5200)
+        second = await self.upload_receipt()
+        await self.send(self.man, "留存宽带发票", record_only=True, attachments=[first])
+        mid = (await self.messages(self.man))[0][0]
+        prior = datetime.now() - timedelta(days=400)
+        async with self.connect() as db:
+            await db.execute("UPDATE life_diary_jobs SET source_ts=? WHERE message_id=?", (prior.timestamp(), mid))
+            await db.commit()
+        await self.send(self.man, "这次宽带也续费了", attachments=[second])
+        with patch("memory._call_sentinel_vision", AsyncMock(side_effect=[
+                "青山通信", "单号 QW805231", "原价400 优惠80 实付320", "实付320"])) as vision:
+            await self.batch([dict(i=0, fact="宽带续费", archive=[1]), dict(i=1, fact="宽带续费", archive=[1])])
+        self.assertEqual(vision.await_count, 4)
+        data = await pages(prior.date(), prior.date())
+        self.assertEqual(data["days"][prior.date().isoformat()]["originals"], {"0": [first]})
+        await self.send(self.man, "晚上好")
+        self.assertNotIn("QW805231", self.call(MAN)["prompt"])
+        self.script[MAN] = "回查生活记忆：宽带续费"
+        await self.send(self.man, "上次宽带实际花了多少钱，找一下发票")
+        prompt = self.call(MAN)["prompt"]
+        for text in [first, second, "青山通信", "QW805231", "优惠80", prior.date().isoformat()]:
+            self.assertIn(text, prompt)
+        self.assertEqual(prompt.count("实付320"), 2)
+        self.assertFalse(await steward.receipts.lookup(MAN, self.che, ["宽带"], 10))
+        self.assertEqual(len(await steward.receipts.lookup(MAN, self.man, ["QW805231"], 10)), 1)
+
+        snapshot = backup_service.create_snapshot(source_db=self.db_path, backup_dir=self.tmp_root / "backups")
+        self.assertTrue(snapshot.ok, snapshot.error)
+        target = self.tmp_root / "restored"
+        restore_backup.extract_bundle(snapshot.path, target)
+        with sqlite3.connect(target / "chat.db") as db:
+            raw, = db.execute("SELECT model_output FROM life_diary_jobs WHERE source_id=?", ("steward:" + mid,)).fetchone()
+        db.close()
+        record, = json.loads(raw)["receipts"]
+        self.assertIn("QW805231", record["text"])
+        self.assertEqual((target / "connor_uploads" / record["url"].split("/", 2)[2]).read_bytes(),
+                         steward.receipts.original(first).read_bytes())
+        await chatroom.delete_message(mid)
+        self.assertFalse(await steward.receipts.lookup(MAN, self.man, ["QW805231"], 10))
+        self.assertNotIn("originals", (await pages(prior.date(), prior.date()))["days"][prior.date().isoformat()])
+
+    async def test_receipt_only_partial_failure_and_edit(self):
+        from routes import chatroom
+        url = await self.upload_receipt(5200)
+        await self.send(self.man, "", record_only=True, attachments=[url])
+        mid = (await self.messages(self.man))[0][0]
+        with patch("memory._call_sentinel_vision", AsyncMock(side_effect=["单号 Z987", TimeoutError(), "退款80"])):
+            await self.batch([dict(i=0, fact="")])
+        hit, = await steward.receipts.lookup(MAN, self.man, ["Z987"], 10)
+        for value in [url, "未完整识别", "第2段：[未识别]", "退款80"]:
+            self.assertIn(value, hit)
+        await chatroom.update_message(mid, chatroom.MsgUpdate(content="补存维修收据", original=""))
+        self.assertFalse(await steward.receipts.lookup(MAN, self.man, ["Z987"], 10))
+        with patch("memory._call_sentinel_vision", AsyncMock(side_effect=TimeoutError())):
+            await self.batch([dict(i=0, fact="维修收据", archive=[1])])
+        hit, = await steward.receipts.lookup(MAN, self.man, ["维修"], 10)
+        self.assertIn(url, hit)
+        self.assertIn("未完整识别", hit)
+        self.assertTrue(steward.receipts.original(url).is_file())
+
+    async def test_receipt_selection_retry_does_not_hold_other_jobs(self):
+        from io import BytesIO
+        from starlette.datastructures import UploadFile, Headers
+        from routes import chatroom
+        image = await self.upload_receipt()
+        doc = await chatroom.chatroom_upload(UploadFile(
+            BytesIO("宽带订单 AB7748".encode("gb18030")), filename="order.txt",
+            headers=Headers({"content-type": "text/plain"})))
+        await self.send(self.man, "只保存宽带订单文件", record_only=True, attachments=[image, doc])
+        await self.send(self.man, "今天换了门锁", record_only=True)
+        with patch("memory._call_sentinel_vision", AsyncMock()) as vision:
+            await self.batch([dict(i=0, fact="宽带订单"), dict(i=1, fact="换了门锁")])
+            self.assertTrue(await steward.receipts.lookup(MAN, self.man, ["门锁"], 10))
+            async with self.connect() as db:
+                await db.execute("UPDATE life_diary_jobs SET next_attempt_at=0 WHERE attempts=1")
+                await db.commit()
+            await self.batch([dict(i=0, fact="宽带订单", archive=[2])])
+            vision.assert_not_awaited()
+        hit, = await steward.receipts.lookup(MAN, self.man, ["AB7748"], 10)
+        self.assertIn(doc["url"], hit)
+        self.assertNotIn(image, hit)
+
+    async def test_unrelated_image_not_archived(self):
+        url = await self.upload_receipt()
+        await self.send(self.man, "看看这张风景", attachments=[url])
+        await self.send(self.man, "存一下", record_only=True, attachments=["/cr-uploads/../secret.png"])
+        with patch("memory._call_sentinel_vision", AsyncMock()) as vision:
+            await self.batch([dict(i=0, fact="", archive=[]), dict(i=1, fact="", archive=[1])])
+            vision.assert_not_awaited()
+        self.assertFalse(await steward.receipts.lookup(MAN, self.man, ["凭证"], 10))
+
+
     async def test_record(self):
         cursor = (await self.replay())[-1]['sync_seq']
         with patch("resident_runtime.resident_route", side_effect=AssertionError):
