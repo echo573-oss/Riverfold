@@ -1,5 +1,5 @@
 import {defineConfig} from 'vite';
-// mode=pages：GitHub Pages；mode=home：构建进小家（aion-chat/memory_nebula/static），见 tools/lumi_sky/README.md
+// mode=pages：GitHub Pages；mode=home：构建进小家（aion-chat/memory_nebula/static），见 aion-chat/docs/narrative-books.md
 export default defineConfig(({mode})=>{
   if (mode==='home') return {
     base:'/memory-nebula-assets/',

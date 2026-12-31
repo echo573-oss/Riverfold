@@ -3,4 +3,3 @@ dist/
 .DS_Store
 
 data/
-tools/lumi_sky/__pycache__/
