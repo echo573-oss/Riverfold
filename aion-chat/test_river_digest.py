@@ -870,6 +870,49 @@ class RiverDigestTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("截断", "".join(bodies))
         self.assertNotIn("我写了一封很长的信给你", whole[0])
 
+    async def test_one_source_failing_to_read_stops_the_round_without_moving_progress(self):
+        """群聊那一路读失败时，不能只拿主私聊的消息把进度推过去。"""
+        import sqlite3
+        from narrative import digest as narrative_digest
+        from narrative import sources
+        from narrative.works import RIVER
+        ts = time.time() - 900
+        await self._seed_private_conversation([
+            ("g1", "user", "今晚群里好热闹", ts),
+            ("g2", "assistant", "我也看到了，大家都在聊门牌。", ts + 10),
+        ])
+        async with database.get_db() as db:
+            for key, value in ((narrative_digest.CURSOR_TS, repr(ts - 1)), (narrative_digest.CURSOR_IDS, "[]")):
+                await db.execute("INSERT INTO river_digest_state(key,value,updated_at) VALUES(?,?,?)",
+                                 (key, value, time.time()))
+            await db.commit()
+            before = await narrative_digest.load_cursor(db, RIVER)
+        self.assertEqual((ts - 1, set()), before)
+        real_rows = sources._dict_rows
+
+        async def group_read_fails(db, sql, args):
+            if "chatroom_messages" in sql:
+                raise sqlite3.OperationalError("database disk image is malformed")
+            return await real_rows(db, sql, args)
+
+        model = AsyncMock(return_value=json.dumps({"decision": "skip", "reason": "日常"}))
+        batch = [{"id": "g2", "_source": "private", "_source_id": "private:g2", "role": "assistant",
+                  "content": "我也看到了，大家都在聊门牌。", "created_at": ts + 10}]
+        with patch.object(sources, "_dict_rows", new=group_read_fails), patch("ai_providers.simple_ai_call", new=model):
+            result = await river_digest.maybe_continue_river_from_digest(
+                batch_msgs=batch, created_memories=[], model_key="test-model",
+                ai_name="岚", user_name="知", persona_block="",
+            )
+        self.assertEqual("error", result["decision"])
+        self.assertTrue(result["failed"])
+        self.assertTrue(result["read_failed"])
+        self.assertIsNone(result["pending_left"])
+        model.assert_not_called()
+        async with database.get_db() as db:
+            self.assertEqual(before, await narrative_digest.load_cursor(db, RIVER))
+            runs = (await (await db.execute("SELECT COUNT(*) FROM river_digest_runs")).fetchone())[0]
+        self.assertEqual(0, runs)
+
 
 if __name__ == "__main__":
     unittest.main()

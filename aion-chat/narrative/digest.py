@@ -950,7 +950,15 @@ async def _evaluate_chunk(work: NarrativeWork, rt: runtime_mod.Runtime, chunk: l
     return result
 
 
-def _combine(results: list[dict[str, Any]], work: NarrativeWork, pending_left: int) -> dict[str, Any]:
+def _read_failed(work: NarrativeWork, exc: Exception, results: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """原文读不出来：本轮到此为止，进度停在最后一段成功评估处；还剩多少读不出来，所以不报“已补完”。"""
+    failure = _result("error", ok=False, reason="读取原文失败", run=None,
+                      message=f"{work.book_title}读取原文失败，进度不动，下次再接着评估")
+    print(f"[narrative] {exc}")
+    return {**_combine([*(results or []), failure], work, None), "read_failed": True}
+
+
+def _combine(results: list[dict[str, Any]], work: NarrativeWork, pending_left: int | None) -> dict[str, Any]:
     if not results:
         return _result("skipped", reason="没有可供判断的对话原文", run=None,
                        message=f"{work.book_title}暂无新对话需要评估", pending_left=pending_left)
@@ -977,6 +985,17 @@ async def _run_track(work: NarrativeWork, rt: runtime_mod.Runtime, *, track: Tra
                      max_chunks: int | None, rooms: set[str] | None = None) -> dict[str, Any]:
     """沿一条进度按时间顺序评估连续的原文段；遇到失败立刻停下，进度停在最后一段成功评估处。"""
     results: list[dict[str, Any]] = []
+    try:
+        return await _walk_track(work, rt, results, track=track, upper_ts=upper_ts, batch=batch,
+                                 created_memories=created_memories, mode=mode, max_chunks=max_chunks, rooms=rooms)
+    except sources.SourceReadError as exc:
+        return _read_failed(work, exc, results)
+
+
+async def _walk_track(work: NarrativeWork, rt: runtime_mod.Runtime, results: list[dict[str, Any]], *, track: Track,
+                      upper_ts: float | None, batch: list[dict[str, Any]] | None,
+                      created_memories: list[dict[str, Any]], mode: str, max_chunks: int | None,
+                      rooms: set[str] | None) -> dict[str, Any]:
     while max_chunks is None or len(results) < max_chunks:
         async with store.connect() as db:
             db.row_factory = aiosqlite.Row
@@ -1011,7 +1030,10 @@ async def _run_pending(work: NarrativeWork, rt: runtime_mod.Runtime, *, upper_ts
             db.row_factory = aiosqlite.Row
             await store.ensure_schema(db, work)
             await db.commit()
-            cursor = await load_cursor(db, work)
+            try:
+                cursor = await load_cursor(db, work)
+            except sources.SourceReadError as exc:
+                return _read_failed(work, exc)
             if cursor is None:
                 if not batch:
                     return _result("skipped", reason="还没有续写进度", run=None,
@@ -1033,7 +1055,10 @@ async def continue_from_digest(work: NarrativeWork, rt: runtime_mod.Runtime, *, 
                        message=f"{work.book_title}暂无新对话需要评估")
     upper = max(float(m.get("created_at") or 0) for m in batch_msgs)
     if not forced and not is_capability_enabled(work.capability):
-        await skip_while_disabled(work, upper, batch_msgs)
+        try:
+            await skip_while_disabled(work, upper, batch_msgs)
+        except sources.SourceReadError as exc:
+            return _read_failed(work, exc)
         return _result("skipped", reason="自动续写未开启", run=None, message=f"{work.book_title}自动续写未开启")
     return await _run_pending(work, rt, upper_ts=upper, batch=batch_msgs, created_memories=created_memories,
                               mode="digest")

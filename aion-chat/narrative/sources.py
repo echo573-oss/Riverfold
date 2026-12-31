@@ -81,42 +81,36 @@ async def _fetch_main_and_group(db, work: NarrativeWork, after_ts: float, up_to_
     collected = Batch()
     if await table_exists(db, "messages"):
         where, args = _range_sql("created_at", after_ts, up_to_ts)
-        try:
-            rows = await _dict_rows(
-                db,
-                "SELECT id, conv_id, role, content, attachments, created_at FROM messages "
-                f"WHERE role IN ('user','assistant'){where} ORDER BY created_at {order}, id {order} LIMIT ?",
-                (*args, limit),
-            )
-            _note_truncation(collected, rows, limit, newest)
-            for d in rows:
-                d["_source"] = "private"
-                d["_source_id"] = f"private:{d['id']}"
-                d["content"] = extract_media_transcript(d)
-                collected.append(d)
-        except sqlite3.OperationalError:
-            pass
+        rows = await _dict_rows(
+            db,
+            "SELECT id, conv_id, role, content, attachments, created_at FROM messages "
+            f"WHERE role IN ('user','assistant'){where} ORDER BY created_at {order}, id {order} LIMIT ?",
+            (*args, limit),
+        )
+        _note_truncation(collected, rows, limit, newest)
+        for d in rows:
+            d["_source"] = "private"
+            d["_source_id"] = f"private:{d['id']}"
+            d["content"] = extract_media_transcript(d)
+            collected.append(d)
     if await table_exists(db, "chatroom_messages") and await table_exists(db, "chatroom_rooms"):
         where, args = _range_sql("m.created_at", after_ts, up_to_ts)
-        try:
-            rows = await _dict_rows(
-                db,
-                "SELECT m.id, m.room_id, m.sender, m.content, m.created_at FROM chatroom_messages m "
-                "JOIN chatroom_rooms r ON r.id = m.room_id "
-                f"WHERE {scenes.history_filter(work.actor, scenes.GROUP)} AND m.sender != 'system'{where} "
-                f"ORDER BY m.created_at {order}, m.id {order} LIMIT ?",
-                (*args, limit),
-            )
-            _note_truncation(collected, rows, limit, newest)
-            for d in rows:
-                scenes.require_known_author(d["sender"])
-                d["role"] = "assistant" if residents.is_self(d["sender"], work.actor) else "user"
-                d["_source"] = "group"
-                d["_source_id"] = f"chatroom:{d['id']}"
-                d["attachments"] = None
-                collected.append(d)
-        except sqlite3.OperationalError:
-            pass
+        rows = await _dict_rows(
+            db,
+            "SELECT m.id, m.room_id, m.sender, m.content, m.created_at FROM chatroom_messages m "
+            "JOIN chatroom_rooms r ON r.id = m.room_id "
+            f"WHERE {scenes.history_filter(work.actor, scenes.GROUP)} AND m.sender != 'system'{where} "
+            f"ORDER BY m.created_at {order}, m.id {order} LIMIT ?",
+            (*args, limit),
+        )
+        _note_truncation(collected, rows, limit, newest)
+        for d in rows:
+            scenes.require_known_author(d["sender"])
+            d["role"] = "assistant" if residents.is_self(d["sender"], work.actor) else "user"
+            d["_source"] = "group"
+            d["_source_id"] = f"chatroom:{d['id']}"
+            d["attachments"] = None
+            collected.append(d)
     return collected
 
 
@@ -135,17 +129,14 @@ async def _fetch_own_direct_rooms(db, work: NarrativeWork, after_ts: float, up_t
         args += sorted(rooms)
     cols = {r[1] for r in await (await db.execute("PRAGMA table_info(chatroom_messages)")).fetchall()}
     att_col = "m.attachments" if "attachments" in cols else "NULL AS attachments"
-    try:
-        rows = await _dict_rows(
-            db,
-            f"SELECT m.id, m.room_id, m.sender, m.content, {att_col}, m.created_at FROM chatroom_messages m "
-            "JOIN chatroom_rooms r ON r.id = m.room_id "
-            f"WHERE {mine} AND {scenes.history_filter(work.actor, scenes.DIRECT)} "
-            f"AND m.sender IN (?, ?){where} ORDER BY m.created_at {order}, m.id {order} LIMIT ?",
-            (scenes.OWNER, work.actor, *args, limit),
-        )
-    except sqlite3.OperationalError:
-        return output
+    rows = await _dict_rows(
+        db,
+        f"SELECT m.id, m.room_id, m.sender, m.content, {att_col}, m.created_at FROM chatroom_messages m "
+        "JOIN chatroom_rooms r ON r.id = m.room_id "
+        f"WHERE {mine} AND {scenes.history_filter(work.actor, scenes.DIRECT)} "
+        f"AND m.sender IN (?, ?){where} ORDER BY m.created_at {order}, m.id {order} LIMIT ?",
+        (scenes.OWNER, work.actor, *args, limit),
+    )
     _note_truncation(output, rows, limit, newest)
     for d in rows:
         scenes.require_known_author(d["sender"])
@@ -159,6 +150,18 @@ async def _fetch_own_direct_rooms(db, work: NarrativeWork, after_ts: float, up_t
 
 
 _FETCHERS = {"river": _fetch_main_and_group, "nebula": _fetch_own_direct_rooms}
+
+
+class SourceReadError(RuntimeError):
+    """素材读不出来。不能当成“没有新原文”：调用方应中止本轮，不推进进度、不标记补完。"""
+
+
+async def _fetch(db, work: NarrativeWork, after_ts: float, up_to_ts: float | None, limit: int, newest: bool,
+                 rooms: set[str] | None) -> Batch:
+    try:
+        return await _FETCHERS[work.id](db, work, after_ts, up_to_ts, limit, newest, rooms)
+    except sqlite3.Error as exc:
+        raise SourceReadError(f"{work.book_title}读取原文失败：{exc}") from exc
 
 # 《河》的 digest 批次里还有公开酒局的开席/散场小结等原文，沿用改造前“批次原文也算素材”的口径；
 # 星云只认自己单聊里的原文，批次里的群聊一律不用。
@@ -178,7 +181,7 @@ async def fetch_window(db, work: NarrativeWork, *, after_ts: float, up_to_ts: fl
     """
     size = max(1, int(limit))
     while True:
-        rows = await _FETCHERS[work.id](db, work, float(after_ts or 0), up_to_ts, size, False, rooms)
+        rows = await _fetch(db, work, float(after_ts or 0), up_to_ts, size, False, rooms)
         rows.sort(key=_order_key)
         boundary = rows.truncated_at
         if boundary is None:
@@ -195,7 +198,7 @@ async def fetch_messages(db, work: NarrativeWork, *, after_ts: float, up_to_ts: 
     if not newest:
         rows, _ = await fetch_window(db, work, after_ts=after_ts, up_to_ts=up_to_ts, limit=limit, rooms=rooms)
         return rows
-    rows = await _FETCHERS[work.id](db, work, float(after_ts or 0), up_to_ts, max(1, int(limit)), True, rooms)
+    rows = await _fetch(db, work, float(after_ts or 0), up_to_ts, max(1, int(limit)), True, rooms)
     rows.sort(key=_order_key)
     return list(rows[-max(1, int(limit)):])
 
