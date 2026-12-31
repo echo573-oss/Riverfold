@@ -116,13 +116,16 @@ test('both chat file selectors display local previews and allow removing attachm
     const source = fs.readFileSync(path.join(__dirname, `static/${room ? 'chatroom' : 'chat'}.js`), 'utf8');
     const selector = room ? 'handleChatroomFileSelect' : 'handleFileSelect';
     const remove = room ? 'removeChatroomAttachment' : 'removeAttachment';
-    const functions = [selector, 'renderPreview', remove].map(name => {
+    const functions = [selector, 'renderPreview', remove, ...room ? [] : ['_updateSendBtnState']].map(name => {
       const match = source.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\r?\\n\\}`));
       assert.ok(match, name);
       return match[0];
     }).join('\n');
     const result = await page.evaluate(async ({ functions, selector, remove }) => {
-      document.body.innerHTML = '<div id="previewArea"></div>';
+      document.body.innerHTML = '<div id="previewArea"></div><input id="input"><button id="sendBtn"></button>';
+      window.sending = false;
+      window._chatControl = {};
+      window.currentRoom = {steward:true};
       window.$ = id => document.getElementById(id);
       window.esc = window.escHtml = value => String(value).replaceAll('"', '&quot;');
       window.API = '/api/chatroom';
@@ -141,5 +144,65 @@ test('both chat file selectors display local previews and allow removing attachm
     assert.match(result.src, /^blob:/);
     assert.equal(result.uploading, false);
     assert.equal(result.removed, true);
+  }
+});
+
+test('steward uploads the original bytes instead of a resized copy', async () => {
+  const bytes = Buffer.alloc(550000, 37);
+  let original = false;
+  await page.route('**/steward-upload', route => {
+    original = route.request().postDataBuffer().includes(bytes);
+    return route.fulfill({json: {url:'/cr-uploads/2026-01-01/123.png'}});
+  });
+  await page.evaluate(async () => {
+    const file = new File([new Uint8Array(550000).fill(37)], 'bill.png', {type:'image/png'});
+    const list = [];
+    await ChatImageUpload.add('/steward-upload', file, list, () => {}, true);
+    ChatImageUpload.release(list[0]);
+  });
+  assert.ok(original);
+});
+
+test('daybook opens only the original for the associated transaction', async () => {
+  const tab = await browser.newPage();
+  const url = '/cr-uploads/2026-01-01/123.png';
+  try {
+    await tab.route('**/*', route => {
+      const {pathname,searchParams} = new URL(route.request().url());
+      if (pathname.startsWith('/static/')) return route.fulfill({path:path.join(__dirname,pathname)});
+      if (pathname.endsWith('/pages')) return route.fulfill({json:{
+        days:{[searchParams.get('start')]:{facts:['旧事务','宽带续费'],originals:{1:[url]}}},sports:[],
+      }});
+      if (pathname === '/api/life-diary') return route.fulfill({json:{enabled:true,pending:0,failed:0}});
+      if (pathname === url) return route.fulfill({body:'original',contentType:'text/plain'});
+      return route.fulfill({json:{}});
+    });
+    for (const width of [343,1280]) {
+      await tab.setViewportSize({width,height:764});
+      await tab.goto('http://image-upload.test/static/daybook.html');
+      const link = tab.getByRole('link',{name:'查看原件'});
+      await link.waitFor({timeout:5000});
+      assert.equal(await tab.locator('article p').filter({hasText:'旧事务'}).locator('a').count(),0);
+      assert.equal(await link.getAttribute('href'),url);
+      const more = tab.getByRole('button',{name:'更多选项'});
+      const run = tab.getByText('立即整理',{exact:true});
+      await tab.locator('[role="switch"]').waitFor({state:'attached',timeout:5000});
+      assert.equal(await run.isVisible(),false);
+      const ink = tab.getByRole('button',{name:'墨色'});
+      assert.equal(await ink.isVisible(),false);
+      assert.equal(await tab.getByRole('button',{name:'返回',exact:true}).innerText(),'‹');
+      await more.click();
+      await ink.click();
+      assert.ok(await tab.locator('#inks').isVisible());
+      assert.ok(await tab.getByRole('switch').isChecked());
+      assert.ok(await run.isVisible());
+      await more.click();
+      assert.equal(await run.isVisible(),false);
+      assert.equal(await tab.locator('#inks').isVisible(),false);
+      await link.click();
+      assert.equal(await tab.locator('body').innerText(),'original');
+    }
+  } finally {
+    await tab.close();
   }
 });

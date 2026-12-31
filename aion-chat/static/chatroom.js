@@ -8614,7 +8614,7 @@ async function handleChatroomFileSelect(input) {
   input.value = '';
   for (const file of files) {
     try {
-      await ChatImageUpload.add(`${API}/upload`, file, pendingAttachments, renderPreview);
+      await ChatImageUpload.add(`${API}/upload`, file, pendingAttachments, renderPreview, !!currentRoom?.steward);
     } catch (err) {
       toast(err.message);
     }
@@ -8668,7 +8668,7 @@ window.ChatDocumentAttachments?.bindDropZone(
   async (files) => {
     for (const file of files) {
       try {
-        await ChatImageUpload.add(`${API}/upload`, file, pendingAttachments, renderPreview);
+        await ChatImageUpload.add(`${API}/upload`, file, pendingAttachments, renderPreview, !!currentRoom?.steward);
       } catch (err) {
         toast(err.message);
       }
@@ -8684,7 +8684,7 @@ inputEl.addEventListener('paste', async (e) => {
   if (files.length) e.preventDefault();
   for (const file of files) {
     try {
-      await ChatImageUpload.add(`${API}/upload`, file, pendingAttachments, renderPreview);
+      await ChatImageUpload.add(`${API}/upload`, file, pendingAttachments, renderPreview, !!currentRoom?.steward);
     } catch (err) {
       toast(err.message);
     }
@@ -8923,7 +8923,7 @@ async function crCapturePhoto() {
   const blob = await resp.blob();
   const photo = new File([blob], 'photo_' + Date.now() + '.jpg', { type: blob.type });
   try {
-    await ChatImageUpload.add(`${API}/upload`, photo, pendingAttachments, renderPreview);
+    await ChatImageUpload.add(`${API}/upload`, photo, pendingAttachments, renderPreview, !!currentRoom?.steward);
   } catch (err) { toast(err.message); }
 }
 

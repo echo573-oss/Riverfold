@@ -1,4 +1,4 @@
-// Compress the sending copy on the device; never upload the original first.
+// 默认压缩发送副本；管家归档需要保留原始文件。
 (function () {
   'use strict';
   const TARGET_BYTES = 400 * 1024;
@@ -50,7 +50,7 @@
     item?.controller?.abort();
   }
 
-  async function add(endpoint, file, attachments, render) {
+  async function add(endpoint, file, attachments, render, original = false) {
     const isMedia = String(file.type || '').startsWith('image/') || String(file.type || '').startsWith('video/');
     const item = {
       type: file.type, name: file.name, size: file.size || 0, uploading: true,
@@ -61,7 +61,7 @@
     render();
     let timer;
     try {
-      const prepared = await compress(file);
+      const prepared = original ? file : await compress(file);
       if (!attachments.includes(item)) return;
       if (prepared !== file) {
         URL.revokeObjectURL(item.previewUrl);

@@ -38,8 +38,9 @@ async def pages(start: Date, end: Date, view: str = "day"):
         raise HTTPException(422, '一次最多翻阅一年')
     try:
         root = steward.transaction_root() if steward.actor() and view in ('day', 'year') else None
+        originals = await steward.receipts.day_links(start) if root and view == 'day' else None
         result = await asyncio.to_thread(daybook.read_range, start.isoformat(), end.isoformat(),
-                                         life_diary.diary_root(), root, calendar=view == 'year')
+                                         life_diary.diary_root(), root, calendar=view == 'year', originals=originals)
     except (ValueError, OSError):
         raise HTTPException(409, '部分日记无法读取，请检查日期与文件格式')
     return {'days': result, 'sports': daybook.SPORTS, 'empty': daybook.revision('')}
