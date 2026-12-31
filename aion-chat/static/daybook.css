@@ -38,7 +38,10 @@ footer,.tools,.status,.empty,.more{color:var(--rubric)}
 footer{margin-top:2rem;font-size:.88rem}
 [data-mode="day"] footer{margin-top:.35rem}
 .day-actions,.day-actions label{display:flex;align-items:center;justify-content:center}
-.day-actions{gap:1.7rem}
+.day-actions{gap:.4rem}
+#diary-options{flex-wrap:wrap;gap:0 1.2rem}
+#diary-options>div{display:contents}
+#diary-options small{order:1;flex-basis:100%}
 .day-actions label{gap:.55rem;min-height:44px;cursor:pointer}
 .day-actions input:focus-visible+.toggle-slider{outline:1px solid var(--rubric);outline-offset:3px}
 .day-actions .toggle-switch{--accent-solid:var(--rubric)}

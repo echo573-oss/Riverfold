@@ -143,9 +143,21 @@
     const tools=node(article,'div',null,'status');
     const actions=node(tools,'div',null,'day-actions');
     button(actions,Object.values(fields).some(v=>v.length)?'编辑日记':(key===iso(new Date())?'写下今天':'写下这一天'),()=>editor(key));
-    const label=node(actions,'label','自动整理');
+    const panel=node(tools,'div',null,'day-actions');
+    panel.id='diary-options';
+    panel.hidden=true;
+    const more=button(actions,'⋯',()=>{
+      panel.hidden=!panel.hidden;
+      more.setAttribute('aria-expanded',String(!panel.hidden));
+    });
+    more.setAttribute('aria-controls',panel.id);
+    more.setAttribute('aria-expanded','false');
+    more.setAttribute('aria-label','整理选项');
+    const label=node(panel,'label','自动整理');
     const control=node(label,'span',null,'toggle-switch');
-    const status=node(tools,'div');
+    const status=node(panel,'div');
+    const notice=node(tools,'div');
+    notice.setAttribute('role','status');
     async function refresh() {
       try {
         const info=await api('GET',base+'?date='+key);
@@ -163,7 +175,7 @@
           await refresh();
         };
         if (info.enabled) {
-          node(status,'p',info.pending?'待整理 '+info.pending+' 条':info.last_run_at?'上次整理 '+new Date(info.last_run_at*1000).toLocaleString():'暂无待整理消息');
+          if (info.last_run_at) node(status,'small','上次整理 '+new Date(info.last_run_at*1000).toLocaleString());
           const run=button(status,'立即整理',async()=>{
             run.disabled=true;
             try {
@@ -174,8 +186,10 @@
             finally { run.disabled=false; }
           });
         }
-        if (info.failed || info.last_error) node(status,'p',info.last_error||'有消息未能整理，请查看任务记录');
-      } catch(err) { label.hidden=true;status.textContent=err.message; }
+        more.textContent=info.enabled && info.pending?'待整理 '+info.pending+' 条 ⋯':'⋯';
+        more.setAttribute('aria-label',more.textContent==='⋯'?'整理选项':more.textContent+' 整理选项');
+        notice.textContent=info.last_error || (info.failed?'有消息未能整理，请查看任务记录':'');
+      } catch(err) { panel.hidden=more.hidden=true;notice.textContent=err.message; }
     }
     refresh();
   }

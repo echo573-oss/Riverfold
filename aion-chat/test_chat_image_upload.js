@@ -173,6 +173,7 @@ test('daybook opens only the original for the associated transaction', async () 
       if (pathname.endsWith('/pages')) return route.fulfill({json:{
         days:{[searchParams.get('start')]:{facts:['旧事务','宽带续费'],originals:{1:[url]}}},sports:[],
       }});
+      if (pathname === '/api/life-diary') return route.fulfill({json:{enabled:true,pending:0,failed:0}});
       if (pathname === url) return route.fulfill({body:'original',contentType:'text/plain'});
       return route.fulfill({json:{}});
     });
@@ -183,6 +184,15 @@ test('daybook opens only the original for the associated transaction', async () 
       await link.waitFor({timeout:5000});
       assert.equal(await tab.locator('article p').filter({hasText:'旧事务'}).locator('a').count(),0);
       assert.equal(await link.getAttribute('href'),url);
+      const more = tab.getByRole('button',{name:'整理选项'});
+      const run = tab.getByText('立即整理',{exact:true});
+      await tab.locator('[role="switch"]').waitFor({state:'attached',timeout:5000});
+      assert.equal(await run.isVisible(),false);
+      await more.click();
+      assert.ok(await tab.getByRole('switch').isChecked());
+      assert.ok(await run.isVisible());
+      await more.click();
+      assert.equal(await run.isVisible(),false);
       await link.click();
       assert.equal(await tab.locator('body').innerText(),'original');
     }
