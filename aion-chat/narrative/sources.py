@@ -62,11 +62,23 @@ def _range_sql(column: str, after_ts: float, up_to_ts: float | None) -> tuple[st
     return sql, args
 
 
+class Batch(list):
+    """一次查询的结果；truncated_at 是因条数上限截断时最后一条的时间（这一刻及之后的原文不完整）。"""
+    truncated_at: float | None = None
+
+
+def _note_truncation(batch: Batch, rows: list[dict[str, Any]], limit: int, newest: bool) -> None:
+    if newest or len(rows) < limit or not rows:
+        return
+    last = float(rows[-1].get("created_at") or 0)
+    batch.truncated_at = last if batch.truncated_at is None else min(batch.truncated_at, last)
+
+
 async def _fetch_main_and_group(db, work: NarrativeWork, after_ts: float, up_to_ts: float | None,
-                                limit: int, newest: bool) -> list[dict[str, Any]]:
+                                limit: int, newest: bool, rooms: set[str] | None) -> Batch:
     """《河》：主私聊 + 岚在场的群聊（选材范围与改造前一致）。"""
     order = "DESC" if newest else "ASC"
-    collected: list[dict[str, Any]] = []
+    collected = Batch()
     if await table_exists(db, "messages"):
         where, args = _range_sql("created_at", after_ts, up_to_ts)
         try:
@@ -76,6 +88,7 @@ async def _fetch_main_and_group(db, work: NarrativeWork, after_ts: float, up_to_
                 f"WHERE role IN ('user','assistant'){where} ORDER BY created_at {order}, id {order} LIMIT ?",
                 (*args, limit),
             )
+            _note_truncation(collected, rows, limit, newest)
             for d in rows:
                 d["_source"] = "private"
                 d["_source_id"] = f"private:{d['id']}"
@@ -94,6 +107,7 @@ async def _fetch_main_and_group(db, work: NarrativeWork, after_ts: float, up_to_
                 f"ORDER BY m.created_at {order}, m.id {order} LIMIT ?",
                 (*args, limit),
             )
+            _note_truncation(collected, rows, limit, newest)
             for d in rows:
                 scenes.require_known_author(d["sender"])
                 d["role"] = "assistant" if residents.is_self(d["sender"], work.actor) else "user"
@@ -103,24 +117,27 @@ async def _fetch_main_and_group(db, work: NarrativeWork, after_ts: float, up_to_
                 collected.append(d)
         except sqlite3.OperationalError:
             pass
-    collected.sort(key=lambda item: (float(item.get("created_at") or 0), str(item.get("_source_id"))),
-                   reverse=newest)
-    return collected[:limit]
+    return collected
 
 
 async def _fetch_own_direct_rooms(db, work: NarrativeWork, after_ts: float, up_to_ts: float | None,
-                                  limit: int, newest: bool) -> list[dict[str, Any]]:
-    """《记忆星云》：作者本人的各个单聊窗口里，只取知与作者本人的发言。"""
+                                  limit: int, newest: bool, rooms: set[str] | None) -> Batch:
+    """《记忆星云》：作者本人的各个单聊窗口里，只取知与作者本人的发言。rooms 只用于补写指定窗口。"""
+    output = Batch()
     if not (await table_exists(db, "chatroom_messages") and await table_exists(db, "chatroom_rooms")):
-        return []
+        return output
     order = "DESC" if newest else "ASC"
     mine = await scenes.direct_room_filter(db, work.actor)
     where, args = _range_sql("m.created_at", after_ts, up_to_ts)
+    if rooms:
+        marks = ",".join("?" for _ in rooms)
+        where += f" AND m.room_id IN ({marks})"
+        args += sorted(rooms)
     cols = {r[1] for r in await (await db.execute("PRAGMA table_info(chatroom_messages)")).fetchall()}
     att_col = "m.attachments" if "attachments" in cols else "NULL AS attachments"
     try:
         rows = await _dict_rows(
-                db,
+            db,
             f"SELECT m.id, m.room_id, m.sender, m.content, {att_col}, m.created_at FROM chatroom_messages m "
             "JOIN chatroom_rooms r ON r.id = m.room_id "
             f"WHERE {mine} AND {scenes.history_filter(work.actor, scenes.DIRECT)} "
@@ -128,8 +145,8 @@ async def _fetch_own_direct_rooms(db, work: NarrativeWork, after_ts: float, up_t
             (scenes.OWNER, work.actor, *args, limit),
         )
     except sqlite3.OperationalError:
-        return []
-    output = []
+        return output
+    _note_truncation(output, rows, limit, newest)
     for d in rows:
         scenes.require_known_author(d["sender"])
         d["role"] = "assistant" if residents.is_self(d["sender"], work.actor) else "user"
@@ -148,13 +165,39 @@ _FETCHERS = {"river": _fetch_main_and_group, "nebula": _fetch_own_direct_rooms}
 BATCH_IS_SOURCE = {"river": True, "nebula": False}
 
 
+def _order_key(item: dict[str, Any]) -> tuple[float, str]:
+    return float(item.get("created_at") or 0), str(item.get("_source_id"))
+
+
+async def fetch_window(db, work: NarrativeWork, *, after_ts: float, up_to_ts: float | None = None,
+                       limit: int = 600, rooms: set[str] | None = None) -> tuple[list[dict[str, Any]], float | None]:
+    """从旧到新读一段连续的素材：返回 (原文, 截断时刻)。
+
+    任一来源因条数上限被截断时，只返回截断时刻之前的原文，保证这段范围里没有漏读；
+    截断时刻为 None 表示 up_to_ts 之前已经读全。
+    """
+    size = max(1, int(limit))
+    while True:
+        rows = await _FETCHERS[work.id](db, work, float(after_ts or 0), up_to_ts, size, False, rooms)
+        rows.sort(key=_order_key)
+        boundary = rows.truncated_at
+        if boundary is None:
+            return list(rows), None
+        kept = [m for m in rows if float(m.get("created_at") or 0) < boundary]
+        if kept or size >= 100000:
+            return kept, boundary
+        size *= 4  # 极端情况下上限内全是同一时刻的消息，放宽后再读。
+
+
 async def fetch_messages(db, work: NarrativeWork, *, after_ts: float, up_to_ts: float | None = None,
-                         limit: int = 600, newest: bool = False) -> list[dict[str, Any]]:
-    """按时间读取作品素材原文；默认从旧到新，newest=True 时取最近的若干条（结果仍按时间正序返回）。"""
-    rows = await _FETCHERS[work.id](db, work, float(after_ts or 0), up_to_ts, max(1, int(limit)), newest)
-    if newest:
-        rows.reverse()
-    return rows
+                         limit: int = 600, newest: bool = False, rooms: set[str] | None = None) -> list[dict[str, Any]]:
+    """按时间读取作品素材原文（结果按时间正序）。默认是连续的一段；newest=True 时取最近的若干条。"""
+    if not newest:
+        rows, _ = await fetch_window(db, work, after_ts=after_ts, up_to_ts=up_to_ts, limit=limit, rooms=rooms)
+        return rows
+    rows = await _FETCHERS[work.id](db, work, float(after_ts or 0), up_to_ts, max(1, int(limit)), True, rooms)
+    rows.sort(key=_order_key)
+    return list(rows[-max(1, int(limit)):])
 
 
 def memory_store_of(work: NarrativeWork) -> str:

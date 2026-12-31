@@ -711,6 +711,9 @@ class RiverDigestTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual("《河》自动续写未开启", off["message"])
         ai.assert_not_awaited()
+        async with database.get_db() as db:
+            run = await (await db.execute("SELECT mode, decision, message_count FROM river_digest_runs")).fetchone()
+        self.assertEqual(("disabled", "skipped", 1), tuple(run))
         capabilities.set_capability_enabled("river_digest", True)
         await self._seed_private_conversation([("d2", "user", "打开之后的第一句", ts + 60)], conv_id="conv-on")
         batch2 = [{"id": "d2", "_source": "private", "_source_id": "private:d2", "role": "user",
@@ -742,6 +745,93 @@ class RiverDigestTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("重合", result["reason"])
         async with database.get_db() as db:
             self.assertEqual(1, (await (await db.execute("SELECT COUNT(*) FROM river_chapters")).fetchone())[0])
+
+
+    async def test_capped_reads_never_let_progress_skip_unread_messages(self):
+        """积压超过单次读取上限、两路来源交错、本批还带着最新原文时，进度只走过真正评估过的连续一段。"""
+        from narrative import digest as narrative_digest
+
+        base_ts = time.time() - 50000
+        private = [(f"p{i:02d}", "user", f"私聊第{i:02d}句", base_ts + i * 100) for i in range(12)]
+        await self._seed_private_conversation(private)
+        async with database.get_db() as db:
+            await db.execute("INSERT INTO chatroom_rooms(id,title,type,created_at,updated_at) VALUES(?,?,?,?,?)",
+                             ("room-g", "客厅", "group", base_ts, base_ts))
+            for i in range(12):
+                await db.execute("INSERT INTO chatroom_messages(id,room_id,sender,content,created_at) VALUES(?,?,?,?,?)",
+                                 (f"g{i:02d}", "room-g", "user", f"群聊第{i:02d}句", base_ts + i * 100 + 50))
+            await db.execute("INSERT INTO river_digest_state(key,value,updated_at) VALUES('last_checked_end_ts',?,?)",
+                             (repr(base_ts - 1), time.time()))
+            await db.commit()
+        batch = [{"id": mid, "_source": "private", "_source_id": f"private:{mid}", "role": role, "content": text,
+                  "created_at": ts} for mid, role, text, ts in private[-2:]]
+        prompts = []
+
+        async def skip(messages, model_key, **kwargs):
+            prompts.append(messages[0]["content"].split("【完整聊天原文（按时间正序）】", 1)[1])
+            return json.dumps({"decision": "skip", "reason": "日常"}, ensure_ascii=False)
+
+        results = []
+        with patch.object(narrative_digest, "FETCH_LIMIT", 5), patch.object(narrative_digest, "MAX_CHUNKS_PER_RUN", 1), \
+                patch("ai_providers.simple_ai_call", new=skip):
+            for _ in range(12):
+                results.append(await river_digest.maybe_continue_river_from_digest(
+                    batch_msgs=batch, created_memories=[], model_key="test-model",
+                    ai_name="岚", user_name="知", persona_block="",
+                ))
+                if results[-1].get("pending_left") == 0:
+                    break
+        self.assertEqual(0, results[-1]["pending_left"])
+        self.assertNotIn("私聊第11句", prompts[0])
+        import re as _re
+        seen = [m.group(0) for body in prompts for m in _re.finditer(r"(私聊|群聊)第\d\d句", body)]
+        upper = private[-1][3]
+        expected = [text for _, _, text, ts in sorted(
+            private + [(f"g{i:02d}", "user", f"群聊第{i:02d}句", base_ts + i * 100 + 50) for i in range(12)],
+            key=lambda row: row[3]) if ts <= upper]
+        self.assertEqual(expected, seen)
+        self.assertNotIn("群聊第11句", seen)  # 本批整理到私聊第11句为止，之后的群聊留给下一次
+
+    async def test_incomplete_or_invalid_output_is_a_failure_not_a_skip(self):
+        ts = time.time() - 600
+        await self._seed_private_conversation([("v1", "user", "我们把旧信从抽屉里拿出来了", ts),
+                                               ("v2", "assistant", "那就一封一封重新读。", ts + 5)])
+        batch = [{"id": "v1", "_source": "private", "_source_id": "private:v1", "role": "user",
+                  "content": "我们把旧信从抽屉里拿出来了", "created_at": ts},
+                 {"id": "v2", "_source": "private", "_source_id": "private:v2", "role": "assistant",
+                  "content": "那就一封一封重新读。", "created_at": ts + 5}]
+        bad_replies = [
+            {"decision": "new_chapter", "reason": "想写", "chapter": {"title": "旧信", "content": ""}},
+            {"decision": "append_reflection", "reflection_update": {"target_chapter_id": "river_missing",
+                                                                    "reflection_addition": "2026-12-31｜后来才知道那些信一直都在。"}},
+        ]
+        prompts = []
+        for reply in bad_replies:
+            async def bad(messages, model_key, reply=reply, **kwargs):
+                prompts.append(messages[0]["content"])
+                return json.dumps(reply, ensure_ascii=False)
+            with patch("ai_providers.simple_ai_call", new=bad):
+                result = await river_digest.maybe_continue_river_from_digest(
+                    batch_msgs=batch, created_memories=[], model_key="test-model",
+                    ai_name="岚", user_name="知", persona_block="",
+                )
+            self.assertEqual("error", result["decision"])
+            self.assertFalse(result["ok"])
+        good = AsyncMock(return_value=json.dumps({
+            "decision": "new_chapter", "reason": "旧信",
+            "chapter": {"title": "抽屉里的旧信", "content": "那天我们把旧信从抽屉里拿出来，决定一封一封重新读。"},
+        }, ensure_ascii=False))
+        with patch("ai_providers.simple_ai_call", new=good):
+            written = await river_digest.maybe_continue_river_from_digest(
+                batch_msgs=batch, created_memories=[], model_key="test-model",
+                ai_name="岚", user_name="知", persona_block="",
+            )
+        self.assertTrue(written["written"])
+        self.assertIn("我们把旧信从抽屉里拿出来了", good.await_args.args[0][0]["content"])
+        async with database.get_db() as db:
+            decisions = [r[0] for r in await (await db.execute(
+                "SELECT decision FROM river_digest_runs ORDER BY created_at")).fetchall()]
+        self.assertEqual(["error", "error", "written"], decisions)
 
 
 if __name__ == "__main__":

@@ -388,5 +388,125 @@ class NebulaBrowseTests(NebulaCase):
             return await store.navigation(db, NEBULA)
 
 
+
+class NebulaEditorialFreedomTests(NebulaCase):
+    async def test_digest_and_browse_do_not_cap_new_themes_joins_or_links(self):
+        olds = [await store.create_chapter(NEBULA, ChapterWrite(title=f"旧星{i}", content=f"第{i}颗旧星的正文。"))
+                for i in range(8)]
+        ts = time.time() - 600
+        await self.room("dm_main", "connor_1v1", ("x1", "user", "今天有好多条线一起亮了", ts))
+        reply = json.dumps({
+            "decision": "new_chapter", "reason": "很多条线",
+            "chapter": {"title": "好多条线", "content": "那天我们发现好几条故事线在同一个晚上一起亮了起来。"},
+            "placement": {"themes": [{"new": True, "title": f"新线{i}"} for i in range(5)],
+                          "links": [{"chapter_id": o["id"], "strength": "soft"} for o in olds]},
+        }, ensure_ascii=False)
+        batch = [{"id": "x1", "_source": "private", "_source_id": "chatroom:x1", "sender": "user",
+                  "content": "今天有好多条线一起亮了", "created_at": ts}]
+        result = await digest.continue_from_digest(NEBULA, fake_runtime(reply, []), batch_msgs=batch,
+                                                   created_memories=[])
+        self.assertEqual([f"新线{i}" for i in range(5)], result["placement"]["themes_created"])
+        self.assertEqual(8, result["placement"]["links"])
+        async with database.get_db() as db:
+            for i in range(6):
+                await store.create_group(db, NEBULA, kind="theme", title=f"老线{i}", actor="user", origin="manual")
+            await db.commit()
+        only = result["chapter_id"]
+        for o in olds:
+            await store.update_chapter(NEBULA, o["id"], ChapterWrite(title=o["title"], content=o["content"],
+                                                                     status="archived", expected_version=1))
+        async with database.get_db() as db:
+            handles = {g["title"]: f"T{i}" for i, g in enumerate(
+                [g for g in await store.list_groups(db, NEBULA) if g["kind"] == "theme"], 1)}
+
+        async def ask(actor, instruction):
+            return {"reflection": "", "margin_note": "", "recent_thought": "",
+                    "index": {"join": [{"theme": handles[f"老线{i}"], "chapter": "current"} for i in range(6)]}}
+
+        read = await browse.browse(NEBULA, ask)
+        self.assertEqual(only, read["entry"]["id"])
+        self.assertEqual(6, len(read["maintenance"]))
+
+
+class NebulaHistoryTests(NebulaCase):
+    async def seed_history(self):
+        src = legacy_sky_dir(Path(self._tmpdir.name))
+        async with database.get_db() as db:
+            await legacy.import_legacy_sky(db, src)
+            await db.commit()
+        start = time.mktime(time.strptime("2026-11-15", "%Y-%m-%d"))
+        lumi = residents.COMPANION
+        rows = [(f"h{i:02d}", "user" if i % 2 == 0 else lumi, f"旧日第{i:02d}句：" + "雪" * 60, start - 9000 + i * 300)
+                for i in range(12)]
+        await self.room("dm_main", "connor_1v1", *rows, ("late", "user", "旧星云开始以后的话", start + 100))
+        await self.room("dm_side", "connor_1v1", ("side", "user", "另一个窗口的旧话", start - 8000))
+        return src, start
+
+    async def test_history_writes_before_existing_chapters_and_resumes_without_recalling(self):
+        from narrative import bundle
+
+        src, start = await self.seed_history()
+        async with database.get_db() as db:
+            before = await bundle.snapshot(db, NEBULA)
+        calls = {"n": 0}
+        written_bodies = []
+
+        def reply(prompt):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("线路挂了")
+            body = prompt.split("【完整聊天原文（按时间正序）】", 1)[1]
+            written_bodies.append(body)
+            first = body.split("旧日第", 1)[1][:2]
+            return json.dumps({"decision": "new_chapter", "reason": "旧日",
+                               "chapter": {"title": f"旧日从第{first}句开始", "content": f"那时候我们说了很多，从第{first}句开始。",
+                                           "period_label": "2026-11-14"},
+                               "placement": {"themes": ["T1"]}}, ensure_ascii=False)
+
+        prompts = []
+        with patch.object(digest, "CHUNK_CHAR_BUDGET", 400):
+            first = await digest.continue_history(NEBULA, upper_ts=start - 1e-6, rooms={"dm_main"},
+                                                  rt=fake_runtime(reply, prompts))
+            self.assertFalse(first["complete"])
+            self.assertGreater(first["pending_left"], 0)
+            second = await digest.continue_history(NEBULA, upper_ts=start - 1e-6, rooms={"dm_main"},
+                                                   rt=fake_runtime(reply, prompts))
+        self.assertTrue(second["complete"])
+        self.assertIn("这是补读更早的旧日私聊", prompts[0])
+        joined = "".join(written_bodies)
+        for text in ("旧星云开始以后的话", "另一个窗口的旧话"):
+            self.assertNotIn(text, joined)
+        seen = [int(x) for x in __import__("re").findall(r"旧日第(\d\d)句", joined)]
+        self.assertEqual(list(range(12)), seen)
+        self.assertEqual(len(written_bodies) + 1, calls["n"])
+        listed = (await store.list_chapters(NEBULA))["items"]
+        titles = [c["title"] for c in listed]
+        history_titles = [t for t in titles if t.startswith("旧日从第")]
+        self.assertEqual(history_titles, titles[:len(history_titles)])
+        self.assertEqual(sorted(history_titles), history_titles)
+        async with database.get_db() as db:
+            nav = await store.navigation(db, NEBULA)
+        first_theme = [e["title"] for e in nav["themes"][0]["entries"]]
+        self.assertEqual(history_titles, first_theme[:len(history_titles)])  # 星座里也按发生时间排在前面
+        async with database.get_db() as db:
+            exported = await bundle.export_changes(db, NEBULA, before, state_prefix="history_")
+            expected = await bundle.content_view(db, NEBULA)
+        self.assertEqual(len(history_titles), len(exported["inserts"]["chapters"]))
+
+        # 另一份同底稿的新库：迁入旧星云后并入补写包，结果与补写副本一致；重复并入会被拒绝。
+        other = Path(self._tmpdir.name) / "other.db"
+        database.DB_PATH = config.DB_PATH = other
+        await database.init_db()
+        await self.room("dm_main", "connor_1v1")
+        async with database.get_db() as db:
+            await legacy.import_legacy_sky(db, src)
+            await bundle.apply(db, NEBULA, exported)
+            await db.commit()
+            self.assertEqual(json.loads(json.dumps(expected, default=str)),
+                             json.loads(json.dumps(await bundle.content_view(db, NEBULA), default=str)))
+            with self.assertRaises(bundle.BundleConflict):
+                await bundle.apply(db, NEBULA, exported)
+
+
 if __name__ == "__main__":
     unittest.main()

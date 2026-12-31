@@ -34,19 +34,28 @@ def _star_text(chapter: dict[str, Any]) -> str:
     return f"{body}\n\n后来 · {later}" if later else body
 
 
-async def sky_data(work: NarrativeWork) -> dict[str, Any]:
-    async with store.connect() as db:
-        await store.ensure_schema(db, work)
-        chapters = [store.decode_chapter(row) for row in await store.fetch_dicts(
-            db,
-            f"SELECT {store.select_chapter(work)} FROM {work.table('chapters')} "
-            "WHERE status <> 'archived' ORDER BY sort_order, created_at, id",
-        )]
-        front = await store.get_frontispiece(db, work)
-        groups = [g for g in await store.list_groups(db, work) if g["kind"] == store.THEME]
-        link_rows = await (await db.execute(
-            f"SELECT chapter_a, chapter_b, strength FROM {work.table('links')} ORDER BY created_at"
-        )).fetchall() if work.star_view else []
+async def _read(db, work: NarrativeWork):
+    await store.ensure_schema(db, work)
+    chapters = [store.decode_chapter(row) for row in await store.fetch_dicts(
+        db,
+        f"SELECT {store.select_chapter(work)} FROM {work.table('chapters')} "
+        "WHERE status <> 'archived' ORDER BY sort_order, created_at, id",
+    )]
+    front = await store.get_frontispiece(db, work)
+    groups = [g for g in await store.list_groups(db, work) if g["kind"] == store.THEME]
+    link_rows = await (await db.execute(
+        f"SELECT chapter_a, chapter_b, strength FROM {work.table('links')} ORDER BY created_at"
+    )).fetchall() if work.star_view else []
+    return chapters, front, groups, link_rows
+
+
+async def sky_data(work: NarrativeWork, db=None) -> dict[str, Any]:
+    """db 给定时在调用方的连接（含未提交的事务）里读，用于切换前的核对。"""
+    if db is None:
+        async with store.connect() as own:
+            chapters, front, groups, link_rows = await _read(own, work)
+    else:
+        chapters, front, groups, link_rows = await _read(db, work)
     by_chapter = {ch["id"]: star_id(ch) for ch in chapters}
     nodes: list[dict[str, Any]] = [{
         "id": CORE_ID, "kind": "core", "title": (front or {}).get("title") or store.FRONTISPIECE_TITLE,

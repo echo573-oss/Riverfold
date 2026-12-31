@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-import json
 import time
 from typing import Any, Awaitable, Callable
 
@@ -15,11 +14,12 @@ from narrative import store
 from narrative.store import THEME, VOLUME
 from narrative.works import NarrativeWork
 
+# 阅读预算：本篇正文、翻开的旁篇各读多少字，一次最多再翻开几篇、列出几篇相邻篇章。
+# 只限制一次读多少，不限制整理本身——放进或拿出几篇、新起几条线、连几条星线都由作者自己决定。
 BODY_LIMIT = 8000
 OPENED_BODY_LIMIT = 4000
 MAX_OPEN = 2
 MAX_RELATED = 12
-MAX_JOINS, MAX_LEAVES, MAX_LINKS = 4, 2, 4
 ORIGIN = "browse"
 
 AskJson = Callable[[str, str], Awaitable[dict]]
@@ -201,7 +201,7 @@ async def apply_index(db, work: NarrativeWork, raw: Any, entry: dict[str, Any], 
     def title_of(cid: str) -> str:
         return ctx["chapters"].get(cid, {}).get("title") or "这一篇"
 
-    for item in (raw.get("join") or [])[:MAX_JOINS] if isinstance(raw.get("join"), list) else []:
+    for item in raw.get("join") if isinstance(raw.get("join"), list) else []:
         if not isinstance(item, dict):
             continue
         theme, cid = theme_of(item.get("theme")), _ref(item.get("chapter"), entry["id"], read)
@@ -209,7 +209,7 @@ async def apply_index(db, work: NarrativeWork, raw: Any, entry: dict[str, Any], 
                                                     reason=str(item.get("why") or "")):
             theme["chapter_ids"].append(cid)
             done.append(f"把《{title_of(cid)}》放进了「{theme['title']}」")
-    for item in (raw.get("leave") or [])[:MAX_LEAVES] if isinstance(raw.get("leave"), list) else []:
+    for item in raw.get("leave") if isinstance(raw.get("leave"), list) else []:
         if not isinstance(item, dict):
             continue
         theme, cid = theme_of(item.get("theme")), _ref(item.get("chapter"), entry["id"], read)
@@ -242,7 +242,7 @@ async def apply_index(db, work: NarrativeWork, raw: Any, entry: dict[str, Any], 
             if updated and updated["description"] == description[:4000]:
                 done.append(f"重写了「{theme['title']}」的说明")
     if work.star_view and isinstance(raw.get("links"), list):
-        for item in raw["links"][:MAX_LINKS]:
+        for item in raw["links"]:
             if not isinstance(item, dict):
                 continue
             a, b = _ref(item.get("a"), entry["id"], read), _ref(item.get("b"), entry["id"], read)

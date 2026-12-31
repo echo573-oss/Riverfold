@@ -842,7 +842,7 @@
 
   let digestBusy = false;
   const DECISION_LABELS = {written: "新写草稿", reflection_added: "追加后来", skipped: "已跳过", error: "调用失败"};
-  const MODE_LABELS = {recent: "近期补写", pending: "接着评估", backfill: "补读旧窗口", legacy: "旧版星云", digest: "记忆整理"};
+  const MODE_LABELS = {recent: "近期补写", pending: "接着评估", history: "补写旧日", legacy: "旧版星云", digest: "记忆整理", disabled: "开关关闭"};
   const EVENT_LABELS = {
     volume_created: "新开一卷", theme_created: "新起一条" + themeLabel, member_added: "放进", member_removed: "拿出",
     volume_revised: "改了卷首说明", theme_revised: "改了" + themeLabel + "说明", link_added: "连了一条线",

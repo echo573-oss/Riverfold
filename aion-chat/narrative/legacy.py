@@ -62,7 +62,8 @@ async def import_river_navigation(db, base: dict[str, Any]) -> dict[str, Any]:
     volume_ids: dict[str, str] = {}
     for index, volume in enumerate(base.get("volumes") or []):
         group, _ = await store.create_group(db, work, kind=VOLUME, title=volume["title"], actor=MIGRATION_ACTOR,
-                                            origin=LEGACY_ORIGIN, legacy_ref=f"navigation.volumes[{index}]", now=now)
+                                            origin=LEGACY_ORIGIN, legacy_ref=f"navigation.volumes[{index}]", now=now,
+                                            group_id=f"river_v_legacy_{index:02d}")
         volume_ids[store.volume_short(volume["title"])] = group["id"]
         report["volumes"] += 1
         for key in volume["keys"]:
@@ -76,7 +77,8 @@ async def import_river_navigation(db, base: dict[str, Any]) -> dict[str, Any]:
     theme_ids: dict[str, str] = {}
     for index, theme in enumerate(base.get("themes") or []):
         group, _ = await store.create_group(db, work, kind=THEME, title=theme["title"], actor=MIGRATION_ACTOR,
-                                            origin=LEGACY_ORIGIN, legacy_ref=f"navigation.themes[{index}]", now=now)
+                                            origin=LEGACY_ORIGIN, legacy_ref=f"navigation.themes[{index}]", now=now,
+                                            group_id=f"river_t_legacy_{index:02d}")
         theme_ids[theme["title"]] = group["id"]
         report["themes"] += 1
         for entry in theme["entries"]:
@@ -203,7 +205,8 @@ async def import_legacy_sky(db, sky_dir: Path) -> dict[str, Any]:
         group, _ = await store.create_group(db, work, kind=THEME, title=str(family["title"]),
                                             description=str(family.get("description") or ""),
                                             actor=MIGRATION_ACTOR, origin=LEGACY_ORIGIN,
-                                            legacy_ref=str(family.get("id") or f"families[{index}]"), now=now)
+                                            legacy_ref=str(family.get("id") or f"families[{index}]"), now=now,
+                                            group_id=f"nebula_t_legacy_{index:02d}")
         report["themes"] += 1
         for position, member in enumerate(family.get("members") or [], 1):
             if member in known and await store.add_member(

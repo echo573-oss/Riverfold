@@ -679,7 +679,7 @@ async def find_group_by_title(db, work: NarrativeWork, kind: str, title: str) ->
 
 async def create_group(db, work: NarrativeWork, *, kind: str, title: str, description: str = "",
                        actor: str, origin: str, legacy_ref: str = "", now: float | None = None,
-                       ) -> tuple[dict[str, Any], bool]:
+                       group_id: str | None = None) -> tuple[dict[str, Any], bool]:
     """同名（忽略标点空白）的卷或主题直接复用，避免同一条线被建成两份。"""
     if kind not in (VOLUME, THEME):
         raise ValueError("unknown group kind")
@@ -694,7 +694,7 @@ async def create_group(db, work: NarrativeWork, *, kind: str, title: str, descri
         f"SELECT COALESCE(MAX(sort_order),0)+1 FROM {work.table('groups')} WHERE kind=?", (kind,)
     )).fetchone()
     group = {
-        "id": f"{work.table_prefix}_{kind[0]}_{uuid.uuid4().hex[:12]}",
+        "id": group_id or f"{work.table_prefix}_{kind[0]}_{uuid.uuid4().hex[:12]}",
         "kind": kind,
         "title": title,
         "description": str(description or "").strip()[:4000],

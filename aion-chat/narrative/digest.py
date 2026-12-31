@@ -12,6 +12,7 @@ import json
 import re
 import sqlite3
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional
 
@@ -26,7 +27,11 @@ from narrative import sources, store
 from narrative.store import THEME, VOLUME
 from narrative.works import NarrativeWork
 
-# 真实数据里单条最长不到 1800 字，6000 字只防异常粘贴；分段预算按一次能从容读完一段连续经历来定。
+# 以下只是一次调用的读取与执行预算，超出部分按进度留到下一次，不会丢：
+# - 真实数据里单条最长不到 1800 字，6000 字只防异常粘贴；
+# - 每段约 4 万字，是一次能从容读完一段连续经历、又给目录与近况留足上下文的长度；
+# - 一次记忆整理最多接着评估 3 段，避免积压时一次整理里连着调用太多次模型；
+# - 每次最多先读 800 条原文切段，读不完的从截断处接着读。
 PER_MESSAGE_CHAR_LIMIT = 6000
 CHUNK_CHAR_BUDGET = 40000
 CARRYOVER_CHAR_BUDGET = 8000
@@ -34,10 +39,35 @@ CARRYOVER_WINDOW_SECONDS = 86400
 MAX_CHUNKS_PER_RUN = 3
 RECENT_CHAPTERS = 10
 FETCH_LIMIT = 800
-MAX_NEW_THEMES = 2
-MAX_LINKS = 6
+COUNT_LIMIT = 20000
 
 CURSOR_TS, CURSOR_IDS = "evaluated_through_ts", "evaluated_ids_at_ts"
+
+
+@dataclass(frozen=True)
+class Track:
+    """一条评估进度。main 跟着记忆整理往前走；history 只用于一次性补写更早的旧日原文。"""
+    name: str
+    cursor_ts: str
+    cursor_ids: str
+    written_key: str
+    checked_key: str
+    modes: tuple[str, ...]
+
+
+MAIN = Track("main", CURSOR_TS, CURSOR_IDS, "last_written_end_ts", "last_checked_end_ts",
+             ("digest", "pending", "recent"))
+HISTORY = Track("history", "history_cursor_ts", "history_cursor_ids", "history_last_written_end_ts",
+                "history_last_checked_end_ts", ("history",))
+HISTORY_NEXT_SORT = "history_next_sort"
+HISTORY_NOTE = (
+    "【这一段在书里的位置】这是补读更早的旧日私聊，发生在书里已有篇章之前。按当时真实发生的事写；"
+    "[已有篇章近况] 里是这段时间前后的篇章，已经写过的事不要重写。新篇会按发生时间排在它们前面。\n\n"
+)
+
+
+def track_of_mode(mode: str) -> Track:
+    return HISTORY if mode in HISTORY.modes else MAIN
 
 _LOCKS: dict[str, asyncio.Lock] = {}
 
@@ -97,8 +127,10 @@ def parse_payload(raw: str) -> Optional[dict[str, Any]]:
 
 # ── 进度 ─────────────────────────────────────────────────────────────
 
-async def load_cursor(db, work: NarrativeWork) -> tuple[float, set[str]] | None:
-    raw = await store.get_state(db, work, CURSOR_TS)
+async def load_cursor(db, work: NarrativeWork, track: Track = MAIN) -> tuple[float, set[str]] | None:
+    raw = await store.get_state(db, work, track.cursor_ts)
+    if raw is None and track is not MAIN:
+        return None
     if raw is None:
         # 改造前的《河》只记录了“检查到哪”，把它当作已评估到的位置（含这一刻的消息）。
         legacy = await store.get_state(db, work, "last_checked_end_ts")
@@ -118,14 +150,14 @@ async def load_cursor(db, work: NarrativeWork) -> tuple[float, set[str]] | None:
     except ValueError:
         return None
     try:
-        ids = set(json.loads(await store.get_state(db, work, CURSOR_IDS, "[]") or "[]"))
+        ids = set(json.loads(await store.get_state(db, work, track.cursor_ids, "[]") or "[]"))
     except ValueError:
         ids = set()
     return ts, ids
 
 
 async def save_cursor(db, work: NarrativeWork, msgs: list[dict[str, Any]], now: float,
-                      previous: tuple[float, set[str]] | None) -> None:
+                      previous: tuple[float, set[str]] | None, track: Track = MAIN) -> None:
     if not msgs:
         return
     last_ts = float(msgs[-1].get("created_at") or 0)
@@ -134,8 +166,8 @@ async def save_cursor(db, work: NarrativeWork, msgs: list[dict[str, Any]], now: 
         ids |= previous[1]
     elif previous and previous[0] > last_ts:
         return
-    await store.set_state(db, work, CURSOR_TS, repr(last_ts), now)
-    await store.set_state(db, work, CURSOR_IDS, json.dumps(sorted(ids), ensure_ascii=False), now)
+    await store.set_state(db, work, track.cursor_ts, repr(last_ts), now)
+    await store.set_state(db, work, track.cursor_ids, json.dumps(sorted(ids), ensure_ascii=False), now)
 
 
 def _after_cursor(msg: dict[str, Any], cursor: tuple[float, set[str]] | None) -> bool:
@@ -145,24 +177,34 @@ def _after_cursor(msg: dict[str, Any], cursor: tuple[float, set[str]] | None) ->
     return ts > cursor[0] or (ts == cursor[0] and str(msg.get("_source_id")) not in cursor[1])
 
 
-async def pending_messages(db, work: NarrativeWork, cursor: tuple[float, set[str]] | None, *,
-                           upper_ts: float | None, batch: list[dict[str, Any]] | None = None,
-                           limit: int = FETCH_LIMIT) -> list[dict[str, Any]]:
-    """进度之后、记忆整理位置之前、还没评估过的原文，按时间正序。"""
+async def pending_window(db, work: NarrativeWork, cursor: tuple[float, set[str]] | None, *,
+                         upper_ts: float | None, batch: list[dict[str, Any]] | None = None,
+                         limit: int | None = None, rooms: set[str] | None = None) -> tuple[list[dict[str, Any]], bool]:
+    """进度之后、上限之前还没评估的一段连续原文，按时间正序；第二项表示是否已经读到上限。
+
+    条数上限截断了读取时，本批次里更晚的原文也不并进来，免得进度越过中间没读到的部分。
+    """
     floor = (cursor[0] - 1e-3) if cursor else 0.0
-    fetched = await sources.fetch_messages(db, work, after_ts=floor, up_to_ts=upper_ts, limit=limit)
-    merged: dict[str, dict[str, Any]] = {}
-    for msg in fetched:
-        merged[str(msg["_source_id"])] = msg
+    fetched, truncated_at = await sources.fetch_window(db, work, after_ts=floor, up_to_ts=upper_ts,
+                                                       limit=limit or FETCH_LIMIT, rooms=rooms)
+    merged: dict[str, dict[str, Any]] = {str(msg["_source_id"]): msg for msg in fetched}
     if batch and sources.BATCH_IS_SOURCE.get(work.id):
         for msg in batch:
             sid = str(msg.get("_source_id") or "")
             ts = float(msg.get("created_at") or 0)
-            if sid and sid not in merged and (upper_ts is None or ts <= upper_ts):
+            inside = ts < truncated_at if truncated_at is not None else (upper_ts is None or ts <= upper_ts)
+            if sid and sid not in merged and ts > floor and inside:
                 merged[sid] = msg
     output = [m for m in merged.values() if _after_cursor(m, cursor)]
     output.sort(key=lambda m: (float(m.get("created_at") or 0), str(m.get("_source_id"))))
-    return output
+    return output, truncated_at is None
+
+
+async def pending_messages(db, work: NarrativeWork, cursor: tuple[float, set[str]] | None, *,
+                           upper_ts: float | None, batch: list[dict[str, Any]] | None = None,
+                           limit: int | None = None, rooms: set[str] | None = None) -> list[dict[str, Any]]:
+    rows, _ = await pending_window(db, work, cursor, upper_ts=upper_ts, batch=batch, limit=limit, rooms=rooms)
+    return rows
 
 
 # ── 原文排版与分段 ────────────────────────────────────────────────────
@@ -209,7 +251,7 @@ def split_chunks(work: NarrativeWork, msgs: list[dict[str, Any]], ai_name: str, 
 
 # ── 书的现状（目录、近况） ─────────────────────────────────────────────
 
-async def book_context(db, work: NarrativeWork) -> dict[str, Any]:
+async def book_context(db, work: NarrativeWork, around: int | None = None) -> dict[str, Any]:
     from narrative import legacy
 
     await legacy.ensure_navigation_imported(db, work)
@@ -235,12 +277,21 @@ async def book_context(db, work: NarrativeWork) -> dict[str, Any]:
     for group in themes:
         for cid in group["chapter_ids"]:
             themes_of.setdefault(cid, []).append(group["title"])
-    recent_rows = await store.fetch_dicts(
-        db,
-        f"SELECT {store.select_chapter(work)} FROM {work.table('chapters')} "
-        "WHERE status <> 'archived' ORDER BY sort_order DESC, created_at DESC LIMIT ?",
-        (RECENT_CHAPTERS,),
-    )
+    if around is None:
+        recent_rows = await store.fetch_dicts(
+            db,
+            f"SELECT {store.select_chapter(work)} FROM {work.table('chapters')} "
+            "WHERE status <> 'archived' ORDER BY sort_order DESC, created_at DESC LIMIT ?",
+            (RECENT_CHAPTERS,),
+        )
+    else:
+        recent_rows = await store.fetch_dicts(
+            db,
+            f"SELECT {store.select_chapter(work)} FROM {work.table('chapters')} "
+            "WHERE status <> 'archived' ORDER BY ABS(sort_order - ?), sort_order LIMIT ?",
+            (around, RECENT_CHAPTERS),
+        )
+        recent_rows.sort(key=lambda row: row["sort_order"], reverse=True)
     recent = []
     for row in recent_rows:
         item = store.decode_chapter(row)
@@ -377,7 +428,7 @@ def _placement_rules(work: NarrativeWork) -> str:
 
 def build_prompt(work: NarrativeWork, *, ai_name: str, user_name: str, persona_block: str,
                  transcript_text: str, context_text: str, created_memories: list[dict[str, Any]],
-                 ctx: dict[str, Any], now_ts: float | None = None) -> str:
+                 ctx: dict[str, Any], now_ts: float | None = None, extra_note: str = "") -> str:
     now_dt = datetime.fromtimestamp(now_ts or time.time())
     voice = _nebula_voice if work.star_view else _river_voice
     intro, rules = voice(ai_name, user_name)
@@ -403,6 +454,7 @@ def build_prompt(work: NarrativeWork, *, ai_name: str, user_name: str, persona_b
         f"{_COMMON_RULES.format(user=user_name)}"
         f"{_STAR_RULES if work.star_view else ''}"
         f"{_placement_rules(work)}"
+        f"{extra_note}"
         f"【这本书现在的目录】\n{_directory_section(work, ctx)}\n\n"
         f"【已有篇章近况（只读，供避重、判断是否追加「后来」和挂接位置）】\n{_recent_section(work, ctx)}\n\n"
         f"【原子记忆索引（仅作锚点参考，不可替代原文）】\n{memories_section}\n\n"
@@ -525,12 +577,13 @@ async def record_run(db, work: NarrativeWork, *, mode: str, decision: str, reaso
         (run_id, mode, decision, reason[:600], chapter_id, chapter_title[:160], float(start_ts or 0),
          float(end_ts or 0), int(message_count), int(memory_count), str(model or "")[:120], now),
     )
+    track = track_of_mode(mode)
     if end_ts > 0 and decision != "error":
-        if end_ts > await store.get_state_float(db, work, "last_checked_end_ts"):
-            await store.set_state_float(db, work, "last_checked_end_ts", end_ts, now)
+        if end_ts > await store.get_state_float(db, work, track.checked_key):
+            await store.set_state_float(db, work, track.checked_key, end_ts, now)
         if decision in {"written", "reflection_added"} and \
-                end_ts > await store.get_state_float(db, work, "last_written_end_ts"):
-            await store.set_state_float(db, work, "last_written_end_ts", end_ts, now)
+                end_ts > await store.get_state_float(db, work, track.written_key):
+            await store.set_state_float(db, work, track.written_key, end_ts, now)
     return {"id": run_id, "mode": mode, "decision": decision, "reason": reason[:600], "chapter_id": chapter_id,
             "chapter_title": chapter_title[:160], "created_at": now}
 
@@ -561,7 +614,7 @@ def _new_group_spec(value: Any) -> dict[str, str] | None:
     title = str(value.get("title") or "").strip()
     if not title or (value.get("new") is False):
         return None
-    return {"title": title[:120], "description": str(value.get("description") or "").strip()[:3000]}
+    return {"title": title[:120], "description": str(value.get("description") or "").strip()[:4000]}
 
 
 def _is_handle_only(value: dict) -> bool:
@@ -575,6 +628,9 @@ async def apply_placement(db, work: NarrativeWork, chapter_id: str, raw: Any, ct
     if not isinstance(raw, dict):
         return summary
     actor, origin = work.actor, "digest"
+    # 补写旧日的篇章在卷和主题里也按发生时间排在前面；平常的新篇接在末尾。
+    position = ctx.get("insert_sort_order")
+    position = float(position) if position is not None else None
     volume_raw = raw.get("volume")
     volume = _group_ref(volume_raw, ctx, VOLUME)
     if volume is None:
@@ -583,30 +639,26 @@ async def apply_placement(db, work: NarrativeWork, chapter_id: str, raw: Any, ct
             volume, created = await store.create_group(db, work, kind=VOLUME, actor=actor, origin=origin,
                                                        now=now, **spec)
             summary["volume_created"] = created
-    if volume and await store.add_member(db, work, volume["id"], chapter_id, actor=actor, origin=origin, now=now):
+    if volume and await store.add_member(db, work, volume["id"], chapter_id, actor=actor, origin=origin, now=now,
+                                         position=position):
         summary["volume"] = volume["title"]
     themes_raw = raw.get("themes") if isinstance(raw.get("themes"), list) else []
-    created_count = 0
-    for value in themes_raw[:20]:
+    for value in themes_raw:
         theme = _group_ref(value, ctx, THEME)
         if theme is None:
             spec = _new_group_spec(value)
             if not spec:
                 continue
-            existing = await store.find_group_by_title(db, work, THEME, spec["title"])
-            if existing is None and created_count >= MAX_NEW_THEMES:
-                continue
             theme, created = await store.create_group(db, work, kind=THEME, actor=actor, origin=origin,
                                                       now=now, **spec)
             if created:
-                created_count += 1
                 summary["themes_created"].append(theme["title"])
         if theme["title"] not in summary["themes"] and await store.add_member(
-                db, work, theme["id"], chapter_id, actor=actor, origin=origin, now=now):
+                db, work, theme["id"], chapter_id, actor=actor, origin=origin, now=now, position=position):
             summary["themes"].append(theme["title"])
     if work.star_view and isinstance(raw.get("links"), list):
         allowed = {ch["id"] for ch in ctx["recent"]}
-        for link in raw["links"][:MAX_LINKS]:
+        for link in raw["links"]:
             if not isinstance(link, dict):
                 continue
             other = str(link.get("chapter_id") or link.get("to") or "").strip()
@@ -646,6 +698,11 @@ async def apply_decision(db, work: NarrativeWork, *, payload: dict[str, Any], mo
                                 end_ts=end_ts, message_count=len(chunk_msgs), memory_count=len(created_memories),
                                 model=model, now=now)
 
+    async def failed(final_reason):
+        info = await run("error", final_reason)
+        return _result("error", ok=False, reason=final_reason, run=info,
+                       message=f"{title_name}续写结果无效：{final_reason}，这一段留待下次重新评估"), None
+
     async def skipped(final_reason, chapter_id="", chapter_title="", message=None):
         info = await run("skipped", final_reason, chapter_id, chapter_title)
         return _result("skipped", reason=final_reason, run=info, chapter_id=chapter_id,
@@ -659,7 +716,7 @@ async def apply_decision(db, work: NarrativeWork, *, payload: dict[str, Any], mo
         title = str(raw.get("title") or "").strip()[:160]
         content = str(raw.get("content") or "").strip()[:100000]
         if not title or len(normalize_cmp_text(content)) < 12:
-            return await skipped(reason or "模型未给出完整篇章标题或正文，已按跳过处理")
+            return await failed("决定新写一篇，但没有给出完整的标题或正文")
         period_label = str(raw.get("period_label") or "").strip()[:120]
         if not period_label and start_ts > 0:
             start_day = datetime.fromtimestamp(start_ts).strftime("%Y-%m-%d")
@@ -684,7 +741,7 @@ async def apply_decision(db, work: NarrativeWork, *, payload: dict[str, Any], mo
         }
         if work.star_view:
             fields["attrs"] = json.dumps(store.clean_star(raw), ensure_ascii=False)
-        chapter_id = await store.insert_chapter(db, work, fields, now=now)
+        chapter_id = await store.insert_chapter(db, work, fields, now=now, sort_order=ctx.get("insert_sort_order"))
         placement = await apply_placement(db, work, chapter_id, payload.get("placement"), ctx, now)
         final_reason = reason or "这段经历有清晰的重心与回响，已新写一篇草稿"
         info = await run("written", final_reason, chapter_id, title)
@@ -703,8 +760,10 @@ async def apply_decision(db, work: NarrativeWork, *, payload: dict[str, Any], mo
             (target_id,),
         )
         row = found[0] if found else None
-    if not row or len(normalize_cmp_text(addition)) < 12:
-        return await skipped(reason or "未定位到可追加「后来」的既有篇章或附注内容过短，已跳过")
+    if not row:
+        return await failed("决定追加「后来」，但目标篇章不存在或已归档")
+    if len(normalize_cmp_text(addition)) < 12:
+        return await failed("决定追加「后来」，但附注内容缺失或过短")
     before = store.decode_chapter(row)
     existing_refl = str(before.get("reflection") or "").strip()
     if normalize_cmp_text(addition) in normalize_cmp_text(existing_refl):
@@ -728,14 +787,16 @@ async def apply_decision(db, work: NarrativeWork, *, payload: dict[str, Any], mo
                    chapter_title=before["title"], message=f"{title_name}为《{before['title']}》补充了「后来」"), "updated"
 
 
-async def _carryover(db, work: NarrativeWork, chunk_msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+async def _carryover(db, work: NarrativeWork, chunk_msgs: list[dict[str, Any]], track: Track = MAIN,
+                     rooms: set[str] | None = None) -> list[dict[str, Any]]:
     """上一段刚被跳过时，带上 24 小时内、上次成篇之后的前文，帮助把半截的事接起来。"""
     if not chunk_msgs:
         return []
-    last_written = await store.get_state_float(db, work, "last_written_end_ts")
+    last_written = await store.get_state_float(db, work, track.written_key)
+    marks = ",".join("?" for _ in track.modes)
     row = await (await db.execute(
-        f"SELECT source_end_ts FROM {work.table('digest_runs')} WHERE decision='skipped' "
-        "ORDER BY created_at DESC LIMIT 1"
+        f"SELECT source_end_ts FROM {work.table('digest_runs')} WHERE decision='skipped' AND mode IN ({marks}) "
+        "ORDER BY created_at DESC LIMIT 1", track.modes,
     )).fetchone()
     if not row or float(row[0]) <= last_written:
         return []
@@ -743,7 +804,7 @@ async def _carryover(db, work: NarrativeWork, chunk_msgs: list[dict[str, Any]]) 
     floor = max(last_written, start - CARRYOVER_WINDOW_SECONDS)
     if start <= 0 or floor >= start:
         return []
-    prior = await sources.fetch_messages(db, work, after_ts=floor, up_to_ts=start, limit=80, newest=True)
+    prior = await sources.fetch_messages(db, work, after_ts=floor, up_to_ts=start, limit=80, newest=True, rooms=rooms)
     seen = {str(m.get("_source_id")) for m in chunk_msgs}
     return [m for m in prior if float(m.get("created_at") or 0) < start and str(m.get("_source_id")) not in seen]
 
@@ -792,24 +853,34 @@ async def broadcast(work: NarrativeWork, change: str | None, chapter_id: str, ru
         pass
 
 
+async def _history_sort_order(db, work: NarrativeWork) -> int:
+    """补写旧日的新篇按发生时间排在已有篇章之前：第一次取最前一篇之前留出的位置，之后依次往后排。"""
+    raw = await store.get_state(db, work, HISTORY_NEXT_SORT)
+    if raw is not None:
+        return int(raw)
+    row = await (await db.execute(f"SELECT COALESCE(MIN(sort_order), 1) FROM {work.table('chapters')}")).fetchone()
+    return int(row[0]) - 10000
+
+
 async def _evaluate_chunk(work: NarrativeWork, rt: runtime_mod.Runtime, chunk: list[tuple[dict, str]], *,
                           created_memories: list[dict[str, Any]], mode: str, advance: bool,
-                          allow_carryover: bool) -> dict[str, Any]:
-    """评估一段原文：成功（含跳过）时记录并推进进度，失败时只记一条失败记录、进度不动。"""
+                          allow_carryover: bool, track: Track = MAIN, rooms: set[str] | None = None) -> dict[str, Any]:
+    """评估一段原文：给出有效决定（含主动跳过）时记录并推进进度；调用失败或结果无效时只记一条失败，进度不动。"""
     chunk_msgs = [m for m, _ in chunk]
     lines = [line for _, line in chunk if line]
     now = time.time()
+    history = track is HISTORY
     async with store.connect() as db:
         db.row_factory = aiosqlite.Row
         await store.ensure_schema(db, work)
         await db.commit()
-        cursor = await load_cursor(db, work)
+        cursor = await load_cursor(db, work, track)
         if not lines:
             if advance:
-                await save_cursor(db, work, chunk_msgs, now, cursor)
+                await save_cursor(db, work, chunk_msgs, now, cursor, track)
                 await db.commit()
             return _result("skipped", reason="本段没有可读文本内容", run=None, message=f"{work.book_title}本段无可写文本")
-        prior = await _carryover(db, work, chunk_msgs) if allow_carryover else []
+        prior = await _carryover(db, work, chunk_msgs, track, rooms) if allow_carryover else []
         context_text, context_msgs = _context_text(work, prior, rt.ai_name, rt.user_name)
         memories = _memories_for_chunk(created_memories, chunk_msgs)
         try:
@@ -820,12 +891,13 @@ async def _evaluate_chunk(work: NarrativeWork, rt: runtime_mod.Runtime, chunk: l
             found = []
         known = {m["id"] for m in memories if m.get("id")}
         memories += [m for m in found if m["id"] not in known]
-        ctx = await book_context(db, work)
+        around = await _history_sort_order(db, work) if history else None
+        ctx = await book_context(db, work, around=around)
         await db.commit()
 
     prompt = build_prompt(work, ai_name=rt.ai_name, user_name=rt.user_name, persona_block=rt.persona_block,
                           transcript_text="\n".join(lines), context_text=context_text,
-                          created_memories=memories, ctx=ctx, now_ts=now)
+                          created_memories=memories, ctx=ctx, now_ts=now, extra_note=HISTORY_NOTE if history else "")
     error_reason, payload = "", None
     try:
         from diary import diary_response_error
@@ -845,7 +917,7 @@ async def _evaluate_chunk(work: NarrativeWork, rt: runtime_mod.Runtime, chunk: l
         db.row_factory = aiosqlite.Row
         await db.execute("BEGIN IMMEDIATE")
         try:
-            cursor = await load_cursor(db, work)
+            cursor = await load_cursor(db, work, track)
             if error_reason or payload is None:
                 info = await record_run(db, work, mode=mode, decision="error", reason=error_reason or "续写调用失败",
                                         chapter_id="", chapter_title="", start_ts=start_ts, end_ts=end_ts,
@@ -861,12 +933,17 @@ async def _evaluate_chunk(work: NarrativeWork, rt: runtime_mod.Runtime, chunk: l
                     await db.rollback()
                     return _result("skipped", reason="这一段已经评估过", run=None,
                                    message=f"{work.book_title}这一段已经评估过")
+                if history:
+                    ctx["insert_sort_order"] = await _history_sort_order(db, work)
                 result, change = await apply_decision(
                     db, work, payload=payload, mode=mode, model=rt.model_label, chunk_msgs=chunk_msgs,
                     allowed_msgs=chunk_msgs + context_msgs, created_memories=memories, ctx=ctx, now=time.time(),
                 )
-                if advance:
-                    await save_cursor(db, work, chunk_msgs, time.time(), cursor)
+                if result["decision"] != "error":
+                    if advance:
+                        await save_cursor(db, work, chunk_msgs, time.time(), cursor, track)
+                    if history and result["decision"] == "written":
+                        await store.set_state(db, work, HISTORY_NEXT_SORT, str(ctx["insert_sort_order"] + 1))
                 await db.commit()
         except Exception:
             await db.rollback()
@@ -882,12 +959,50 @@ def _combine(results: list[dict[str, Any]], work: NarrativeWork, pending_left: i
     errors = [r for r in results if r["decision"] == "error"]
     wrote = [r for r in results if r["decision"] in ("written", "reflection_added")]
     main = wrote[0] if wrote else (errors[0] if errors else results[-1])
-    combined = {**main, "chunks": len(results), "pending_left": pending_left}
+    combined = {**main, "chunks": len(results), "pending_left": pending_left, "failed": bool(errors)}
     if len(wrote) > 1:
         combined["message"] = "；".join(r["message"] for r in wrote)
     if wrote and errors:
-        combined["message"] += f"；另有一段续写失败，留待下次继续"
+        combined["message"] += "；另有一段续写失败，留待下次继续"
     return combined
+
+
+async def _count_pending(db, work: NarrativeWork, track: Track, upper_ts: float | None,
+                         rooms: set[str] | None = None) -> int:
+    cursor = await load_cursor(db, work, track)
+    rows = await pending_messages(db, work, cursor, upper_ts=upper_ts, limit=COUNT_LIMIT, rooms=rooms)
+    return len(rows)
+
+
+async def _run_track(work: NarrativeWork, rt: runtime_mod.Runtime, *, track: Track, upper_ts: float | None,
+                     batch: list[dict[str, Any]] | None, created_memories: list[dict[str, Any]], mode: str,
+                     max_chunks: int | None, rooms: set[str] | None = None) -> dict[str, Any]:
+    """沿一条进度按时间顺序评估连续的原文段；遇到失败立刻停下，进度停在最后一段成功评估处。"""
+    results: list[dict[str, Any]] = []
+    while max_chunks is None or len(results) < max_chunks:
+        async with store.connect() as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await load_cursor(db, work, track)
+            pending, complete = await pending_window(db, work, cursor, upper_ts=upper_ts, batch=batch, rooms=rooms)
+        if not pending:
+            break
+        chunks = split_chunks(work, pending, rt.ai_name, rt.user_name)
+        if not complete and len(chunks) > 1:
+            # 读取被条数上限截断时，最后一段可能还没读全，留给下一轮从截断处重新切段。
+            chunks = chunks[:-1]
+        for chunk in chunks:
+            if max_chunks is not None and len(results) >= max_chunks:
+                break
+            result = await _evaluate_chunk(work, rt, chunk, created_memories=created_memories, mode=mode,
+                                           advance=True, allow_carryover=True, track=track, rooms=rooms)
+            results.append(result)
+            if result["decision"] == "error":
+                async with store.connect() as db:
+                    left = await _count_pending(db, work, track, upper_ts, rooms)
+                return _combine(results, work, left)
+    async with store.connect() as db:
+        left = await _count_pending(db, work, track, upper_ts, rooms)
+    return _combine(results, work, left)
 
 
 async def _run_pending(work: NarrativeWork, rt: runtime_mod.Runtime, *, upper_ts: float | None,
@@ -905,23 +1020,11 @@ async def _run_pending(work: NarrativeWork, rt: runtime_mod.Runtime, *, upper_ts
                                    message=f"{work.book_title}还没有续写进度，等下一次记忆整理后开始")
                 # 第一次启用：只从这一批开始，不回头补写全部历史；起点先落库，首段失败也不会丢。
                 first = min(float(m.get("created_at") or 0) for m in batch)
-                cursor = (first - 1e-3, set())
-                await store.set_state(db, work, CURSOR_TS, repr(cursor[0]))
+                await store.set_state(db, work, CURSOR_TS, repr(first - 1e-3))
                 await store.set_state(db, work, CURSOR_IDS, "[]")
                 await db.commit()
-            pending = await pending_messages(db, work, cursor, upper_ts=upper_ts, batch=batch)
-        chunks = split_chunks(work, pending, rt.ai_name, rt.user_name)
-        results = []
-        done = 0
-        for chunk in chunks[:MAX_CHUNKS_PER_RUN]:
-            result = await _evaluate_chunk(work, rt, chunk, created_memories=created_memories,
-                                           mode=mode, advance=True, allow_carryover=True)
-            results.append(result)
-            if result["decision"] == "error":
-                break
-            done += 1
-        left = sum(len(c) for c in chunks[done:])
-        return _combine(results, work, left)
+        return await _run_track(work, rt, track=MAIN, upper_ts=upper_ts, batch=batch,
+                                created_memories=created_memories, mode=mode, max_chunks=MAX_CHUNKS_PER_RUN)
 
 
 async def continue_from_digest(work: NarrativeWork, rt: runtime_mod.Runtime, *, batch_msgs: list[dict[str, Any]],
@@ -947,8 +1050,15 @@ async def skip_while_disabled(work: NarrativeWork, upper_ts: float,
         cursor = await load_cursor(db, work)
         if cursor is not None and cursor[0] >= upper_ts:
             return
+        skipped = await pending_messages(db, work, cursor, upper_ts=upper_ts, batch=batch, limit=COUNT_LIMIT) \
+            if cursor is not None else list(batch or [])
         at_upper = await sources.fetch_messages(db, work, after_ts=upper_ts - 1e-3, up_to_ts=upper_ts, limit=50)
         at_upper += [m for m in batch or [] if float(m.get("created_at") or 0) == upper_ts]
+        # 有意不续写的范围也留一条记录，进度的每一段都能对上是评估过还是按设置跳过。
+        start_ts = min((float(m.get("created_at") or 0) for m in skipped), default=upper_ts)
+        await record_run(db, work, mode="disabled", decision="skipped", reason="自动续写关闭期间整理的原文，按设置不续写",
+                         chapter_id="", chapter_title="", start_ts=start_ts, end_ts=upper_ts,
+                         message_count=len(skipped), memory_count=0, model="", now=time.time())
         await save_cursor(db, work, sorted(at_upper, key=lambda m: float(m.get("created_at") or 0)) or
                           [{"created_at": upper_ts, "_source_id": ""}], time.time(), cursor)
         await db.commit()
@@ -964,9 +1074,26 @@ async def continue_pending(work: NarrativeWork, rt: runtime_mod.Runtime | None =
     return await _run_pending(work, rt, upper_ts=anchor, batch=None, created_memories=[], mode="pending")
 
 
+async def continue_history(work: NarrativeWork, *, upper_ts: float, rooms: set[str] | None = None,
+                           rt: runtime_mod.Runtime | None = None) -> dict[str, Any]:
+    """一次性补写旧日：从最早的原文起，按时间评估到 upper_ts 之前，失败即停，再次运行从停下处接着评估。"""
+    rt = rt or await runtime_mod.runtime_for(work)
+    async with _lock(work):
+        async with store.connect() as db:
+            await store.ensure_schema(db, work)
+            if await load_cursor(db, work, HISTORY) is None:
+                await store.set_state(db, work, HISTORY.cursor_ts, repr(0.0))
+                await store.set_state(db, work, HISTORY.cursor_ids, "[]")
+            await db.commit()
+        result = await _run_track(work, rt, track=HISTORY, upper_ts=upper_ts, batch=None, created_memories=[],
+                                  mode="history", max_chunks=None, rooms=rooms)
+    result["complete"] = not result.get("failed") and result.get("pending_left", 0) == 0
+    return result
+
+
 async def evaluate_messages(work: NarrativeWork, msgs: list[dict[str, Any]], *, mode: str,
                             rt: runtime_mod.Runtime | None = None) -> dict[str, Any]:
-    """对一组指定原文做一次评估（手动近期补写、切换时的历史窗口补写），不移动进度。"""
+    """对一组指定原文做一次评估（手动从近期续写），不移动进度。"""
     rt = rt or await runtime_mod.runtime_for(work)
     async with _lock(work):
         chunks = split_chunks(work, msgs, rt.ai_name, rt.user_name)
@@ -1006,8 +1133,8 @@ async def status(work: NarrativeWork, limit: int = 12) -> dict[str, Any]:
         await db.commit()
         anchor = await runtime_mod.digest_anchor(db, work)
         cursor = await load_cursor(db, work)
-        waiting = await pending_messages(db, work, cursor, upper_ts=anchor, limit=2000) if cursor and anchor else []
-        undigested = await sources.fetch_messages(db, work, after_ts=anchor, limit=2000)
+        waiting = await pending_messages(db, work, cursor, upper_ts=anchor, limit=COUNT_LIMIT) if cursor and anchor else []
+        undigested = await sources.fetch_messages(db, work, after_ts=anchor, limit=COUNT_LIMIT)
         last_written = await store.get_state_float(db, work, "last_written_end_ts")
         row = await (await db.execute(
             f"SELECT COUNT(*) FROM {work.table('chapters')} WHERE source_key LIKE ? AND status <> 'archived'",
