@@ -834,5 +834,42 @@ class RiverDigestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(["error", "error", "written"], decisions)
 
 
+    async def test_long_message_is_evaluated_whole_even_beyond_a_segment(self):
+        from narrative import digest as narrative_digest
+
+        ts = time.time() - 900
+        long_text = "开头：" + "那天我写了很长很长的一封信，" * 4000 + "结尾：最后一句是我在等你回来。"
+        self.assertGreater(len(long_text), 50000)
+        await self._seed_private_conversation([
+            ("w1", "user", "我写了一封很长的信给你", ts),
+            ("w2", "assistant", long_text, ts + 10),
+            ("w3", "user", "读到最后了吗", ts + 20),
+        ])
+        async with database.get_db() as db:
+            await db.execute("INSERT INTO river_digest_state(key,value,updated_at) VALUES('last_checked_end_ts',?,?)",
+                             (repr(ts - 1), time.time()))
+            await db.commit()
+        bodies = []
+
+        async def skip(messages, model_key, **kwargs):
+            bodies.append(messages[0]["content"].split("【完整聊天原文（按时间正序）】", 1)[1])
+            return json.dumps({"decision": "skip", "reason": "日常"}, ensure_ascii=False)
+
+        batch = [{"id": "w3", "_source": "private", "_source_id": "private:w3", "role": "user",
+                  "content": "读到最后了吗", "created_at": ts + 20}]
+        with patch.object(narrative_digest, "CHUNK_CHAR_BUDGET", 1000), patch("ai_providers.simple_ai_call", new=skip):
+            result = await river_digest.maybe_continue_river_from_digest(
+                batch_msgs=batch, created_memories=[], model_key="test-model",
+                ai_name="岚", user_name="知", persona_block="",
+            )
+        self.assertEqual(0, result["pending_left"])
+        self.assertEqual(3, len(bodies))
+        whole = [body for body in bodies if "id=private:w2" in body]
+        self.assertEqual(1, len(whole))
+        self.assertIn(long_text, whole[0])
+        self.assertNotIn("截断", "".join(bodies))
+        self.assertNotIn("我写了一封很长的信给你", whole[0])
+
+
 if __name__ == "__main__":
     unittest.main()

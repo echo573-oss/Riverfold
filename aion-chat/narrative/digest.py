@@ -28,11 +28,11 @@ from narrative.store import THEME, VOLUME
 from narrative.works import NarrativeWork
 
 # 以下只是一次调用的读取与执行预算，超出部分按进度留到下一次，不会丢：
-# - 真实数据里单条最长不到 1800 字，6000 字只防异常粘贴；
-# - 每段约 4 万字，是一次能从容读完一段连续经历、又给目录与近况留足上下文的长度；
+# - 单条原文一律完整进入评估，不截断；
+# - 每段约 4 万字，是一次能从容读完一段连续经历、又给目录与近况留足上下文的长度，
+#   单条就超过这个长度的原文自成一段，仍然完整；
 # - 一次记忆整理最多接着评估 3 段，避免积压时一次整理里连着调用太多次模型；
 # - 每次最多先读 800 条原文切段，读不完的从截断处接着读。
-PER_MESSAGE_CHAR_LIMIT = 6000
 CHUNK_CHAR_BUDGET = 40000
 CARRYOVER_CHAR_BUDGET = 8000
 CARRYOVER_WINDOW_SECONDS = 86400
@@ -220,8 +220,6 @@ def _speaker(work: NarrativeWork, msg: dict[str, Any], ai_name: str, user_name: 
 
 def transcript_line(work: NarrativeWork, msg: dict[str, Any], ai_name: str, user_name: str) -> str:
     content = sources.extract_media_transcript(msg).strip()
-    if len(content) > PER_MESSAGE_CHAR_LIMIT:
-        content = content[:PER_MESSAGE_CHAR_LIMIT] + "…（过长已截断）"
     ts_val = float(msg.get("created_at") or 0)
     ts_label = datetime.fromtimestamp(ts_val).strftime("%Y-%m-%d %H:%M") if ts_val > 0 else "时间未知"
     channel = "群聊" if msg.get("_source") == "group" else "私聊"
@@ -230,7 +228,7 @@ def transcript_line(work: NarrativeWork, msg: dict[str, Any], ai_name: str, user
 
 def split_chunks(work: NarrativeWork, msgs: list[dict[str, Any]], ai_name: str, user_name: str,
                  budget: int | None = None) -> list[list[tuple[dict[str, Any], str]]]:
-    """按时间顺序切段，每段不超过预算；空消息仍跟随所在段推进进度，但不进提示词。"""
+    """按时间顺序切段，每段不超过预算；单条超过预算的原文自成一段、完整保留。空消息仍跟随所在段推进进度，但不进提示词。"""
     budget = budget or CHUNK_CHAR_BUDGET
     chunks: list[list[tuple[dict[str, Any], str]]] = []
     current: list[tuple[dict[str, Any], str]] = []
