@@ -60,6 +60,29 @@ class StewardTests(_DirectCase):
             self.assertIn(value, block)
         self.assertTrue(any("结果可能不全" in m["content"] for m in history))
 
+    async def test_receipt_selection_checks_evidence_and_reuses_reads(self):
+        first, second = await self.upload_receipt(), await self.upload_receipt()
+        for text in ("只存宽带缴费截图", "只保留净水器那张", "全部留存", "两张配色哪个好看", "只存那张320元的"):
+            await self.send(self.man, text, record_only=True, attachments=[first, second])
+        items = [dict(i=i, fact="", archive=choice)
+                 for i, choice in enumerate(([1], "inspect", "all", [], "inspect"))]
+        reads = ["滤芯实付320", "宽带实付320"] * 4
+        with patch("memory._call_sentinel_vision", AsyncMock(side_effect=reads)) as vision, \
+                patch.object(life_diary, "_call_model", AsyncMock(side_effect=[
+                    dict(items=items), dict(matches=[dict(i=2, quote="宽带实付320")]),
+                    dict(matches=[dict(i=1, quote="不存在的净水器发票")]),
+                    dict(matches=[dict(i=2, quote="实付320")])])) as model:
+            await steward.daily()
+        self.assertEqual(vision.await_count, 8)
+        self.assertEqual(model.await_count, 4)
+        for value in reads[:2]:
+            self.assertIn(value, model.await_args_list[1].args[0])
+        from routes.life_diary import pages
+        day = datetime.now().date()
+        result = (await pages(day, day))["days"][day.isoformat()]
+        self.assertEqual(result["originals"], {"0": [second], "1": [first, second]})
+        self.assertIn("未能确定", str(await self.messages(self.man)))
+
     async def test_receipt_lookup_and_restore(self):
         import json
         import sqlite3
