@@ -6,10 +6,13 @@
 <meta name="theme-color" content="#f7f4ec">
 <title>河 · 仍在写的书</title>
 <link rel="stylesheet" href="/static/common.css?v=20261228-fe87c0">
-<link rel="stylesheet" href="/static/river.css?v=20261120-cd936b">
+<link rel="stylesheet" href="/static/aion-dialog.css?v=20261228-a0920d">
+<link rel="stylesheet" href="/static/river.css?v=20261231-3c97c3">
 <link rel="manifest" href="/manifest.json">
 </head>
-<body data-theme="light">
+<body data-theme="light" data-book-api="/api/river" data-book-path="/river" data-book-name="《河》"
+      data-author-name="岚" data-theme-label="回声" data-ws-prefix="river" data-capability="river_digest"
+      data-memory-href="/memory?store=main">
 <div class="sub-page river-app">
   <header class="top-bar river-top">
     <button type="button" class="back-btn" onclick="navigateSubPageBack()" aria-label="返回小家">‹</button>
@@ -37,7 +40,7 @@
         <span class="sr-only">搜索章节</span>
         <input type="search" id="chapterSearch" maxlength="200" placeholder="搜索全书标题或正文…" autocomplete="off">
       </label>
-      <label class="river-archive-toggle"><input type="checkbox" id="showArchived"> 显示归档章节</label>
+      <label class="river-archive-toggle"><input type="checkbox" id="showArchived"> 显示归档篇章</label>
       <nav id="chapterList" class="river-chapter-list" aria-label="选择章节"></nav>
       <div id="chapterCount" class="river-sidebar-count"></div>
       <div class="river-sidebar-foot">有些故事还没写完。<br>以后可以慢慢补上。</div>
@@ -62,10 +65,12 @@
         <div id="readerKicker" class="river-kicker"></div>
         <h2 id="readerTitle" class="river-article-title"></h2>
         <div id="readerSubtitle" class="river-subtitle"></div>
+        <div id="readerPlacement" class="river-placement"></div>
         <div class="river-ornament" aria-hidden="true"></div>
         <div class="river-reading-spread">
           <div class="river-reading-text">
             <div id="readerBody" class="river-body"></div>
+            <nav id="readerMembers" class="river-members" aria-label="这一组里的篇章" hidden></nav>
             <section id="readerReflection" class="river-reflection" hidden>
               <h3>后来 · 我现在怎样理解</h3>
               <div id="reflectionText"></div>
@@ -81,7 +86,7 @@
           <button type="button" id="historyButton" class="river-text-button">修改历史</button>
           <button type="button" id="archiveButton" class="river-text-button">归档</button>
         </div>
-        <details class="river-sources">
+        <details id="readerSources" class="river-sources">
           <summary>关联记忆与原文线索 <span id="sourceCount"></span></summary>
           <div class="river-sources-inside">
             <h4>原文位置</h4>
@@ -112,6 +117,13 @@
       <label>副标题 <input id="editSubtitle" maxlength="300" placeholder="关于……"></label>
       <label>正文 <textarea id="editContent" rows="15" maxlength="100000" required placeholder="从真正发生过的某个瞬间写起。"></textarea></label>
       <label>后来怎样理解（可留空）<textarea id="editReflection" rows="4" maxlength="30000" placeholder="留给后来回望时的一段话。"></textarea></label>
+      <details class="river-editor-sources">
+        <summary>放进目录</summary>
+        <label>所在卷 <select id="editVolume"></select></label>
+        <label id="newVolumeRow" hidden>新一卷的名字 <input id="editNewVolume" maxlength="120" placeholder="第七卷｜……"></label>
+        <fieldset class="river-theme-picks"><legend>回声主题（可多选）</legend><div id="editThemes"></div></fieldset>
+        <label>新起一条回声主题（可留空） <input id="editNewTheme" maxlength="120" placeholder="一条以后还会回来的线"></label>
+      </details>
       <details class="river-editor-sources">
         <summary>原文来源与记忆关联</summary>
         <label>原文线索，每行一条 <textarea id="editSources" rows="3" placeholder="RAW-0005.md · M0231–M0245"></textarea></label>
@@ -150,6 +162,23 @@
     <div id="historyItems"></div>
   </section>
 </div>
+<div id="groupOverlay" class="river-overlay" hidden>
+  <section class="river-editor river-group-editor" role="dialog" aria-modal="true" aria-labelledby="groupHeading">
+    <header class="river-editor-header">
+      <div><small>CONTENTS</small><h2 id="groupHeading">编辑</h2></div>
+      <button type="button" id="closeGroup" class="river-icon-button" aria-label="关闭">×</button>
+    </header>
+    <form id="groupForm">
+      <label>名字 <input id="groupTitle" maxlength="120" required></label>
+      <label>说明 <textarea id="groupDescription" rows="10" maxlength="4000" placeholder="这一卷是怎样的阶段，或这条线讲的是什么。"></textarea></label>
+      <div id="groupMessage" class="river-message" role="status"></div>
+      <div class="river-form-actions">
+        <button type="button" id="cancelGroup" class="river-outline-button">取消</button>
+        <button type="submit" id="saveGroup" class="river-solid-button">保存</button>
+      </div>
+    </form>
+  </section>
+</div>
 <div id="digestOverlay" class="river-overlay" hidden>
   <section class="river-history river-digest-modal" role="dialog" aria-modal="true" aria-labelledby="digestHeading">
     <header class="river-editor-header">
@@ -160,7 +189,7 @@
       <label class="river-digest-switch">
         <span>
           <strong>跟随主记忆整理自动续写</strong>
-          <small>整理主私聊记忆时，Aion 会读回完整聊天原文，只在确有故事重心时新写草稿或补充「后来」，不为凑数硬写。</small>
+          <small>整理主私聊记忆时，岚会读回完整聊天原文，只在确有故事重心时新写草稿或补充「后来」，并自己决定放进哪一卷、哪条回声；不为凑数硬写。</small>
         </span>
         <input type="checkbox" id="riverDigestToggle">
       </label>
@@ -175,13 +204,16 @@
     <div class="river-digest-history">
       <h3>最近判断记录</h3>
       <div id="digestRunsList"></div>
+      <h3>最近整理目录</h3>
+      <div id="digestEventsList"></div>
     </div>
   </section>
 </div>
 <input type="file" id="manuscriptFile" accept=".md,.markdown,text/markdown,text/plain" hidden>
 <div id="riverToast" class="river-toast" role="status" aria-live="polite"></div>
 <script src="/static/common.js?v=20261228-6a48c5"></script>
-<script src="/static/river-directory.js?v=20261120-384eca"></script>
-<script src="/static/river.js?v=20261121-f5da3f"></script>
+<script src="/static/aion-dialog.js?v=20261203-ce9f07"></script>
+<script src="/static/narrative-directory.js?v=20261231-a213a6"></script>
+<script src="/static/narrative-book.js?v=20261231-79318b"></script>
 </body>
 </html>

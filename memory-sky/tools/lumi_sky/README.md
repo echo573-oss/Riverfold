@@ -1,5 +1,7 @@
 # Lumi 记忆星云（每日写入）
 
+> **即将退役**：小家现在由 Lumi 的记忆整理直接续写《记忆星云》（实现在 `aion-chat/narrative/`，说明见 `aion-chat/docs/narrative-books.md`）。用 `scripts/narrative_cutover.py --apply` 迁入本目录的旧数据并停用计划任务 `AionsHome-LumiSky` 之后，这套每日工具不再使用；`memory-sky/data/` 的旧文件原样保留作历史备份。
+
 这套小工具让 **Lumi 自己**每天决定：知 与 Lumi 的私聊里，有没有值得点亮成「记忆星云」的瞬间。
 星云数据放在 `memory-sky\data\sky.json`，用 memory-sky 原版的数据结构，页面是 `sky.html`。
 
@@ -77,7 +79,6 @@ Start-ScheduledTask -TaskName AionsHome-LumiSky                                 
 
 ## 装进小家（记忆星云）
 
-- 主页图标「记忆星云」→ `/memory-nebula`（页面）；数据走只读接口 `/api/memory-nebula/sky.json`，读的就是 `memory-sky/data/sky.json`，没有任何写接口。
-- 小家侧代码：`aion-chat/memory_nebula/`（routes.py + 构建产物 static/）；`main.py` 里 try/install 一段、`static/home.html` 里 APPS 一行；图标 `public/home-icons-v4/memory-nebula.svg`。
-- 改了 memory-sky 前端后重新构建：在 `memory-sky` 目录执行 `node_modules\.bin\vite build --mode home`（输出到 `aion-chat/memory_nebula/static`，自带 LICENSE 和第三方声明）。每日任务只更新 data，不需要重新构建。
-- 回滚：见 `D:\AionsHome\backups\lumi-sky-*` 里的 main.py / home.html 备份和 changes.diff；删掉 `aion-chat/memory_nebula/` 即可，main.py 里那段 try 会静默跳过。
+- 主页图标「记忆星云」→ `/memory-nebula`（书卷），`/memory-nebula/sky`（星空）。星空数据 `/api/memory-nebula/sky.json` 由小家书稿实时换算，不再读 `memory-sky/data/sky.json`。
+- 小家侧代码：`aion-chat/memory_nebula/`（页面路由 + 星空构建产物 static/）、`aion-chat/narrative/`（书稿、续写、闲时翻看）。
+- 改了 memory-sky 前端后重新构建：在 `memory-sky` 目录执行 `node_modules\.bin\vite build --mode home`（输出到 `aion-chat/memory_nebula/static`，自带 LICENSE 和第三方声明；数据接口与书卷入口写在 `vite.config.js` 的 home 模式里）。

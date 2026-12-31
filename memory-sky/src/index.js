@@ -2,7 +2,7 @@ import {createRenderer} from './renderer.js';
 import './style.css';
 
 /** Mount an isolated constellation. Memory text stays in the supplied data. */
-export function createMemorySky(host, {data, title='记忆星穹', background, onOpen}={}) {
+export function createMemorySky(host, {data, title='记忆星穹', background, onOpen, readLink, backLink}={}) {
   if(!host || !data || !Array.isArray(data.nodes)) throw new TypeError('Provide a host element and data.nodes');
   data=structuredClone(data);
   data.nodes=data.nodes.map(n=>({...n,kind:n.kind||'event',importance:Number.isFinite(n.importance)?Math.max(1,Math.min(5,n.importance)):3,activation:Number.isFinite(n.activation)?n.activation:1}));
@@ -25,6 +25,8 @@ export function createMemorySky(host, {data, title='记忆星穹', background, o
   const root=document.createElement('section');root.className='memory-sky';root.setAttribute('aria-label',title);
   const map=document.createElement('div');map.className='ms-map';root.append(map);
   const heading=document.createElement('div');heading.className='ms-heading';heading.textContent=title;root.append(heading);
+  // 嵌入方可以提供一个返回入口（例如回到书卷），以及从星星打开对应正文的链接。
+  if(backLink?.href){const back=document.createElement('a');back.className='ms-back ms-glass';back.href=backLink.href;back.textContent=backLink.label||'返回';root.append(back);heading.classList.add('ms-heading-after-back');}
   const hint=document.createElement('p');hint.className='ms-hint';hint.textContent='拖动探索 · 点亮一颗星，再点名字读记忆';root.append(hint);
   const button=(text,label)=>{const b=document.createElement('button');b.type='button';b.textContent=text;if(label)b.setAttribute('aria-label',label);return b;};
   const plus=button('+','记忆星座与寻找');plus.className='ms-plus ms-glass';plus.setAttribute('aria-expanded','false');root.append(plus);
@@ -56,7 +58,8 @@ export function createMemorySky(host, {data, title='记忆星穹', background, o
   const memoryTitle=document.createElement('h2');memoryTitle.tabIndex=-1;
   const content=document.createElement('div');content.className='ms-content';
   const divider=document.createElement('hr');divider.className='ms-divider';
-  panel.append(close,date,memoryTitle,divider,content);root.append(panel);
+  const read=document.createElement('a');read.className='ms-read';read.hidden=true;
+  panel.append(close,date,memoryTitle,divider,content,read);root.append(panel);
   const status=document.createElement('div');status.className='ms-status';status.setAttribute('role','status');root.append(status);
   host.append(root);
   let returnFocus=null, destroyed=false;
@@ -65,6 +68,7 @@ export function createMemorySky(host, {data, title='记忆星穹', background, o
     returnFocus=document.activeElement;
     date.textContent=node.date||'';memoryTitle.textContent=node.title||'无题记忆';
     content.textContent=node.content||'这颗星还没有写下正文。';
+    const link=readLink?.(node);read.hidden=!link?.href;if(link?.href){read.href=link.href;read.textContent=link.label||'读全文';}
     panel.hidden=false;hint.hidden=true;panel.scrollTop=0;memoryTitle.focus({preventScroll:true});onOpen?.(node);
   }
   const renderer=createRenderer(map,{expanded:true,data,study:true,onOpen:openMemory,onPick:()=>closePanel(),onClear:()=>closePanel()});

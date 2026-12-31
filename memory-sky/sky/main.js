@@ -1,4 +1,4 @@
-// Lumi 的记忆星云入口：读 data/sky.json（由 tools/lumi_sky 每天更新）。原版演示仍是 index.html。
+// Lumi 的记忆星云星空页：数据由小家从书稿实时换算（/api/memory-nebula/sky.json），每颗星可回到书卷读全文。原版演示仍是 index.html。
 import {createMemorySky} from '../src/index.js';
 import '../demo/demo.css';
 
@@ -16,7 +16,14 @@ try {
   const families = (Array.isArray(raw.families) ? raw.families : [])
     .map(f => ({...f, members: (f.members || []).filter(id => ids.has(id))}))
     .filter(f => f.members.length);
-  createMemorySky(host, {data: {nodes, links: pairs(raw.links), softlinks: pairs(raw.softlinks), families}, title: 'Lumi 的记忆星云'});
+  const BOOK = import.meta.env.VITE_BOOK_URL || '';
+  const sky = createMemorySky(host, {
+    data: {nodes, links: pairs(raw.links), softlinks: pairs(raw.softlinks), families}, title: 'Lumi 的记忆星云',
+    backLink: BOOK ? {href: BOOK, label: '‹ 书卷'} : null,
+    readLink: node => BOOK && node.chapter_id ? {href: BOOK + '?chapter=' + encodeURIComponent(node.chapter_id), label: '在书卷里读全文'} : null,
+  });
+  const wanted = new URLSearchParams(location.search).get('star');
+  if (wanted && ids.has(wanted)) setTimeout(() => sky.focus(wanted), 600);
 } catch (e) {
-  fail('读不到星云数据：' + e.message + '（先运行 tools/lumi_sky/lumi_sky.py 生成）');
+  fail('读不到星云数据：' + e.message);
 }

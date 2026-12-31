@@ -1,0 +1,61 @@
+/* 《记忆星云》书卷：沿用 river.css 的书页结构，只换星图手稿的纸、墨与装饰。
+   data-variant：atlas 天文图谱 / night 夜读星图 / manuscript 手稿星笺（定稿后只保留选中的一套）。 */
+body.nebula-book[data-theme="light"][data-variant="atlas"] {
+  --rv-paper: #f7f5ee; --rv-sidebar: #eeebe2; --rv-shell: #e4e1d7; --rv-ink: #2f3550; --rv-faint: #8c8f9e;
+  --rv-muted: #5c6077; --rv-line: #dcd7c9; --rv-accent: #866a32; --rv-accent-soft: #ece3cc; --rv-field: #fffdf7;
+  --nb-grid: #2f355022; --nb-line: #866a3266; --nb-star: #866a32; --nb-sky: linear-gradient(180deg,#e9e8ee 0%,#f2f0ea 62%,var(--rv-paper) 100%);
+  --nb-title: "Songti SC","Noto Serif CJK SC",Georgia,serif;
+}
+body.nebula-book[data-theme="light"][data-variant="manuscript"] {
+  --rv-paper: #f6efe1; --rv-sidebar: #efe4d0; --rv-shell: #e6d8c0; --rv-ink: #4a3426; --rv-faint: #a28b73;
+  --rv-muted: #77604f; --rv-line: #e0d1b6; --rv-accent: #94482c; --rv-accent-soft: #eedcc3; --rv-field: #fffaf0;
+  --nb-grid: #4a342620; --nb-line: #94482c70; --nb-star: #94482c; --nb-sky: linear-gradient(180deg,#eadcc4 0%,#f1e7d6 60%,var(--rv-paper) 100%);
+  --nb-title: "STKaiti","Kaiti SC","KaiTi","Songti SC",serif;
+}
+body.nebula-book[data-variant="night"],
+body.nebula-book[data-theme="dark"] {
+  --rv-paper: #171c2a; --rv-sidebar: #1c2233; --rv-shell: #0f121c; --rv-ink: #ece5d3; --rv-faint: #8d92a5;
+  --rv-muted: #bbb7aa; --rv-line: #2c3347; --rv-accent: #d6b675; --rv-accent-soft: #283047; --rv-field: #1e2537;
+  --nb-grid: #ece5d31c; --nb-line: #d6b67566; --nb-star: #efd9a6; --nb-sky: linear-gradient(180deg,#121726 0%,#161b29 64%,var(--rv-paper) 100%);
+  --nb-title: "Songti SC","Noto Serif CJK SC",Georgia,serif;
+  color-scheme: dark;
+}
+body.nebula-book { background: var(--rv-shell); }
+body.nebula-book[data-variant="night"] .river-solid-button,
+body.nebula-book[data-theme="dark"] .river-solid-button { color:#191d2b; }
+
+.nebula-book .river-sidebar h1 { font-family: var(--nb-title); letter-spacing:.12em; font-size:32px; }
+.nebula-book .river-article-title { font-family: var(--nb-title); }
+.nebula-book .river-sidebar-kicker { letter-spacing:.28em; }
+.nebula-chart { height:170px; background: var(--nb-sky); overflow:hidden; color: var(--nb-star); }
+.nebula-chart svg { width:100%; height:100%; display:block; }
+.nebula-grid { fill:none; stroke: var(--nb-grid); stroke-width:1; }
+.nebula-ticks { stroke: var(--nb-grid); stroke-width:1; }
+.nebula-constellation { fill:none; stroke: var(--nb-line); stroke-width:1; stroke-dasharray: 3 5; }
+.nebula-stars circle { fill: var(--nb-star); opacity:.82; }
+.nebula-stars circle:nth-child(5) { opacity:1; }
+body.nebula-book[data-variant="manuscript"] .nebula-grid { stroke-dasharray: 2 6; }
+body.nebula-book[data-variant="manuscript"] .nebula-constellation { stroke-dasharray: none; stroke-width:.8; }
+body.nebula-book[data-variant="night"] .nebula-stars circle,
+body.nebula-book[data-theme="dark"] .nebula-stars circle { filter: drop-shadow(0 0 3px var(--nb-star)); }
+
+.nebula-book .river-ornament { width:120px; height:9px; background:none;
+  background-image: radial-gradient(circle, var(--rv-accent) 1.6px, transparent 2px), linear-gradient(var(--rv-line), var(--rv-line));
+  background-size: 9px 9px, 100% 1px; background-repeat: no-repeat; background-position: center, center; }
+.nebula-book .river-reflection { border-left-style: dotted; }
+body.nebula-book[data-variant="manuscript"] .river-reflection { background: transparent; border:1px solid var(--rv-line); border-left:2px solid var(--rv-accent); }
+body.nebula-book[data-variant="atlas"] .river-article { position:relative; }
+body.nebula-book[data-variant="atlas"] .river-kicker { color: var(--rv-accent); }
+.nebula-book .river-front-entry { border:1px solid var(--rv-line); background: var(--rv-paper); }
+.nebula-book .river-empty-symbol { font-size:52px; }
+
+.nebula-star-fields { display:grid; grid-template-columns: 120px 1fr 1fr; gap:13px; align-items:end; }
+.nebula-star-fields input[type="range"] { padding:0; accent-color: var(--rv-accent); }
+.nebula-star-hint { margin:8px 0 0; color: var(--rv-muted); font:11px/1.7 system-ui,sans-serif; }
+@media(max-width:740px){
+  .nebula-chart { height:100px; }
+  .nebula-book .river-sidebar h1 { font-size:22px; }
+}
+@media(max-width:520px){
+  .nebula-star-fields { grid-template-columns: 1fr; }
+}

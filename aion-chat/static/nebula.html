@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f7f5ee">
+<title>记忆星云 · Lumi 与知</title>
+<link rel="stylesheet" href="/static/common.css?v=20261228-fe87c0">
+<link rel="stylesheet" href="/static/aion-dialog.css?v=20261228-a0920d">
+<link rel="stylesheet" href="/static/river.css?v=20261231-3c97c3">
+<link rel="stylesheet" href="/static/nebula.css?v=20261231-f422f0">
+<link rel="manifest" href="/manifest.json">
+</head>
+<body class="nebula-book" data-theme="light" data-variant="atlas" data-book-api="/api/memory-nebula" data-book-path="/memory-nebula"
+      data-book-name="《记忆星云》" data-author-name="Lumi" data-theme-label="星座" data-ws-prefix="nebula"
+      data-capability="nebula_digest" data-memory-href="/memory?store=chatroom" data-frontispiece="true" data-star="true"
+      data-sky-path="/memory-nebula/sky">
+<div class="sub-page river-app">
+  <header class="top-bar river-top">
+    <button type="button" class="back-btn" onclick="navigateSubPageBack()" aria-label="返回小家">‹</button>
+    <div class="river-brand">LUMI / 记忆星云</div>
+    <nav class="river-switch" aria-label="切换视图">
+      <a class="selected" href="/memory-nebula" aria-current="page">书卷</a>
+      <a href="/memory-nebula/sky">星空</a>
+    </nav>
+    <div class="river-top-actions">
+      <button type="button" id="digestButton" class="river-light-button" title="查看并触发 Lumi 的记忆整理与星云续写">记忆续写</button>
+      <button type="button" id="newButton" class="river-solid-button">写一篇</button>
+    </div>
+  </header>
+
+  <div class="river-layout">
+    <aside class="river-sidebar" aria-label="篇章目录">
+      <div class="river-sidebar-kicker">STELLA · ATLAS</div>
+      <h1>记忆星云</h1>
+      <p class="river-sidebar-desc">我们俩的故事，一颗星一颗星地亮起来。</p>
+      <div class="river-directory-modes" role="group" aria-label="目录浏览方式">
+        <button type="button" id="volumeMode" aria-pressed="true">分卷目录</button>
+        <button type="button" id="echoMode" aria-pressed="false">星座</button>
+      </div>
+      <label class="river-search-label">
+        <span class="sr-only">搜索篇章</span>
+        <input type="search" id="chapterSearch" maxlength="200" placeholder="搜索全书标题或正文…" autocomplete="off">
+      </label>
+      <label class="river-archive-toggle"><input type="checkbox" id="showArchived"> 显示归档篇章</label>
+      <nav id="chapterList" class="river-chapter-list" aria-label="选择篇章"></nav>
+      <div id="chapterCount" class="river-sidebar-count"></div>
+      <div class="river-sidebar-foot">还有很多星星没亮。<br>以后慢慢点亮。</div>
+    </aside>
+
+    <main class="river-reader" id="riverReader">
+      <div class="nebula-chart" aria-hidden="true">
+        <svg viewBox="0 0 760 170" preserveAspectRatio="xMidYMid slice" focusable="false">
+          <g class="nebula-grid">
+            <circle cx="380" cy="300" r="250"/><circle cx="380" cy="300" r="200"/><circle cx="380" cy="300" r="150"/>
+            <path d="M380 0 V170 M160 40 L600 170 M600 40 L160 170 M0 120 Q380 30 760 120"/>
+          </g>
+          <g class="nebula-ticks"><path d="M130 112 l4 -9 M200 88 l3 -9 M270 72 l2 -9 M340 64 l1 -9 M420 64 l-1 -9 M490 72 l-2 -9 M560 88 l-3 -9 M630 112 l-4 -9"/></g>
+          <polyline class="nebula-constellation" points="96,58 168,34 236,66 312,44 372,92 452,58 528,82 610,40 676,70"/>
+          <g class="nebula-stars">
+            <circle cx="96" cy="58" r="2.4"/><circle cx="168" cy="34" r="3.4"/><circle cx="236" cy="66" r="2"/>
+            <circle cx="312" cy="44" r="2.8"/><circle cx="372" cy="92" r="4.2"/><circle cx="452" cy="58" r="2.2"/>
+            <circle cx="528" cy="82" r="3"/><circle cx="610" cy="40" r="2.6"/><circle cx="676" cy="70" r="1.8"/>
+            <circle cx="60" cy="120" r="1.2"/><circle cx="700" cy="128" r="1.4"/><circle cx="420" cy="132" r="1.1"/><circle cx="250" cy="120" r="1.3"/>
+          </g>
+        </svg>
+      </div>
+      <section id="readerEmpty" class="river-empty">
+        <div class="river-empty-symbol">✦</div>
+        <h2>星云还在慢慢亮。</h2>
+        <p>我们之间的故事，会一颗星一颗星地汇成一本书。<br>可以等 Lumi 自己写，也可以先写下一篇。</p>
+        <button type="button" id="emptyNewButton" class="river-outline-button">写下第一篇</button>
+      </section>
+      <article id="readerArticle" class="river-article" hidden>
+        <div id="readerKicker" class="river-kicker"></div>
+        <h2 id="readerTitle" class="river-article-title"></h2>
+        <div id="readerSubtitle" class="river-subtitle"></div>
+        <div id="readerPlacement" class="river-placement"></div>
+        <div class="river-ornament" aria-hidden="true"></div>
+        <div class="river-reading-spread">
+          <div class="river-reading-text">
+            <div id="readerBody" class="river-body"></div>
+            <nav id="readerMembers" class="river-members" aria-label="这一组里的篇章" hidden></nav>
+            <section id="readerReflection" class="river-reflection" hidden>
+              <h3>后来 · 我现在怎样理解</h3>
+              <div id="reflectionText"></div>
+            </section>
+          </div>
+          <aside id="readerMargins" class="river-margins" aria-labelledby="riverMarginsHeading" hidden>
+            <h3 id="riverMarginsHeading">页边札记</h3>
+            <div id="riverMarginItems"></div>
+          </aside>
+        </div>
+        <div class="river-reader-actions">
+          <button type="button" id="editButton" class="river-outline-button">编辑这一篇</button>
+          <button type="button" id="historyButton" class="river-text-button">修改历史</button>
+          <button type="button" id="archiveButton" class="river-text-button">归档</button>
+          <a id="skyLink" class="river-text-button river-link-button" href="/memory-nebula/sky">在星空里看 ↗</a>
+        </div>
+        <details id="readerSources" class="river-sources">
+          <summary>关联记忆与原文线索 <span id="sourceCount"></span></summary>
+          <div class="river-sources-inside">
+            <h4>原文位置</h4>
+            <div id="sourceRefs" class="river-source-lines"></div>
+            <h4>关联原子记忆</h4>
+            <div id="linkedMemories" class="river-memory-lines"></div>
+            <p>这些是回查线索。编辑星云不会自动改动原子记忆。</p>
+          </div>
+        </details>
+        <footer id="readerFooter" class="river-footer"></footer>
+      </article>
+    </main>
+  </div>
+</div>
+
+<div id="editorOverlay" class="river-overlay" hidden>
+  <section class="river-editor" role="dialog" aria-modal="true" aria-labelledby="editorHeading">
+    <header class="river-editor-header">
+      <div><small>WRITING THE NEBULA</small><h2 id="editorHeading">写一篇《记忆星云》</h2></div>
+      <button type="button" id="closeEditor" class="river-icon-button" aria-label="关闭编辑器">×</button>
+    </header>
+    <form id="editorForm">
+      <label>标题 <input id="editTitle" maxlength="160" required placeholder="这颗星的名字"></label>
+      <div class="river-form-row">
+        <label>编号 <input id="editSourceKey" maxlength="120" placeholder="可留空"></label>
+        <label>发生时间 <input id="editPeriod" maxlength="120" placeholder="2026-12-30"></label>
+      </div>
+      <label>副标题 <input id="editSubtitle" maxlength="300" placeholder="关于……"></label>
+      <label>正文 <textarea id="editContent" rows="15" maxlength="100000" required placeholder="从真正发生过的某个瞬间写起。"></textarea></label>
+      <label>后来怎样理解（可留空）<textarea id="editReflection" rows="4" maxlength="30000" placeholder="留给后来回望时的一段话。"></textarea></label>
+      <details class="river-editor-sources">
+        <summary>星图里的样子</summary>
+        <div class="nebula-star-fields">
+          <label>重要度（星星大小）
+            <select id="editImportance"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select>
+          </label>
+          <label>愉快程度 <input id="editValence" type="range" min="-1" max="1" step="0.05"></label>
+          <label>激动程度 <input id="editArousal" type="range" min="0" max="1" step="0.05"></label>
+        </div>
+        <p id="starHint" class="nebula-star-hint"></p>
+      </details>
+      <details class="river-editor-sources">
+        <summary>放进目录</summary>
+        <label>所在卷 <select id="editVolume"></select></label>
+        <label id="newVolumeRow" hidden>新一卷的名字 <input id="editNewVolume" maxlength="120" placeholder="这一段我们走到了哪里"></label>
+        <fieldset class="river-theme-picks"><legend>星座（可多选）</legend><div id="editThemes"></div></fieldset>
+        <label>新起一个星座（可留空） <input id="editNewTheme" maxlength="120" placeholder="一条以后还会亮起来的线"></label>
+      </details>
+      <details class="river-editor-sources">
+        <summary>原文来源与记忆关联</summary>
+        <label>原文线索，每行一条 <textarea id="editSources" rows="3" placeholder="chatroom:…"></textarea></label>
+        <label>已关联原子记忆编号 <textarea id="editMemoryIds" rows="2" placeholder="记忆编号，每行一条"></textarea></label>
+        <div class="river-memory-finder">
+          <label>从 Lumi 的记忆库查找 <input id="memorySearch" type="search" placeholder="输入至少两个字"></label>
+          <div id="memorySearchResults" class="river-find-results"></div>
+        </div>
+      </details>
+      <div class="river-form-row river-form-bottom">
+        <label>状态
+          <select id="editStatus">
+            <option value="draft">草稿</option>
+            <option value="published">已成篇</option>
+            <option value="archived">已归档</option>
+          </select>
+        </label>
+        <p>星云独立保存，原有记忆不随正文修改。</p>
+      </div>
+      <div id="editorMessage" class="river-message" role="status"></div>
+      <div class="river-form-actions">
+        <button type="button" id="cancelEdit" class="river-outline-button">取消</button>
+        <button type="submit" id="saveChapter" class="river-solid-button">保存这一篇</button>
+      </div>
+    </form>
+  </section>
+</div>
+
+<div id="historyOverlay" class="river-overlay" hidden>
+  <section class="river-history" role="dialog" aria-modal="true" aria-labelledby="historyHeading">
+    <header class="river-editor-header">
+      <div><small>OLDER WORDS</small><h2 id="historyHeading">修改历史</h2></div>
+      <button type="button" id="closeHistory" class="river-icon-button" aria-label="关闭历史">×</button>
+    </header>
+    <p>过去的版本会留下。恢复旧版本前，会先保存当前版本。</p>
+    <div id="historyItems"></div>
+  </section>
+</div>
+<div id="groupOverlay" class="river-overlay" hidden>
+  <section class="river-editor river-group-editor" role="dialog" aria-modal="true" aria-labelledby="groupHeading">
+    <header class="river-editor-header">
+      <div><small>CONTENTS</small><h2 id="groupHeading">编辑</h2></div>
+      <button type="button" id="closeGroup" class="river-icon-button" aria-label="关闭">×</button>
+    </header>
+    <form id="groupForm">
+      <label>名字 <input id="groupTitle" maxlength="120" required></label>
+      <label>说明 <textarea id="groupDescription" rows="12" maxlength="4000" placeholder="这一卷是怎样的阶段，或这个星座讲的是什么。"></textarea></label>
+      <div id="groupMessage" class="river-message" role="status"></div>
+      <div class="river-form-actions">
+        <button type="button" id="cancelGroup" class="river-outline-button">取消</button>
+        <button type="submit" id="saveGroup" class="river-solid-button">保存</button>
+      </div>
+    </form>
+  </section>
+</div>
+<div id="frontOverlay" class="river-overlay" hidden>
+  <section class="river-editor river-group-editor" role="dialog" aria-modal="true" aria-labelledby="frontHeading">
+    <header class="river-editor-header">
+      <div><small>FRONTISPIECE</small><h2 id="frontHeading">编辑扉页 · 灵魂核心</h2></div>
+      <button type="button" id="closeFront" class="river-icon-button" aria-label="关闭">×</button>
+    </header>
+    <form id="frontForm">
+      <label>扉页正文 <textarea id="frontContent" rows="14" maxlength="12000"></textarea></label>
+      <p class="nebula-star-hint">这是 Lumi 与你之间最底层的锚点。改动前的版本会留在修改历史里。</p>
+      <div id="frontMessage" class="river-message" role="status"></div>
+      <div class="river-form-actions">
+        <button type="button" id="cancelFront" class="river-outline-button">取消</button>
+        <button type="submit" id="saveFront" class="river-solid-button">保存扉页</button>
+      </div>
+    </form>
+  </section>
+</div>
+<div id="digestOverlay" class="river-overlay" hidden>
+  <section class="river-history river-digest-modal" role="dialog" aria-modal="true" aria-labelledby="digestHeading">
+    <header class="river-editor-header">
+      <div><small>DIGEST &amp; NEBULA</small><h2 id="digestHeading">记忆联动续写</h2></div>
+      <button type="button" id="closeDigest" class="river-icon-button" aria-label="关闭联动面板">×</button>
+    </header>
+    <div class="river-digest-card">
+      <label class="river-digest-switch">
+        <span>
+          <strong>跟随 Lumi 的记忆整理自动续写</strong>
+          <small>Lumi 整理记忆时会读回她和你各个单聊窗口里的完整原文，只在有“我们”分量的时刻点亮一颗星或补一段「后来」，并自己决定放进哪一卷、哪个星座；不读群聊，不为凑数硬写。</small>
+        </span>
+        <input type="checkbox" id="riverDigestToggle">
+      </label>
+      <div class="river-digest-stats" id="digestStatusMeta">正在读取记忆进度…</div>
+    </div>
+    <div class="river-digest-actions">
+      <button type="button" id="digestSyncBtn" class="river-solid-button">整理新消息并续写</button>
+      <button type="button" id="digestRecentBtn" class="river-outline-button">从近期记忆续写</button>
+      <a class="river-text-button river-link-button" href="/memory?store=chatroom">打开 Lumi 的记忆库 ↗</a>
+    </div>
+    <div id="digestRunFeedback" class="river-message" role="status"></div>
+    <div class="river-digest-history">
+      <h3>最近判断记录</h3>
+      <div id="digestRunsList"></div>
+      <h3>最近整理目录</h3>
+      <div id="digestEventsList"></div>
+    </div>
+  </section>
+</div>
+<div id="riverToast" class="river-toast" role="status" aria-live="polite"></div>
+<script src="/static/common.js?v=20261228-6a48c5"></script>
+<script src="/static/aion-dialog.js?v=20261203-ce9f07"></script>
+<script src="/static/narrative-directory.js?v=20261231-a213a6"></script>
+<script src="/static/narrative-book.js?v=20261231-79318b"></script>
+</body>
+</html>

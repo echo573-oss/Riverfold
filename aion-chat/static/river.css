@@ -104,6 +104,32 @@ body[data-theme="dark"] .river-landscape { background:linear-gradient(180deg,#25
   .river-margins { margin-top:0; }
 }
 .river-reader-actions { display:flex; justify-content:flex-start; gap:10px; flex-wrap:wrap; margin-top:40px; padding:22px 0; border-top:1px solid var(--rv-line); }
+.river-reader-actions [hidden] { display:none; }
+.river-placement { display:flex; justify-content:center; align-items:baseline; flex-wrap:wrap; gap:4px 6px; margin-top:12px; font:11px/1.7 system-ui,sans-serif; color:var(--rv-faint); }
+.river-placement[hidden] { display:none; }
+.river-placement-label { color:var(--rv-faint); margin-right:2px; }
+.river-placement-part { display:inline-flex; align-items:baseline; flex-wrap:wrap; justify-content:center; gap:0 4px; }
+.river-placement-part + .river-placement-part { margin-left:12px; }
+.river-editor [hidden] { display:none; }
+.river-placement-link { border:0; background:transparent; color:var(--rv-accent); font:11px/1.7 system-ui,sans-serif; padding:6px 4px; min-height:32px; border-radius:5px; }
+.river-placement-link:hover { background:var(--rv-accent-soft); }
+.river-members { display:flex; flex-direction:column; gap:6px; margin-top:28px; }
+.river-members[hidden] { display:none; }
+.river-member { display:flex; align-items:baseline; justify-content:space-between; gap:12px; width:100%; text-align:left; border:1px solid var(--rv-line); background:var(--rv-sidebar); color:var(--rv-ink); border-radius:8px; padding:12px 14px; min-height:44px; }
+.river-member:hover { border-color:var(--rv-accent); }
+.river-member-title { font:14px/1.6 "Songti SC","Noto Serif CJK SC",serif; overflow-wrap:anywhere; }
+.river-member small { flex:none; color:var(--rv-faint); font:11px system-ui,sans-serif; }
+.river-group-entry .river-chapter-name,.river-front-entry .river-chapter-name { color:var(--rv-accent); font-size:12px; }
+.river-front-entry { margin-bottom:4px; }
+.river-theme-picks { border:0; padding:0; margin:13px 0 0; min-width:0; }
+.river-theme-picks legend { font:12px system-ui,sans-serif; color:var(--rv-muted); margin-bottom:8px; }
+.river-theme-picks > div { display:flex; flex-wrap:wrap; gap:6px; }
+.river-editor .river-theme-pick { flex-direction:row; align-items:center; gap:6px; padding:7px 10px; min-height:36px; border:1px solid var(--rv-line); border-radius:7px; background:var(--rv-field); color:var(--rv-ink); font:12px system-ui,sans-serif; cursor:pointer; }
+.river-editor .river-theme-pick input { width:auto; accent-color:var(--rv-accent); }
+.river-digest-event { display:flex; gap:10px; padding:6px 2px; border-bottom:1px dashed var(--rv-line); font:12px/1.6 system-ui,sans-serif; color:var(--rv-ink); }
+.river-digest-event time { flex:none; color:var(--rv-faint); font-size:11px; }
+.river-digest-history h3 + div + h3 { margin-top:16px; }
+.river-group-editor { max-width:640px; }
 .river-sources { border-top:1px solid var(--rv-line); padding:18px 0; color:var(--rv-muted); font:12px system-ui,sans-serif; }
 .river-sources summary { cursor:pointer; color:var(--rv-accent); font-weight:600; }
 .river-sources-inside { padding:18px 0 4px; }
