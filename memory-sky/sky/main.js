@@ -1,4 +1,4 @@
-// Lumi 的记忆星云星空页：数据由小家从书稿实时换算（/api/memory-nebula/sky.json），每颗星可回到书卷读全文。原版演示仍是 index.html。
+// Lumi 的记忆星云星空页：数据由小家从书稿实时换算（/api/memory-nebula/sky.json），每颗星可跳到书卷里对应的那一篇。原版演示仍是 index.html。
 import {createMemorySky} from '../src/index.js';
 import '../demo/demo.css';
 
@@ -20,7 +20,7 @@ try {
   const sky = createMemorySky(host, {
     data: {nodes, links: pairs(raw.links), softlinks: pairs(raw.softlinks), families}, title: 'Lumi 的记忆星云',
     backLink: BOOK ? {href: BOOK, label: '‹ 书卷'} : null,
-    readLink: node => BOOK && node.chapter_id ? {href: BOOK + '?chapter=' + encodeURIComponent(node.chapter_id), label: '在书卷里读全文'} : null,
+    readLink: node => BOOK && node.chapter_id ? {href: BOOK + '?chapter=' + encodeURIComponent(node.chapter_id), label: '去书卷'} : null,
   });
   const wanted = new URLSearchParams(location.search).get('star');
   if (wanted && ids.has(wanted)) setTimeout(() => sky.focus(wanted), 600);
