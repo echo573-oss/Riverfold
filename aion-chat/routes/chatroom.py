@@ -6801,10 +6801,17 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
                     # 可撤回目录不留在缩减范围的 CLI 热线程里。
                     usage_meta["_ephemeral_session"] = True
 
-            source = stream_with_fresh_toc(
-                materials, toc_meta if not full else {}, refresh_scene,
-                lambda ready: route.stream(ready, usage_meta),
-            )
+            def generate(prompts):
+                return stream_with_fresh_toc(
+                    prompts, toc_meta if not full else {}, refresh_scene,
+                    lambda ready: route.stream(ready, usage_meta),
+                )
+
+            if managed and steward_recall and not write_note and not anon_active and scene == scenes.DIRECT:
+                from steward_life_memory import stream_with_lookup
+                source = stream_with_lookup(materials, actor, room_id, route.key, generate)
+            else:
+                source = generate(materials)
         async for chunk in source:
             if usage_meta.get("provider_error"):
                 raise RuntimeError(usage_meta["provider_error"])
