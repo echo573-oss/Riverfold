@@ -53,6 +53,7 @@ EXPECTED_DTMAAS_MODELS = {
     "DTMaaS · DeepSeek V4 Pro": "deepseek-v4-pro-0813",
     "DTMaaS · GLM-5.4": "glm-5.4",
     "DTMaaS · GLM-5.2": "glm-5.2",
+    "DTMaaS · Qwen4-Max": "qwen4-max",
 }
 
 
