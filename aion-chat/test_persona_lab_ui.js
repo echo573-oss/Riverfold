@@ -76,3 +76,11 @@ test('persona-lab.js 分支快照标签、模型字段与岚/Lumi 菜单入口�
   assert.match(chatJs, /branchPrivateMsg\('/);
   assert.match(chatroomJs, /currentRoom\?\.type === 'connor_1v1'[\s\S]*branchChatroomMsg\('/);
 });
+
+test('persona-lab.js 提供默认关闭的系统能力开关与状态提示', () => {
+  const labSrc = fs.readFileSync(scriptPath, 'utf8');
+  assert.match(labSrc, /id="plabCfgCapabilities"/);
+  assert.match(labSrc, /include_system_capabilities:\s*!!modalBodyEl\.querySelector\('#plabCfgCapabilities'\)\.checked/);
+  assert.match(labSrc, /includeCapabilities\s*=\s*overrides\.include_system_capabilities\s*!==\s*undefined\s*\?\s*!!overrides\.include_system_capabilities\s*:\s*!!snap\.include_system_capabilities/);
+  assert.match(labSrc, /snap\.include_system_capabilities\s*\?\s*'含系统能力'\s*:\s*'关闭系统能力'/);
+});

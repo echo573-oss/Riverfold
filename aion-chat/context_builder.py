@@ -276,6 +276,7 @@ async def build_context_segments(
     excluded_capabilities: set[str] | None = None,
     profile_query: str = '',
     profile_audience: str = 'group',
+    include_system_capabilities: bool = True,
 ) -> list:
     """构建分层上下文片段：能力 / 运行时状态 / 外部资料各自成段。
 
@@ -288,12 +289,15 @@ async def build_context_segments(
     excluded = set(excluded_capabilities or set())
     _skip = object()
     private_works = (
-        not whisper_mode and profile_audience == who and who in residents.LEGACY_IDS
+        include_system_capabilities
+        and not whisper_mode and profile_audience == who and who in residents.LEGACY_IDS
         and "agent_delegation" not in excluded and is_capability_enabled("agent_delegation")
     )
     work_refs = set() if private_works else None
 
     async def _load_abilities():
+        if not include_system_capabilities:
+            return []
         return await build_capability_prompt_items(
             user_name,
             whisper_mode=whisper_mode,
@@ -306,7 +310,7 @@ async def build_context_segments(
         )
 
     async def _load_schedules():
-        if not is_capability_enabled("schedule"):
+        if not include_system_capabilities or not is_capability_enabled("schedule"):
             return _skip
         try:
             return await get_active_schedules()
@@ -381,7 +385,7 @@ async def build_context_segments(
         schedule_text = build_schedule_prompt(schedules)
         segments.append(ContextSegment(CTX_RUNTIME, f"【当前日程列表】\n{schedule_text}"))
 
-    if "app_supervision" not in excluded and is_capability_enabled("app_supervision"):
+    if include_system_capabilities and "app_supervision" not in excluded and is_capability_enabled("app_supervision"):
         try:
             from app_supervision_ai import build_app_supervision_status_text
             supervision_status = build_app_supervision_status_text()
@@ -390,7 +394,7 @@ async def build_context_segments(
         except Exception:
             pass
 
-    if "svakom" not in excluded:
+    if include_system_capabilities and "svakom" not in excluded:
         try:
             import svakom_ai
             if svakom_ai.state().get("enabled"):
@@ -400,7 +404,7 @@ async def build_context_segments(
         except Exception:
             pass
 
-    if "transfer" not in excluded and is_capability_enabled("transfer"):
+    if include_system_capabilities and "transfer" not in excluded and is_capability_enabled("transfer"):
         try:
             if who == "connor":
                 from routes.connor_wallet import _get_connor_balance
@@ -412,7 +416,7 @@ async def build_context_segments(
         except Exception:
             pass
 
-    if "english_corner_reminder" not in excluded and is_capability_enabled("english_corner_reminder"):
+    if include_system_capabilities and "english_corner_reminder" not in excluded and is_capability_enabled("english_corner_reminder"):
         try:
             from english_corner import get_unlearned_count
             learning_count = await get_unlearned_count()
@@ -428,7 +432,7 @@ async def build_context_segments(
                 "提醒要简短、具体并符合你的人设，可以哄、逗、轻微激将，或者提出陪学，但不要说教、羞辱或制造焦虑。",
             ))
 
-    if is_capability_enabled("location_context"):
+    if include_system_capabilities and is_capability_enabled("location_context"):
         try:
             from location import format_location_for_prompt, load_location_config
             loc_cfg = load_location_config()
@@ -439,9 +443,10 @@ async def build_context_segments(
         except Exception:
             pass
 
-    device_context_text = get_device_context_for_prompt()
-    if device_context_text:
-        segments.append(ContextSegment(CTX_RUNTIME, device_context_text))
+    if include_system_capabilities:
+        device_context_text = get_device_context_for_prompt()
+        if device_context_text:
+            segments.append(ContextSegment(CTX_RUNTIME, device_context_text))
 
     if private_works:
         from agent_delegation import agent_delegation_mgr
@@ -455,7 +460,7 @@ async def build_context_segments(
     if micro_anchor_text:
         segments.append(ContextSegment(CTX_RUNTIME, micro_anchor_text))
 
-    if "cellar" not in excluded and who in residents.LEGACY_IDS:
+    if include_system_capabilities and "cellar" not in excluded and who in residents.LEGACY_IDS:
         try:
             from cellar import build_actor_intoxication_prompt
             intox_text = await build_actor_intoxication_prompt(who)
@@ -464,9 +469,10 @@ async def build_context_segments(
         except Exception:
             pass
 
-    cli_file_text = build_cli_file_storage_text(model_key)
-    if cli_file_text:
-        segments.append(ContextSegment(CTX_ABILITY, cli_file_text.strip()))
+    if include_system_capabilities:
+        cli_file_text = build_cli_file_storage_text(model_key)
+        if cli_file_text:
+            segments.append(ContextSegment(CTX_ABILITY, cli_file_text.strip()))
 
     if profile_context:
         segments.append(ContextSegment(CTX_EXTERNAL, profile_context))

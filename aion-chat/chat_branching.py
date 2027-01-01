@@ -511,9 +511,10 @@ class PersonaLabBranchTarget(BranchTargetAdapter):
         )
 
         overrides = dict(config_overrides or {})
-        # 默认关闭近期正式跨窗口背景、开启真实长期记忆召回，允许显式覆盖
+        # 默认关闭近期正式跨窗口背景与系统能力、开启真实长期记忆召回，允许显式覆盖
         overrides.setdefault("include_cross_messages", False)
         overrides.setdefault("include_memory_recall", True)
+        overrides.setdefault("include_system_capabilities", False)
         overrides["context_limit"] = snapshot.history_limit
 
         branch_meta = snapshot.to_branch_meta()
@@ -624,10 +625,12 @@ class TimeTravelBranchTarget(BranchTargetAdapter):
         if mode == "original":
             overrides["include_memory_recall"] = False
             overrides["include_cross_messages"] = False
+            overrides["include_system_capabilities"] = False
             overrides["disable_active_memory_search"] = True
         else:
             overrides.setdefault("include_memory_recall", True)
             overrides["include_cross_messages"] = False
+            overrides.setdefault("include_system_capabilities", False)
             overrides["disable_active_memory_search"] = False
 
         mode_label = "原时空" if mode == "original" else "回望模式"

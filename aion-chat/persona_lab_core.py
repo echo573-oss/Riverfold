@@ -662,7 +662,7 @@ def resolve_effective_config(
     elif raw_max_tokens not in (None, ""):
         ignored_unsupported["max_tokens"] = f"当前接入方式（{caps['provider']}）不支持最大输出长度参数"
 
-    # 8. 记忆召回与上下文背景设置（默认开启真实长期记忆只读召回，默认关闭额外跨窗口聊天背景）
+    # 8. 记忆召回、系统能力与上下文背景设置（默认开启真实长期记忆只读召回，默认关闭系统能力与额外跨窗口聊天背景）
     include_memory_recall = (
         bool(ov["include_memory_recall"])
         if "include_memory_recall" in ov and ov["include_memory_recall"] is not None
@@ -671,6 +671,11 @@ def resolve_effective_config(
     include_cross_messages = (
         bool(ov["include_cross_messages"])
         if "include_cross_messages" in ov and ov["include_cross_messages"] is not None
+        else False
+    )
+    include_system_capabilities = (
+        bool(ov["include_system_capabilities"])
+        if "include_system_capabilities" in ov and ov["include_system_capabilities"] is not None
         else False
     )
     raw_limit = ov.get("context_limit")
@@ -704,6 +709,7 @@ def resolve_effective_config(
     if time_travel_mode == "original":
         include_memory_recall = False
         include_cross_messages = False
+        include_system_capabilities = False
         disable_active_memory_search = True
 
     return {
@@ -729,6 +735,7 @@ def resolve_effective_config(
         "max_tokens": effective_max_tokens,
         "include_memory_recall": include_memory_recall,
         "include_cross_messages": include_cross_messages,
+        "include_system_capabilities": include_system_capabilities,
         "disable_active_memory_search": disable_active_memory_search,
         "time_travel_mode": time_travel_mode,
         "scene_anchor_ts": scene_anchor_ts,
@@ -1366,6 +1373,9 @@ def _build_provider_call_args(
         meta["_lab_session_key"] = lab_session_key
     else:
         meta["_ephemeral_session"] = False
+    if not snapshot.get("include_system_capabilities", False):
+        # 关闭系统能力时切换为隔离陪伴开发指令，避免 Codex 提示模型已授权使用【系统能力】块
+        meta["_isolated_companion"] = True
     if supports["reasoning_effort"] and snapshot.get("reasoning_effort"):
         meta["reasoning_effort"] = snapshot["reasoning_effort"]
     if supports["verbosity"] and snapshot.get("verbosity"):

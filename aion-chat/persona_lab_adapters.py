@@ -270,6 +270,7 @@ class AionPersonaAdapter(PersonaAdapter):
             "max_tokens": None,
             "include_memory_recall": True,
             "include_cross_messages": False,
+            "include_system_capabilities": False,
             "context_limit": 30,
         }
 
@@ -299,6 +300,7 @@ class AionPersonaAdapter(PersonaAdapter):
 
         scene_ts = resolve_time_travel_scene_ts(window, effective_config)
         is_original_tt = scene_ts is not None
+        include_system_capabilities = bool(effective_config.get("include_system_capabilities", False))
 
         if is_original_tt:
             # 原时空模式：硬屏蔽所有无历史版本的当下实时状态、画像、近期想法、微锚点与外部动态
@@ -309,18 +311,32 @@ class AionPersonaAdapter(PersonaAdapter):
             now_playing_text = ""
         else:
             # 复用主私聊上下文片段（只读，不传 conv_id 避免触发任何正式窗口互动状态）
-            segments, health_text, now_playing_text = await asyncio.gather(
-                build_context_segments(
+            if include_system_capabilities:
+                segments, health_text, now_playing_text = await asyncio.gather(
+                    build_context_segments(
+                        user_name,
+                        whisper_mode=False,
+                        model_key=model_key,
+                        profile_query=user_content,
+                        profile_audience="aion",
+                        include_kitchen=True,
+                        include_system_capabilities=True,
+                    ),
+                    build_health_summary(),
+                    build_now_playing_block(),
+                )
+            else:
+                segments = await build_context_segments(
                     user_name,
                     whisper_mode=False,
                     model_key=model_key,
                     profile_query=user_content,
                     profile_audience="aion",
-                    include_kitchen=True,
-                ),
-                build_health_summary(),
-                build_now_playing_block(),
-            )
+                    include_kitchen=False,
+                    include_system_capabilities=False,
+                )
+                health_text = ""
+                now_playing_text = ""
             inst_segs = [s for s in segments if s.kind in INSTRUCTION_KINDS]
             state_segs = [s for s in segments if s.kind in STATE_KINDS]
             data_segs = [s for s in segments if s.kind in DATA_KINDS]
@@ -483,6 +499,7 @@ class ConnorPersonaAdapter(PersonaAdapter):
             "max_tokens": None,
             "include_memory_recall": True,
             "include_cross_messages": False,
+            "include_system_capabilities": False,
             "context_limit": 30,
         }
 
@@ -509,6 +526,7 @@ class ConnorPersonaAdapter(PersonaAdapter):
         )
         scene_ts = resolve_time_travel_scene_ts(window, effective_config)
         is_original_tt = scene_ts is not None
+        include_system_capabilities = bool(effective_config.get("include_system_capabilities", False))
 
         state: list[dict[str, Any]] = []
         data: list[dict[str, Any]] = []
@@ -520,6 +538,7 @@ class ConnorPersonaAdapter(PersonaAdapter):
                 include_kitchen=False,
                 profile_query=user_content,
                 profile_audience="connor",
+                include_system_capabilities=include_system_capabilities,
             )
             for seg in segments:
                 msg = seg.to_message()
@@ -615,7 +634,7 @@ class ConnorPersonaAdapter(PersonaAdapter):
             if rt_msg:
                 state.append(rt_msg)
 
-        if not is_original_tt:
+        if not is_original_tt and include_system_capabilities:
             now_playing_text = await build_now_playing_block()
             if now_playing_text:
                 np_msg = context_message(CTX_RUNTIME, now_playing_text)

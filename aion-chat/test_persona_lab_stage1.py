@@ -384,6 +384,125 @@ class TestPersonaLabStage1(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(bad_resp.status_code, 400)
 
+    async def test_system_capabilities_default_off_and_explicit_toggle(self):
+        # 1. 新建测试窗口默认关闭系统能力（岚与 Lumi 一致）
+        win_aion_off = await persona_lab_core.create_lab_window(
+            "aion", config_overrides={"model_key": "Codex-Test", "include_memory_recall": False}
+        )
+        win_connor_off = await persona_lab_core.create_lab_window(
+            "connor", config_overrides={"model_key": "HTTP-Test", "include_memory_recall": False}
+        )
+        self.assertIs(win_aion_off["config_snapshot"]["include_system_capabilities"], False)
+        self.assertIs(win_connor_off["config_snapshot"]["include_system_capabilities"], False)
+
+        # 关闭系统能力时，Codex 调用携带 _isolated_companion=True，不再宣称已授权【系统能力】块
+        _, meta_off, _, _ = persona_lab_core._build_provider_call_args(
+            win_aion_off, win_aion_off["config_snapshot"]
+        )
+        self.assertIs(meta_off.get("_isolated_companion"), True)
+        dev_off, _ = ai_providers._split_codex_chat_messages(
+            [{"role": "system", "content": "人设"}],
+            isolated_companion=bool(meta_off.get("_isolated_companion")),
+        )
+        self.assertNotIn("所有系统能力", dev_off)
+
+        # 2. 关闭系统能力时，上下文不注入 [系统能力] 块、健康数据与正在播放音乐，但保留人设与准确时间
+        aion_adapter = persona_lab_core.get_persona_adapter("aion")
+        connor_adapter = persona_lab_core.get_persona_adapter("connor")
+        health_called = {"n": 0}
+        now_playing_called = {"n": 0}
+
+        async def _fake_health():
+            health_called["n"] += 1
+            return "\n\n[用户健康数据]\n心率:80"
+
+        async def _fake_now_playing():
+            now_playing_called["n"] += 1
+            return "[正在播放]\n测试歌曲"
+
+        with (
+            patch.object(persona_lab_adapters, "build_health_summary", _fake_health),
+            patch.object(persona_lab_adapters, "build_now_playing_block", _fake_now_playing),
+        ):
+            ctx_aion_off = await aion_adapter.build_turn_context(
+                window=win_aion_off,
+                lab_messages=[{"role": "user", "content": "你好"}],
+                user_content="你好",
+                effective_config=win_aion_off["config_snapshot"],
+            )
+            ctx_connor_off = await connor_adapter.build_turn_context(
+                window=win_connor_off,
+                lab_messages=[{"role": "user", "content": "你好"}],
+                user_content="你好",
+                effective_config=win_connor_off["config_snapshot"],
+            )
+
+        aion_off_text = "\n".join(str(m.get("content") or "") for m in ctx_aion_off.messages)
+        connor_off_text = "\n".join(str(m.get("content") or "") for m in ctx_connor_off.messages)
+        self.assertNotIn("[系统能力]", aion_off_text)
+        self.assertNotIn("【当前日程列表】", aion_off_text)
+        self.assertNotIn("[用户健康数据]", aion_off_text)
+        self.assertNotIn("[正在播放]", aion_off_text)
+        self.assertIn("系统当前的准确时间是", aion_off_text)
+        self.assertNotIn("[系统能力]", connor_off_text)
+        self.assertNotIn("【当前日程列表】", connor_off_text)
+        self.assertNotIn("[正在播放]", connor_off_text)
+        self.assertIn("系统当前的准确时间是", connor_off_text)
+        self.assertEqual(health_called["n"], 0)
+        self.assertEqual(now_playing_called["n"], 0)
+
+        # 兼容老快照（不含 include_system_capabilities 键）：默认仍按关闭处理
+        legacy_snapshot = dict(win_aion_off["config_snapshot"])
+        legacy_snapshot.pop("include_system_capabilities", None)
+        ctx_legacy = await aion_adapter.build_turn_context(
+            window=win_aion_off,
+            lab_messages=[{"role": "user", "content": "你好"}],
+            user_content="你好",
+            effective_config=legacy_snapshot,
+        )
+        legacy_text = "\n".join(str(m.get("content") or "") for m in ctx_legacy.messages)
+        self.assertNotIn("[系统能力]", legacy_text)
+
+        # 3. 显式开启系统能力后，恢复注入 [系统能力] 块并恢复正常 Codex 开发指令
+        win_aion_on = await persona_lab_core.update_lab_window_config(
+            win_aion_off["id"], {"include_system_capabilities": True}
+        )
+        self.assertIs(win_aion_on["config_snapshot"]["include_system_capabilities"], True)
+        _, meta_on, _, _ = persona_lab_core._build_provider_call_args(
+            win_aion_on, win_aion_on["config_snapshot"]
+        )
+        self.assertNotIn("_isolated_companion", meta_on)
+        dev_on, _ = ai_providers._split_codex_chat_messages(
+            [{"role": "system", "content": "人设"}],
+            isolated_companion=bool(meta_on.get("_isolated_companion")),
+        )
+        self.assertIn("所有系统能力", dev_on)
+
+        with (
+            patch.object(persona_lab_adapters, "build_health_summary", _fake_health),
+            patch.object(persona_lab_adapters, "build_now_playing_block", _fake_now_playing),
+        ):
+            ctx_aion_on = await aion_adapter.build_turn_context(
+                window=win_aion_on,
+                lab_messages=[{"role": "user", "content": "你好"}],
+                user_content="你好",
+                effective_config=win_aion_on["config_snapshot"],
+            )
+        aion_on_text = "\n".join(str(m.get("content") or "") for m in ctx_aion_on.messages)
+        self.assertIn("[系统能力]", aion_on_text)
+        self.assertIn("[用户健康数据]", aion_on_text)
+        self.assertIn("[正在播放]", aion_on_text)
+        self.assertEqual(health_called["n"], 1)
+        self.assertEqual(now_playing_called["n"], 1)
+
+        # 4. 原时空模式即使误传 include_system_capabilities=True 也强制保持关闭
+        tt_snap = persona_lab_core.resolve_effective_config(
+            aion_adapter.get_formal_config(),
+            {"model_key": "HTTP-Test", "time_travel_mode": "original", "include_system_capabilities": True},
+            persona_id="aion",
+        )
+        self.assertIs(tt_snap["include_system_capabilities"], False)
+
 
 if __name__ == "__main__":
     unittest.main()

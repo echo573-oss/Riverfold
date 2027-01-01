@@ -317,6 +317,7 @@
       const bits = [
         state.displayName || w.persona_id,
         snap.model_name || snap.model_key || '',
+        snap.include_system_capabilities ? '含系统能力' : '关闭系统能力',
         snap.include_memory_recall === false ? '未开记忆召回' : '只读真实记忆',
         snap.include_cross_messages ? '含近期正式背景' : '仅本窗上下文',
       ].filter(Boolean);
@@ -573,6 +574,7 @@
 
       const personaMode = overrides.persona_mode || 'inherit';
       const baseMode = overrides.base_instructions_mode || 'inherit';
+      const includeCapabilities = overrides.include_system_capabilities !== undefined ? !!overrides.include_system_capabilities : !!snap.include_system_capabilities;
       const includeRecall = overrides.include_memory_recall !== undefined ? !!overrides.include_memory_recall : snap.include_memory_recall !== false;
       const includeCross = overrides.include_cross_messages !== undefined ? !!overrides.include_cross_messages : !!snap.include_cross_messages;
       const contextLimit = overrides.context_limit || snap.context_limit || 30;
@@ -646,6 +648,13 @@
         <div class="plab-field">
           <label for="plabCfgExtraRules">额外上下文规则（可选，注入规则通道）</label>
           <textarea id="plabCfgExtraRules" class="plab-textarea" placeholder="区分于人设和 Base Instructions 的临时上下文规则">${escapeHtml(overrides.extra_instructions || '')}</textarea>
+        </div>
+        <div class="plab-switch-row">
+          <div class="plab-switch-text">
+            <span>注入系统能力</span>
+            <small>默认关闭：不注入点歌、日程、家居等系统指令及配套状态，减少干扰（开启后仍会被沙盒拦截，不产生真实操作）</small>
+          </div>
+          <input id="plabCfgCapabilities" type="checkbox"${includeCapabilities ? ' checked' : ''}>
         </div>
         <div class="plab-switch-row">
           <div class="plab-switch-text">
@@ -728,6 +737,7 @@
           persona_mode: personaModeSelect.value,
           persona_text: personaModeSelect.value === 'inherit' ? '' : personaTextArea.value,
           extra_instructions: modalBodyEl.querySelector('#plabCfgExtraRules').value.trim(),
+          include_system_capabilities: !!modalBodyEl.querySelector('#plabCfgCapabilities').checked,
           include_memory_recall: !!modalBodyEl.querySelector('#plabCfgRecall').checked,
           include_cross_messages: !!modalBodyEl.querySelector('#plabCfgCross').checked,
           context_limit: Number(modalBodyEl.querySelector('#plabCfgLimit').value) || 30,
@@ -1163,7 +1173,7 @@
           <input id="plabBranchTitle" class="plab-control" type="text" maxlength="100" placeholder="${escapeHtml(`分支 · ${srcTitle}`)}">
         </div>
         <div class="plab-field-hint" data-plab-branch-hint>${escapeHtml(labBehaviorHint)}</div>
-        <div class="plab-field-hint" data-plab-branch-subhint>默认关闭近期正式跨窗口背景、开启只读长期记忆召回；当前记忆库可能包含分支时间点之后的记忆，不等同于完全还原历史记忆状态。</div>
+        <div class="plab-field-hint" data-plab-branch-subhint>默认关闭系统能力与近期正式跨窗口背景、开启只读长期记忆召回；当前记忆库可能包含分支时间点之后的记忆，不等同于完全还原历史记忆状态。</div>
       `;
       const footerHtml = `
         <button type="button" class="plab-btn" data-plab-branch-cancel>取消</button>
@@ -1224,7 +1234,7 @@
           } else if (isFutureLetter) {
             subhintEl.textContent = '信件封存后进入正式「寄往以后」信箱，不写入正式记忆库。';
           } else {
-            subhintEl.textContent = '默认关闭近期正式跨窗口背景、开启只读长期记忆召回；当前记忆库可能包含分支时间点之后的记忆，不等同于完全还原历史记忆状态。';
+            subhintEl.textContent = '默认关闭系统能力与近期正式跨窗口背景、开启只读长期记忆召回；当前记忆库可能包含分支时间点之后的记忆，不等同于完全还原历史记忆状态。';
           }
         }
         if (submitBtn && !submitBtn.disabled) {
