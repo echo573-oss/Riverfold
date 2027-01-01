@@ -41,7 +41,7 @@ SUMMARY_SOFT_LIMIT = 2500
 NORMAL_BLOCK_LIMIT = 4000
 HARD_BLOCK_LIMIT = 8000
 
-_COMMAND_RE = re.compile(
+MEMORY_SEARCH_COMMAND_RE = re.compile(
     r"[\[［【]\s*MEMORY_SEARCH\s*[:：]\s*(.*?)[\]］】]", re.I | re.S
 )
 _CSV_SPLIT_RE = re.compile(r"[,，、;；\n]+")
@@ -86,7 +86,7 @@ def extract_memory_search_requests(
         return text, []
     requests: list[MemorySearchRequest] = []
     used_chars = 0
-    for match in _COMMAND_RE.finditer(text or ""):
+    for match in MEMORY_SEARCH_COMMAND_RE.finditer(text or ""):
         if len(requests) >= MAX_REQUESTS:
             break
         parts = [part.strip() for part in re.split(r"[|｜]", match.group(1))]
@@ -120,7 +120,7 @@ def extract_memory_search_requests(
                 range_text = option.split("=", 1)[1].strip()
         requests.append(MemorySearchRequest(query, mode, date_text, range_text, include_detail, history, source_id, study, own_study))
         used_chars += len(query)
-    clean = _COMMAND_RE.sub("", text or "")
+    clean = MEMORY_SEARCH_COMMAND_RE.sub("", text or "")
     return clean, requests
 
 

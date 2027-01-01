@@ -209,6 +209,9 @@ class TestTimeTravelMode(unittest.IsolatedAsyncioTestCase):
             events = [e async for e in persona_lab_core.run_lab_turn_stream(win["id"], "还记得吗？")]
         self.assertEqual(events[-1]["status"], "ok")
         self.assertEqual(events[-1]["message"]["content"], "想想看")
+        self.assertFalse(any("检索结果" in e.get("text", "") for e in events))
+        self.assertEqual(events[-1]["blocked_tools"][0]["kind"], "memory_search")
+        self.assertFalse(events[-1]["blocked_tools"][0]["executed"])
         search.assert_not_awaited()
         digest.assert_not_awaited()
 

@@ -21,6 +21,7 @@ import aiosqlite
 
 import native_working_memory
 from active_memory_search import (
+    MEMORY_SEARCH_COMMAND_RE,
     continue_memory_search,
     extract_memory_search_requests,
     format_memory_search_context,
@@ -263,6 +264,7 @@ _INTERCEPT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("mcp_call", re.compile(r"\[MCP:([^\]]+)\]", re.IGNORECASE)),
     ("web_search", re.compile(r"\[SEARCH:([^\]]+)\]", re.IGNORECASE)),
     ("music_play", re.compile(r"\[MUSIC:([^\]]+)\]", re.IGNORECASE)),
+    ("memory_search", MEMORY_SEARCH_COMMAND_RE),
     ("future_letter_request", re.compile(r"[\[［【]\s*FUTURE_LETTER_REQUEST\s*[：:]\s*([^\]］】]+)[\]］】]", re.IGNORECASE)),
 )
 # 支持原生热会话的 CLI / App Server / ACP Provider
@@ -1581,12 +1583,13 @@ async def _run_readonly_memory_search_followup(
 
     返回 (final_text, search_trace_entries, followup_call_records, was_cancelled)。
     """
-    clean, requests = extract_memory_search_requests(first_raw_text)
-    if not requests:
-        return None, [], [], False
     recall_enabled, cutoff_ts = lab_memory_recall(window, snapshot)
     if not recall_enabled or snapshot.get("disable_active_memory_search"):
-        return clean, [], [], False
+        return None, [], [], False
+
+    _, requests = extract_memory_search_requests(first_raw_text)
+    if not requests:
+        return None, [], [], False
 
     actor = str(window["persona_id"]).strip().lower()
     if actor not in ("aion", "connor"):
