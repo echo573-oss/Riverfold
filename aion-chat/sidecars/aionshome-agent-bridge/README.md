@@ -17,7 +17,7 @@ Flow Music 沿用当前订阅，不分个人积分、不设单次积分上限。
 
 安装只写配置。随后在 Antigravity「自动化」页启用该 Sidecar，由桌面端为它启动守护进程并注入 `agentapi` 会话环境。普通终端单独运行守护进程可检查 HTTP，但不代表能创建桌面会话。[官方 Sidecar 说明](https://antigravity.google/docs/sidecars/)
 
-隔离联调时把 `--endpoint` 和 `--artifacts-dir` 都指向测试实例。回传命令会沿用 Bridge 的实际 endpoint，不回落到生产 8080。
+隔离联调时必须使用独立名称（`--name`，例如 `aionshome-agent-bridge-dev`），并把 `--endpoint` 和 `--artifacts-dir` 都指向测试实例，以免覆盖正式 `aionshome-agent-bridge`（脚本也会默认拦截用非正式端口、自定义目录或独立 worktree 覆写正式名）。回传命令会沿用 Bridge 的实际 endpoint，不回落到生产 8080。联调结束后用 `--name <测试名> --revoke` 清理。
 
 ```bash
 # 默认安全创作档（safe_creative）
@@ -29,6 +29,10 @@ python aion-chat/sidecars/aionshome-agent-bridge/install_sidecar.py --tier deskt
 # 开放自主工作档（open_workspace）
 python aion-chat/sidecars/aionshome-agent-bridge/install_sidecar.py --tier open_workspace
 
-# 随时撤销 Sidecar
+# 隔离联调（不触碰正式配置；测完及时撤销）
+python aion-chat/sidecars/aionshome-agent-bridge/install_sidecar.py --name aionshome-agent-bridge-dev --endpoint http://127.0.0.1:18083 --artifacts-dir D:/Temp/delegation-smoke/artifacts
+python aion-chat/sidecars/aionshome-agent-bridge/install_sidecar.py --name aionshome-agent-bridge-dev --revoke
+
+# 随时撤销正式 Sidecar
 python aion-chat/sidecars/aionshome-agent-bridge/install_sidecar.py --revoke
 ```

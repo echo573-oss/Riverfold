@@ -802,6 +802,64 @@ class TestAgentDelegationCore(unittest.IsolatedAsyncioTestCase):
         self.assertIn("agent_delegation/config.json", backup_service.EXTRA_FILES)
         self.assertIn("agent_delegation/artifacts", backup_service.EXTRA_DIRS)
 
+    def test_install_sidecar_blocks_prod_overwrite_and_supports_isolated_name(self):
+        install_mod = _load_module_from_path(
+            "test_install_sidecar_isolation",
+            Path(__file__).resolve().parent / "sidecars" / "aionshome-agent-bridge" / "install_sidecar.py",
+        )
+        fake_home = self.tmp / "fake_home"
+        prod_dir = fake_home / ".gemini" / "config" / "sidecars" / install_mod.SIDECAR_NAME
+        prod_dir.mkdir(parents=True, exist_ok=True)
+        sentinel = '{"sentinel": "prod"}'
+        (prod_dir / "sidecar.json").write_text(sentinel, encoding="utf-8")
+
+        fake_main_repo = self.tmp / "main_repo"
+        (fake_main_repo / ".git").mkdir(parents=True, exist_ok=True)
+        fake_worktree = self.tmp / "wt"
+        fake_worktree.mkdir(parents=True, exist_ok=True)
+        (fake_worktree / ".git").write_text(
+            f"gitdir: {(fake_main_repo / '.git' / 'worktrees' / 'wt').as_posix()}\n",
+            encoding="utf-8",
+        )
+
+        smoke_artifacts = self.tmp / "smoke_artifacts"
+
+        with patch.object(Path, "home", return_value=fake_home), patch.object(install_mod, "REPO_ROOT", fake_main_repo):
+            # 非正式端口不得覆盖正式名
+            rc = install_mod.main(["--endpoint", "http://127.0.0.1:18083"])
+            self.assertEqual(rc, 2)
+            self.assertEqual((prod_dir / "sidecar.json").read_text(encoding="utf-8"), sentinel)
+
+            # 自定义 artifacts-dir 不得覆盖正式名
+            rc = install_mod.main(["--artifacts-dir", str(smoke_artifacts)])
+            self.assertEqual(rc, 2)
+            self.assertEqual((prod_dir / "sidecar.json").read_text(encoding="utf-8"), sentinel)
+
+            # 隔离名称可以独立安装与撤销，不碰正式配置
+            rc = install_mod.main([
+                "--name", "aionshome-agent-bridge-dev",
+                "--endpoint", "http://127.0.0.1:18083",
+                "--artifacts-dir", str(smoke_artifacts),
+            ])
+            self.assertEqual(rc, 0)
+            dev_dir = fake_home / ".gemini" / "config" / "sidecars" / "aionshome-agent-bridge-dev"
+            dev_cfg = json.loads((dev_dir / "sidecar.json").read_text(encoding="utf-8"))
+            self.assertIn("aionshome-agent-bridge-dev", dev_cfg["display_name"])
+            self.assertIn("http://127.0.0.1:18083", dev_cfg["args"])
+            self.assertEqual((prod_dir / "sidecar.json").read_text(encoding="utf-8"), sentinel)
+
+            rc = install_mod.main(["--name", "aionshome-agent-bridge-dev", "--revoke"])
+            self.assertEqual(rc, 0)
+            self.assertFalse(dev_dir.exists())
+            self.assertEqual((prod_dir / "sidecar.json").read_text(encoding="utf-8"), sentinel)
+
+        # 独立 worktree 下默认禁止覆盖或撤销正式名
+        with patch.object(Path, "home", return_value=fake_home), patch.object(install_mod, "REPO_ROOT", fake_worktree):
+            self.assertEqual(install_mod.main([]), 2)
+            self.assertEqual(install_mod.main(["--revoke"]), 2)
+            self.assertTrue(prod_dir.exists())
+            self.assertEqual((prod_dir / "sidecar.json").read_text(encoding="utf-8"), sentinel)
+
 
 if __name__ == "__main__":
     unittest.main()
