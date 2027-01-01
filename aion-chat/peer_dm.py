@@ -10,6 +10,7 @@ import sqlite3
 import time
 import uuid
 from contextlib import aclosing
+from datetime import datetime
 
 from database import get_db
 
@@ -141,7 +142,7 @@ def _transcript(transcript, names):
 async def _turn(actor, room, names, transcript, *, id_, mode, opener_context=""):
     from autonomy import _actor_context
     from chatroom import recall_chatroom_memories, recall_main_chat_memories
-    from context_blocks import CTX_EXTERNAL, CTX_MEMORY, context_message
+    from context_blocks import CTX_EXTERNAL, CTX_MEMORY, CTX_RUNTIME, context_message
     from context_builder import fetch_merged_timeline, render_merged_timeline
     from system_logs import private_model_call
 
@@ -169,12 +170,15 @@ async def _turn(actor, room, names, transcript, *, id_, mode, opener_context="")
             messages.append(context_message(
                 CTX_EXTERNAL, "[你刚刚完成的行动，仅供你决定要聊什么]\n" + opener_context,
             ))
+        now_str = datetime.now().strftime("%Y年%m月%d日  %H:%M:%S")
+        time_message = context_message(CTX_RUNTIME, f"系统当前的准确时间是 {now_str}")
+        if time_message is not None:
+            messages.append(time_message)
         cellar_prompt = ""
         try:
             from cellar import build_peer_dm_cellar_prompt
             cellar_prompt = await build_peer_dm_cellar_prompt(actor, id_)
             if cellar_prompt:
-                from context_blocks import CTX_RUNTIME
                 messages.append(context_message(CTX_RUNTIME, cellar_prompt))
         except Exception:
             pass

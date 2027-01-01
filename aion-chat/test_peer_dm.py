@@ -120,14 +120,19 @@ class PeerDmTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["message"], "回答")
 
     async def test_opening_prompt_warns_before_door_choice_and_uses_own_activity_only(self):
+        from datetime import datetime
+
+        fixed_now = datetime(2026, 12, 30, 8, 30, 53)
         with patch("chatroom.recall_chatroom_memories", new=AsyncMock(return_value=[])), patch.object(
             self.peer, "_ask", new=AsyncMock(return_value={"mode": "closed"})
-        ) as ask:
+        ) as ask, patch.object(self.peer, "datetime") as mock_dt:
+            mock_dt.now.return_value = fixed_now
             await self.peer._turn(
                 "connor", {}, {"aion": "岚", "connor": "Lumi"}, [],
                 id_="peer_new", mode="pending", opener_context="刚才自己的行动",
             )
         messages = ask.await_args.args[1]
+        self.assertIn("系统当前的准确时间是 2026年12月30日  08:30:53", str(messages))
         self.assertIn("刚才自己的行动", str(messages))
         self.assertIn("请你决定开门", messages[-1]["content"])
         self.assertIn("**不带回＝离开后失去这段记忆**", messages[-1]["content"])
