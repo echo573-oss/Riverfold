@@ -80,6 +80,7 @@ EXTRA_FILES = (
     "chat_status.json",
     "chatroom_config.json",
     "worldbook.json",
+    "worldbook_versions.json",
     "location_config.json",
     "location_status.json",
     "settings.json",

@@ -26,6 +26,7 @@ import tts_director
 import antigravity_cli
 from config import ANTIGRAVITY_MODELS, replace_antigravity_models
 from asr import ASR_FIELDS, normalize_asr_settings
+import worldbook_versions
 
 router = APIRouter()
 
@@ -768,6 +769,17 @@ class WorldBookUpdate(BaseModel):
     persona_evolution_enabled: bool = False
     persona_micro_anchor_enabled: Optional[bool] = None
 
+class WorldBookVersionCreate(BaseModel):
+    name: str
+    snapshot: Optional[Dict[str, Any]] = None
+    activate: bool = True
+
+class WorldBookVersionActivate(BaseModel):
+    auto_backup: bool = True
+
+class WorldBookVersionRename(BaseModel):
+    name: str
+
 @router.get("/api/worldbook")
 async def get_worldbook():
     return load_worldbook()
@@ -780,7 +792,61 @@ async def update_worldbook(body: WorldBookUpdate):
         payload.pop("persona_micro_anchor_enabled", None)
     current.update(payload)
     save_worldbook(current)
-    return {"ok": True}
+    versions_state = worldbook_versions.sync_active_version_if_exists(current)
+    res: Dict[str, Any] = {"ok": True}
+    if versions_state is not None:
+        res["versions_state"] = versions_state
+    return res
+
+@router.get("/api/worldbook/versions")
+async def list_worldbook_versions():
+    return worldbook_versions.list_versions_state()
+
+@router.post("/api/worldbook/versions")
+async def create_worldbook_version(body: WorldBookVersionCreate):
+    try:
+        version, state, wb = worldbook_versions.create_version(
+            body.name,
+            snapshot_source=body.snapshot,
+            activate=body.activate,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "version": version, "state": state, "worldbook": wb}
+
+@router.post("/api/worldbook/versions/{version_id}/activate")
+async def activate_worldbook_version(version_id: str, body: Optional[WorldBookVersionActivate] = None):
+    auto_backup = True if body is None else bool(body.auto_backup)
+    try:
+        wb, state, backup_version = worldbook_versions.activate_version(
+            version_id,
+            auto_backup=auto_backup,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc.args[0]) if exc.args else "世界书版本不存在")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "worldbook": wb, "state": state, "backup_version": backup_version}
+
+@router.patch("/api/worldbook/versions/{version_id}")
+async def rename_worldbook_version(version_id: str, body: WorldBookVersionRename):
+    try:
+        version, state = worldbook_versions.rename_version(version_id, body.name)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc.args[0]) if exc.args else "世界书版本不存在")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "version": version, "state": state}
+
+@router.delete("/api/worldbook/versions/{version_id}")
+async def delete_worldbook_version(version_id: str):
+    try:
+        state = worldbook_versions.delete_version(version_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc.args[0]) if exc.args else "世界书版本不存在")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "state": state}
 
 # ── 聊天状态 ──────────────────────────────────────
 @router.get("/api/chat_status")

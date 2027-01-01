@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>世界书</title>
 <link rel="stylesheet" href="/static/common.css?v=20261228-fe87c0">
+<link rel="stylesheet" href="/static/aion-dialog.css?v=20261228-a0920d">
+<link rel="stylesheet" href="/static/worldbook-versions.css?v=20270101-84770e">
 <link rel="stylesheet" href="/static/persona-evolution-panel.css?v=20261123-12d3fe">
 <link rel="manifest" href="/manifest.json">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -105,6 +107,7 @@ body[data-theme="dark"] .wb-fixed-head { background:var(--bg); }
     <h2>世界书</h2>
   </div>
   <div class="wb-fixed-head">
+    <div id="wbVersionBarRoot"></div>
     <div class="wb-name-grid">
       <div class="wb-field-block">
         <label class="form-label" for="wbAiName">AI 名字</label>
@@ -166,9 +169,12 @@ body[data-theme="dark"] .wb-fixed-head { background:var(--bg); }
 </div>
 
 <div id="wbPersonaEvolutionModal"></div>
+<div id="wbVersionModalRoot"></div>
 
 <script src="/static/theme.js?v=20261228-69faf6"></script>
 <script src="/static/common.js?v=20261228-6a48c5"></script>
+<script src="/static/aion-dialog.js?v=20261203-ce9f07"></script>
+<script src="/static/worldbook-versions.js?v=20270101-0b01c5"></script>
 <script src="/static/persona-evolution-panel.js?v=20261123-2e3319"></script>
 <script>
 connectCommonWS();
@@ -475,6 +481,8 @@ function currentUserName() {
 }
 
 let wbEvolutionPanel = null;
+let wbVersionsPanel = null;
+let wbSavedSignature = "";
 
 function syncNameLabels() {
   const aiName = currentAiName();
@@ -485,8 +493,58 @@ function syncNameLabels() {
   document.title = `世界书 - ${aiName}`;
 }
 
+function collectWorldbookSnapshot() {
+  const aiPersona = compileSections("ai", AI_SECTIONS);
+  const userPersona = compileSections("user", USER_SECTIONS);
+  const creativeRules = $("wbCreativeRules").value.trim();
+  return {
+    ai_name: $("wbAiName").value.trim() || "AI",
+    user_name: $("wbUserName").value.trim() || "你",
+    ai_persona: aiPersona,
+    user_persona: userPersona,
+    system_prompt: creativeRules,
+    system_prompt_enabled: $("wbSystemPromptEnabled").checked,
+    persona_schema_version: 1,
+    ai_persona_sections: collectSections("ai", AI_SECTIONS),
+    user_persona_sections: collectSections("user", USER_SECTIONS),
+    creative_rules: creativeRules,
+    persona_section_locks: sectionLocks()
+  };
+}
+
+function currentFormSignature() {
+  if (!window.WorldbookVersionsPanel?.snapshotSignature) return "";
+  return window.WorldbookVersionsPanel.snapshotSignature(collectWorldbookSnapshot());
+}
+
+function markWorldbookSaved() {
+  wbSavedSignature = currentFormSignature();
+  wbVersionsPanel?.updateStateBadge();
+}
+
+function hasUnsavedWorldbookEdits() {
+  return !!wbSavedSignature && currentFormSignature() !== wbSavedSignature;
+}
+
+function applyWorldbookToForm(wb) {
+  $("wbAiName").value = wb.ai_name || "";
+  $("wbUserName").value = wb.user_name || "";
+  $("wbSystemPromptEnabled").checked = wb.system_prompt_enabled !== false;
+
+  const aiSections = normalizeAiSections(wb);
+  const userSections = normalizeUserSections(wb);
+
+  fillSections("ai", AI_SECTIONS, aiSections);
+  fillSections("user", USER_SECTIONS, userSections);
+  const creativeTextarea = $("wbCreativeRules");
+  creativeTextarea.value = wb.creative_rules || wb.system_prompt || "";
+  resizeWorldbookTextarea(creativeTextarea);
+  syncPreview();
+}
+
 function schedulePreviewSync() {
   worldbookPreviewDirty = true;
+  wbVersionsPanel?.updateStateBadge();
   if (worldbookPreviewFrame !== null) return;
   worldbookPreviewFrame = requestAnimationFrame(() => {
     worldbookPreviewFrame = null;
@@ -512,6 +570,23 @@ function syncPreview() {
   worldbookPreviewDirty = false;
 }
 
+function ensureWorldbookVersionsPanel() {
+  if (wbVersionsPanel || !window.WorldbookVersionsPanel) return wbVersionsPanel;
+  wbVersionsPanel = window.WorldbookVersionsPanel.mount({
+    rootEl: $("wbVersionBarRoot"),
+    modalEl: $("wbVersionModalRoot"),
+    request: api,
+    notify: showToast,
+    confirmDialog: window.aionConfirm,
+    promptDialog: window.aionPrompt,
+    getFormSnapshot: collectWorldbookSnapshot,
+    applyWorldbook: applyWorldbookToForm,
+    hasUnsavedChanges: hasUnsavedWorldbookEdits,
+    markSaved: markWorldbookSaved
+  });
+  return wbVersionsPanel;
+}
+
 function ensureWorldbookEvolutionPanel() {
   if (wbEvolutionPanel || !window.PersonaEvolutionPanel) return wbEvolutionPanel;
   wbEvolutionPanel = window.PersonaEvolutionPanel.mount({
@@ -524,6 +599,8 @@ function ensureWorldbookEvolutionPanel() {
       if (res?.restored_sections) {
         fillSections("ai", AI_SECTIONS, normalizeAiSections({ ai_persona_sections: res.restored_sections }));
         schedulePreviewSync();
+        markWorldbookSaved();
+        await wbVersionsPanel?.load().catch(() => {});
       }
     }
   });
@@ -531,12 +608,16 @@ function ensureWorldbookEvolutionPanel() {
 }
 
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape") wbEvolutionPanel?.closeModal();
+  if (event.key === "Escape") {
+    wbEvolutionPanel?.closeModal();
+    wbVersionsPanel?.closeModal();
+  }
 });
 
 async function init() {
   renderSections("ai", "aiSections", AI_SECTIONS);
   renderSections("user", "userSections", USER_SECTIONS);
+  ensureWorldbookVersionsPanel();
   ensureWorldbookEvolutionPanel();
   const creativeTextarea = $("wbCreativeRules");
   creativeTextarea.addEventListener("input", () => {
@@ -550,47 +631,35 @@ async function init() {
   $("wbUserName").addEventListener("input", schedulePreviewSync);
 
   const wb = await api("GET", "/api/worldbook");
-  $("wbAiName").value = wb.ai_name || "";
-  $("wbUserName").value = wb.user_name || "";
-  $("wbSystemPromptEnabled").checked = wb.system_prompt_enabled !== false;
-
-  const aiSections = normalizeAiSections(wb);
-  const userSections = normalizeUserSections(wb);
-
-  fillSections("ai", AI_SECTIONS, aiSections);
-  fillSections("user", USER_SECTIONS, userSections);
-  creativeTextarea.value = wb.creative_rules || wb.system_prompt || "";
-  resizeWorldbookTextarea(creativeTextarea);
-  syncPreview();
-  await wbEvolutionPanel?.load();
+  applyWorldbookToForm(wb);
+  markWorldbookSaved();
+  await Promise.all([
+    wbVersionsPanel?.load(),
+    wbEvolutionPanel?.load()
+  ]);
 }
 
 async function saveWorldBook() {
-    const saveBtn = $("saveBtn");
-    saveBtn.disabled = true;
-    try {
-      const aiPersona = compileSections("ai", AI_SECTIONS);
-      const userPersona = compileSections("user", USER_SECTIONS);
-    const creativeRules = $("wbCreativeRules").value.trim();
+  const saveBtn = $("saveBtn");
+  const prevLabel = saveBtn.textContent;
+  saveBtn.disabled = true;
+  saveBtn.textContent = "保存中…";
+  try {
     const wb = {
-      ai_name: $("wbAiName").value.trim() || "AI",
-      user_name: $("wbUserName").value.trim() || "你",
-      ai_persona: aiPersona,
-      user_persona: userPersona,
-      system_prompt: creativeRules,
-      system_prompt_enabled: $("wbSystemPromptEnabled").checked,
-      persona_schema_version: 1,
-      ai_persona_sections: collectSections("ai", AI_SECTIONS),
-      user_persona_sections: collectSections("user", USER_SECTIONS),
-      creative_rules: creativeRules,
-      persona_section_locks: sectionLocks(),
+      ...collectWorldbookSnapshot(),
       persona_evolution_enabled: wbEvolutionPanel ? wbEvolutionPanel.getFormalEnabled() : false,
       persona_micro_anchor_enabled: wbEvolutionPanel ? wbEvolutionPanel.getMicroAnchorEnabled() : undefined
     };
-    await api("PUT", "/api/worldbook", wb);
-    showToast("世界书已保存");
+    const res = await api("PUT", "/api/worldbook", wb);
+    markWorldbookSaved();
+    if (res?.versions_state) {
+      wbVersionsPanel?.applyState(res.versions_state);
+    }
+    const activeName = wbVersionsPanel?.getActiveVersionName();
+    showToast(activeName ? `已保存到「${activeName}」` : "世界书已保存");
   } finally {
     saveBtn.disabled = false;
+    saveBtn.textContent = prevLabel;
   }
 }
 
