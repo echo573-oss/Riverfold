@@ -6481,6 +6481,16 @@ function crPopulateSettings(room, cfg = {}) {
       }
     }
   }
+  const stewardOrganizeField = document.getElementById('fieldStewardOrganize');
+  if (stewardOrganizeField) {
+    stewardOrganizeField.hidden = !room?.steward;
+    const resultEl = document.getElementById('stewardOrganizeResult');
+    if (resultEl && resultEl.dataset.roomId !== String(room?.id || '')) {
+      resultEl.hidden = true;
+      resultEl.textContent = '';
+      resultEl.dataset.roomId = String(room?.id || '');
+    }
+  }
 }
 
 async function openSettings() {
@@ -7081,6 +7091,62 @@ async function triggerDigest() {
 // ══════════════════════════════════════════════════
 //  记忆库
 // ══════════════════════════════════════════════════
+
+let _crStewardOrganizing = false;
+
+async function crOrganizeStewardNow() {
+  if (!currentRoom?.steward || !currentRoom?.id || _crStewardOrganizing) return;
+  const roomId = currentRoom.id;
+  const btn = document.getElementById('stewardOrganizeBtn');
+  const resultEl = document.getElementById('stewardOrganizeResult');
+  _crStewardOrganizing = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '整理中…';
+  }
+  if (resultEl) {
+    resultEl.dataset.roomId = String(roomId);
+    resultEl.textContent = '正在整理生活记忆与事务日记…';
+    resultEl.hidden = false;
+  }
+  try {
+    const res = await fetch(`${API}/rooms/${encodeURIComponent(roomId)}/steward/organize`, {
+      method: 'POST',
+    });
+    let data = {};
+    try { data = await res.json(); } catch {}
+    if (!res.ok) {
+      const detail = data?.detail || data?.message || '整理失败，请稍后重试';
+      if (resultEl && String(currentRoom?.id || '') === String(roomId)) {
+        resultEl.textContent = detail;
+        resultEl.hidden = false;
+      }
+      toast(detail);
+      return;
+    }
+    const lifeText = data?.life_memory?.message || '已完成';
+    const diaryText = data?.transaction_diary?.message || '已完成';
+    const summary = `生活记忆：${lifeText}\n事务日记：${diaryText}`;
+    if (resultEl && String(currentRoom?.id || '') === String(roomId)) {
+      resultEl.textContent = summary;
+      resultEl.hidden = false;
+    }
+    toast(data?.ok ? '整理已完成' : '整理未能完成，请查看提示');
+  } catch (err) {
+    const msg = err?.message || '网络异常，整理失败';
+    if (resultEl && String(currentRoom?.id || '') === String(roomId)) {
+      resultEl.textContent = msg;
+      resultEl.hidden = false;
+    }
+    toast(msg);
+  } finally {
+    _crStewardOrganizing = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '立即整理';
+    }
+  }
+}
 
 function crOpenStewardLife() {
   if (!currentRoom?.steward) return;

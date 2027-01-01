@@ -343,7 +343,7 @@ async def _room_designated(db, room):
         return False
 
 
-async def receipt(room):
+async def receipt(room) -> bool:
     from room_messages import insert_room_message
     from sync_events import broadcast_synced
     from ws import manager
@@ -361,11 +361,12 @@ async def receipt(room):
                              (json.dumps(result, ensure_ascii=False), sid))
         if not lines:
             await db.rollback()
-            return
+            return False
         event = await insert_room_message(db, dict(id=f"cm_receipt_{time.time_ns()}", room_id=room,
             sender="system", content="事务整理\n" + "\n".join(lines), created_at=time.time(), attachments=[]))
         await db.commit()
     await broadcast_synced(manager, event)
+    return True
 
 
 async def process_room(room, jobs):
@@ -562,6 +563,101 @@ async def daily(*, startup=False):
                 log.warning("事务整理房间 %s 处理失败，跳过本轮其余步骤", room, exc_info=True)
         if due and not await _has_unstarted(key):
             await diary._set_state(key, now.date().isoformat())
+
+
+async def organize_now(room: str) -> dict:
+    """管家私聊手动触发事务日记整理：处理截至点击时的全部待整理记录，不覆盖当天自动定时标记。"""
+    if not actor() or not diary.enabled():
+        return {"status": "failed", "processed_messages": 0, "diary_written": 0, "failed_messages": 0,
+                "receipt_sent": False, "message": "请先开启生活日记"}
+    cutoff_ts = time.time()
+    key = "steward:" + actor()
+    async with diary._processing:
+        async with get_db() as db:
+            if not await _room_designated(db, room):
+                return {"status": "failed", "processed_messages": 0, "diary_written": 0, "failed_messages": 0,
+                        "receipt_sent": False, "message": "这不是当前管家的私聊"}
+
+        processed = 0
+        diary_written = 0
+        failed_messages = 0
+        receipt_sent = False
+        attempted_ids: set[str] = set()
+
+        while True:
+            async with get_db() as db:
+                db.row_factory = aiosqlite.Row
+                jobs = await (await db.execute(
+                    "SELECT j.*,m.attachments FROM life_diary_jobs j JOIN chatroom_messages m ON m.id=j.message_id "
+                    "AND m.room_id=j.parent_id AND m.sender='user' AND m.content=j.content "
+                    "JOIN chatroom_rooms r ON r.id=j.parent_id AND r.type='connor_1v1' "
+                    "WHERE j.scope=? AND j.parent_id=? AND j.status='pending' AND j.source_ts<=? "
+                    "AND (?='[]' OR j.source_id NOT IN (SELECT value FROM json_each(?))) "
+                    "ORDER BY j.source_ts LIMIT ?",
+                    (key, room, cutoff_ts, json.dumps(list(attempted_ids)), json.dumps(list(attempted_ids)),
+                     diary.BATCH_LIMIT),
+                )).fetchall()
+            batch = [dict(row) for row in jobs]
+            if not batch:
+                break
+            batch_ids = [j["source_id"] for j in batch]
+            attempted_ids.update(batch_ids)
+            await process_room(room, batch)
+            async with get_db() as db:
+                db.row_factory = aiosqlite.Row
+                rows = await (await db.execute(
+                    "SELECT source_id, status, model_output FROM life_diary_jobs "
+                    "WHERE scope=? AND parent_id=? AND source_id IN (SELECT value FROM json_each(?))",
+                    (key, room, json.dumps(batch_ids)),
+                )).fetchall()
+            status_map = {row["source_id"]: row for row in rows}
+            for sid in batch_ids:
+                row = status_map.get(sid)
+                if row is None:
+                    continue
+                if row["status"] == "done":
+                    processed += 1
+                    try:
+                        res = json.loads(row["model_output"] or "{}")
+                    except ValueError:
+                        res = {}
+                    if res.get("diary") == "written":
+                        diary_written += 1
+                else:
+                    failed_messages += 1
+
+        if await receipt(room):
+            receipt_sent = True
+        if diary_written:
+            await diary._notify_changed()
+
+        if processed == 0 and failed_messages == 0 and not receipt_sent:
+            return {"status": "empty", "processed_messages": 0, "diary_written": 0, "failed_messages": 0,
+                    "receipt_sent": False, "message": "暂无待整理的事务记录"}
+        if failed_messages and processed == 0:
+            suffix = "（失败提示已发至聊天）" if receipt_sent else ""
+            return {"status": "failed", "processed_messages": 0, "diary_written": 0,
+                    "failed_messages": failed_messages, "receipt_sent": receipt_sent,
+                    "message": f"事务日记整理失败（{failed_messages} 条未完成）{suffix}"}
+        if failed_messages:
+            parts = [f"已整理 {processed} 条事务记录"]
+            if diary_written:
+                parts.append(f"写入 {diary_written} 条日记")
+            parts.append(f"另有 {failed_messages} 条未完成")
+            return {"status": "partial", "processed_messages": processed, "diary_written": diary_written,
+                    "failed_messages": failed_messages, "receipt_sent": receipt_sent,
+                    "message": "，".join(parts)}
+        if processed == 0 and receipt_sent:
+            return {"status": "done", "processed_messages": 0, "diary_written": 0, "failed_messages": 0,
+                    "receipt_sent": True, "message": "已补发待送达的事务整理回执"}
+        parts = [f"已整理 {processed} 条事务记录"]
+        if diary_written:
+            parts.append(f"写入 {diary_written} 条事务日记")
+        text = "，".join(parts)
+        if receipt_sent:
+            text += "（回执已发至聊天）"
+        return {"status": "done", "processed_messages": processed, "diary_written": diary_written,
+                "failed_messages": 0, "receipt_sent": receipt_sent, "message": text}
 
 
 async def fire(item):

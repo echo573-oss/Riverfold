@@ -1,4 +1,5 @@
-"""指定管家私聊的生活记忆管理；不开放普通记忆库作用域。"""
+"""指定管家私聊的生活记忆管理与手动整理；不开放普通记忆库作用域。"""
+import asyncio
 import json
 from pathlib import Path
 from typing import Annotated, Literal
@@ -7,7 +8,9 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 
+import life_diary
 import memory_store
+import steward
 import steward_life_memory as life
 from database import get_db
 
@@ -114,3 +117,43 @@ async def remove_card(room_id: str, memory_id: str, revision: int = Query(ge=1))
         await memory_store.delete_steward_life_card(db, actor, room_id, memory_id)
         await db.commit()
     return {"ok": True}
+
+
+@router.post("/api/chatroom/rooms/{room_id}/steward/organize")
+async def organize_steward_now(room_id: str):
+    """管家私聊统一手动整理：独立触发生活记忆整理与事务日记整理，分别返回结果。"""
+    await life_diary.ensure_schema()
+    async with get_db() as db:
+        await db.execute("BEGIN")
+        await _actor(db, room_id)
+    if not life_diary.enabled():
+        raise HTTPException(409, "请先开启生活日记")
+
+    life_res, diary_res = await asyncio.gather(
+        life.organize_now(room_id),
+        steward.organize_now(room_id),
+        return_exceptions=True,
+    )
+    if isinstance(life_res, Exception):
+        life_res = {
+            "status": "failed",
+            "processed_messages": 0,
+            "created_cards": 0,
+            "failed_messages": 0,
+            "message": "生活记忆整理失败，请稍后重试",
+        }
+    if isinstance(diary_res, Exception):
+        diary_res = {
+            "status": "failed",
+            "processed_messages": 0,
+            "diary_written": 0,
+            "failed_messages": 0,
+            "receipt_sent": False,
+            "message": "事务日记整理失败，请稍后重试",
+        }
+    ok = life_res.get("status") != "failed" or diary_res.get("status") != "failed"
+    return {
+        "ok": ok,
+        "life_memory": life_res,
+        "transaction_diary": diary_res,
+    }

@@ -32,6 +32,7 @@ MAX_CONTENT = 1200
 MAX_SCENARIOS = 300
 LOOKUP_LIMIT = 24
 LOOKUP_TERMS = 6
+_manual_lock = asyncio.Lock()
 
 
 async def room_actor(db, room_id: str) -> str | None:
@@ -120,32 +121,48 @@ async def _extract(batch):
     return cards
 
 
-async def _pending(db, actor: str, cutoff: float, now: float, *, room_id="", ids=()) -> list[dict]:
+async def _pending(
+    db,
+    actor: str,
+    cutoff: float,
+    now: float,
+    *,
+    room_id="",
+    ids=(),
+    ignore_backoff: bool = False,
+    exclude_ids=(),
+) -> list[dict]:
     db.row_factory = aiosqlite.Row
+    backoff_sql = "" if ignore_backoff else "AND j.next_attempt_at<=? "
+    params: list = [PREFIX + actor, cutoff]
+    if not ignore_backoff:
+        params.append(now)
+    params.extend([room_id, room_id, json.dumps(ids), json.dumps(ids), json.dumps(list(exclude_ids)), json.dumps(list(exclude_ids)), BATCH_LIMIT])
     rows = await (await db.execute(
         "SELECT j.* FROM life_diary_jobs j JOIN chatroom_messages m ON m.id=j.message_id "
         "AND m.room_id=j.parent_id AND m.sender='user' AND m.created_at=j.source_ts AND m.content=j.content "
         "JOIN chatroom_rooms r ON r.id=j.parent_id "
         f"WHERE {scenes.direct_room_sql(actor)} AND {scenes.history_filter(actor, scenes.DIRECT)} "
-        "AND j.scope=? AND j.status='pending' AND j.source_ts<=? AND j.next_attempt_at<=? "
+        f"AND j.scope=? AND j.status='pending' AND j.source_ts<=? {backoff_sql}"
         "AND (?='' OR j.parent_id=?) AND (?='[]' OR j.source_id IN (SELECT value FROM json_each(?))) "
+        "AND (?='[]' OR j.source_id NOT IN (SELECT value FROM json_each(?))) "
         "ORDER BY j.source_ts,m.seq LIMIT ?",
-        (PREFIX + actor, cutoff, now, room_id, room_id, json.dumps(ids), json.dumps(ids), BATCH_LIMIT),
+        tuple(params),
     )).fetchall()
     return [dict(row) for row in rows]
 
 
-async def _finish(actor, room_id, batch, cards, vectors, *, error=""):
+async def _finish(actor, room_id, batch, cards, vectors, *, error="", ignore_backoff: bool = False) -> bool:
     now = time.time()
     ids = [j["source_id"] for j in batch]
     async with get_db() as db:
         await db.execute("BEGIN IMMEDIATE")
         if not diary.enabled() or await room_actor(db, room_id) != actor:
-            return
-        live = await _pending(db, actor, now, now, room_id=room_id, ids=ids)
+            return False
+        live = await _pending(db, actor, now, now, room_id=room_id, ids=ids, ignore_backoff=ignore_backoff)
         if live != batch:
             # 并发处理者已完成、原文变动或绑定失效；全批作废，未变的来源下轮重算。
-            return
+            return False
         if error:
             for job in live:
                 delay = min(3600, 60 * 2 ** min(6, job["attempts"]))
@@ -170,6 +187,43 @@ async def _finish(actor, room_id, batch, cards, vectors, *, error=""):
                 (json.dumps(ids),),
             )
         await db.commit()
+    return True
+
+
+async def _run_batch(actor: str, room: str, batch: list[dict], *, ignore_backoff: bool = False) -> tuple[bool, int, str]:
+    if actor != steward.actor() or not diary.enabled():
+        return False, 0, "disabled"
+    try:
+        cards = await _extract(batch)
+    except Exception as exc:
+        err = type(exc).__name__
+        await _finish(actor, room, batch, [], [], error=err, ignore_backoff=ignore_backoff)
+        log.warning("生活记忆提炼未登记，稍后重试：%s", err)
+        return False, 0, err
+    if actor != steward.actor() or not diary.enabled():
+        return False, 0, "disabled"
+    from resident_memory import _vector
+    vectors = []
+    for card in cards:
+        try:
+            vectors.append(await _vector(card["content"]))
+        except Exception:
+            vectors.append((None, ""))
+    committed = await _finish(actor, room, batch, cards, vectors, ignore_backoff=ignore_backoff)
+    return committed, (len(cards) if committed else 0), ""
+
+
+def _slice_batch(ready: list[dict], room: str) -> list[dict]:
+    batch = []
+    size = 0
+    for row in ready:
+        if row["parent_id"] != room:
+            continue
+        size += len(row["content"])
+        if batch and size > INPUT_CHARS:
+            break
+        batch.append(row)
+    return batch
 
 
 async def run_due():
@@ -191,39 +245,91 @@ async def run_due():
             room = ready[0]["parent_id"]
             if await room_actor(db, room) != actor:
                 return
-        batch = []
-        size = 0
-        for row in ready:
-            if row["parent_id"] != room:
-                continue
-            size += len(row["content"])
-            if batch and size > INPUT_CHARS:
-                break
-            batch.append(row)
-        if actor != steward.actor() or not diary.enabled():
-            return
-        try:
-            cards = await _extract(batch)
-        except Exception as exc:
-            await _finish(actor, room, batch, [], [], error=type(exc).__name__)
-            log.warning("生活记忆提炼未登记，稍后重试：%s", type(exc).__name__)
-        else:
-            if actor != steward.actor() or not diary.enabled():
-                return
-            from resident_memory import _vector
-            vectors = []
-            for card in cards:
-                try:
-                    vectors.append(await _vector(card["content"]))
-                except Exception:
-                    vectors.append((None, ""))
-            await _finish(actor, room, batch, cards, vectors)
+        batch = _slice_batch(ready, room)
+        if batch:
+            await _run_batch(actor, room, batch)
     except asyncio.CancelledError:
         raise
     except residents.IdentityError:
         return
     except Exception:
         log.warning("生活记忆批次未完成", exc_info=True)
+
+
+async def organize_now(room_id: str) -> dict:
+    """管家私聊手动触发生活记忆整理：立即处理截至点击时的本房全部待整理记录。
+
+    复用原有 _finish 事务原子校验与后台循环任务状态协同：若定时任务已在运行则先等待其完成，
+    再处理剩余未整理记录，避免重复提取。
+    """
+    actor = steward.actor()
+    if not actor or not diary.enabled():
+        return {"status": "failed", "processed_messages": 0, "created_cards": 0, "failed_messages": 0,
+                "message": "请先开启生活日记"}
+    cutoff_ts = time.time()
+    async with _manual_lock:
+        in_flight = getattr(diary, "_life_batch", None)
+        if in_flight is not None and not in_flight.done():
+            await asyncio.gather(asyncio.shield(in_flight), return_exceptions=True)
+        try:
+            residents.DIRECTORY.require(actor)
+        except residents.IdentityError:
+            return {"status": "failed", "processed_messages": 0, "created_cards": 0, "failed_messages": 0,
+                    "message": "当前管家不可用"}
+        async with get_db() as db:
+            if await room_actor(db, room_id) != actor:
+                return {"status": "failed", "processed_messages": 0, "created_cards": 0, "failed_messages": 0,
+                        "message": "这不是当前管家的私聊"}
+
+        processed = 0
+        created_cards = 0
+        failed_messages = 0
+        skipped_ids: set[str] = set()
+
+        while True:
+            async with get_db() as db:
+                ready = await _pending(
+                    db, actor, cutoff_ts, time.time(),
+                    room_id=room_id, ignore_backoff=True, exclude_ids=skipped_ids,
+                )
+            if not ready:
+                break
+            batch = _slice_batch(ready, room_id)
+            if not batch:
+                break
+            ok, cards_count, err = await _run_batch(actor, room_id, batch, ignore_backoff=True)
+            if ok:
+                processed += len(batch)
+                created_cards += cards_count
+            elif err:
+                failed_messages += len(batch)
+                skipped_ids.update(j["source_id"] for j in batch)
+            else:
+                # 原文在整理期间变动或已被并发完成，避免死循环。
+                skipped_ids.update(j["source_id"] for j in batch)
+
+        if processed == 0 and failed_messages == 0:
+            return {"status": "empty", "processed_messages": 0, "created_cards": 0, "failed_messages": 0,
+                    "message": "暂无待整理的生活记忆"}
+        if failed_messages and processed == 0:
+            return {"status": "failed", "processed_messages": 0, "created_cards": 0, "failed_messages": failed_messages,
+                    "message": f"生活记忆整理失败（{failed_messages} 条未完成），请稍后重试"}
+        if failed_messages:
+            return {
+                "status": "partial",
+                "processed_messages": processed,
+                "created_cards": created_cards,
+                "failed_messages": failed_messages,
+                "message": f"已整理 {processed} 条记录（新增 {created_cards} 张卡），另有 {failed_messages} 条未完成",
+            }
+        card_note = f"新增 {created_cards} 张记忆卡" if created_cards else "本次无需新增记忆卡"
+        return {
+            "status": "done",
+            "processed_messages": processed,
+            "created_cards": created_cards,
+            "failed_messages": 0,
+            "message": f"已整理 {processed} 条记录，{card_note}",
+        }
 
 
 async def original_messages(db, actor: str, room: str, source_ids: list[str]) -> list[dict]:

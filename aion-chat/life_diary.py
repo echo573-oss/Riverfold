@@ -715,17 +715,22 @@ async def snapshot(date: str = '') -> dict:
 
 # ── 后台循环 ────────────────────────────────────────────────
 
+_life_batch = None
+
+
 async def _loop():
+    global _life_batch
     import steward
     import steward_life_memory
     startup = True
-    life_batch = None
     try:
         while True:
             try:
                 _wake.clear()
-                if enabled() and steward.actor() and (life_batch is None or life_batch.done()):
-                    life_batch = asyncio.create_task(steward_life_memory.run_due())
+                if (enabled() and steward.actor()
+                        and not steward_life_memory._manual_lock.locked()
+                        and (_life_batch is None or _life_batch.done())):
+                    _life_batch = asyncio.create_task(steward_life_memory.run_due())
                 await maybe_run_batch()
                 await steward.daily(startup=startup)
                 startup = False
@@ -738,9 +743,10 @@ async def _loop():
                 log.warning('Life diary worker unavailable', exc_info=True)
                 await asyncio.sleep(5)
     finally:
-        if life_batch is not None:
-            life_batch.cancel()
-            await asyncio.gather(life_batch, return_exceptions=True)
+        if _life_batch is not None:
+            _life_batch.cancel()
+            await asyncio.gather(_life_batch, return_exceptions=True)
+            _life_batch = None
 
 
 async def start():

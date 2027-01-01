@@ -316,6 +316,13 @@
           </select>
           <div class="gc-hint" id="stewardSentinelHint">仅用于事务管家的每日整理与追问，不影响其他哨兵。</div>
         </div>
+        <div class="field" id="fieldStewardOrganize" hidden>
+          <div class="gc-action-row">
+            <span class="gc-hint">立即整理本窗口待处理的生活记忆与事务日记</span>
+            <button type="button" class="gc-inline-btn" id="stewardOrganizeBtn" onclick="crOrganizeStewardNow()">立即整理</button>
+          </div>
+          <div class="gc-hint" id="stewardOrganizeResult" hidden style="white-space:pre-line;margin-top:6px;"></div>
+        </div>
         <div class="field" id="fieldResidentDigest" hidden>
           <button type="button" class="gc-inline-btn" id="residentDigestBtn" onclick="triggerDigest()">整理居民记忆</button>
         </div>
@@ -795,7 +802,7 @@
 
   <script src="/static/group-chat-upgrade.js?v=20261227-41fe15"></script>
   <script src="/static/chat-sidebar-search.js?v=20261229-fa3fe2"></script>
-  <script src="/static/chatroom.js?v=20270101-e1017c"></script>
+  <script src="/static/chatroom.js?v=20270101-2a8052"></script>
 <link rel="stylesheet" href="/static/mcp-approval.css?v=20261108-15602e">
 <script src="/static/mcp-approval.js?v=20261108-e40ead"></script>
 <script>window.McpApprovalUI.start(() => ({scope_type:'chatroom', scope_id:currentRoom?.id || ''}));</script>
