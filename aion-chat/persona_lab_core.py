@@ -1535,6 +1535,33 @@ async def _await_with_cancel(coro, *, cancel_event: asyncio.Event, timeout: floa
                 pass
 
 
+def lab_memory_recall(
+    window: dict[str, Any] | None,
+    effective_config: dict[str, Any] | None,
+) -> tuple[bool, float | None]:
+    cfg = effective_config or {}
+    mode = cfg.get("memory_recall_mode")
+    if not mode:
+        return bool(cfg.get("include_memory_recall", True)), None
+    if mode != "branch_cutoff":
+        return mode == "all", None
+    bm = (window or {}).get("branch_meta") or {}
+    tt = bm.get("time_travel") if isinstance(bm, dict) else None
+    for raw in (
+        cfg.get("memory_cutoff_ts"),
+        cfg.get("scene_anchor_ts"),
+        tt.get("anchor_ts") if isinstance(tt, dict) else None,
+        bm.get("source_message_created_at") if isinstance(bm, dict) else None,
+    ):
+        if raw not in (None, ""):
+            try:
+                return True, float(raw)
+            except (TypeError, ValueError):
+                continue
+    # 缺失历史锚点时不允许退化为全库搜索。
+    return False, None
+
+
 async def _run_readonly_memory_search_followup(
     *,
     window: dict[str, Any],
@@ -1552,12 +1579,12 @@ async def _run_readonly_memory_search_followup(
 
     返回 (final_text, search_trace_entries, followup_call_records, was_cancelled)。
     """
-    if snapshot.get("disable_active_memory_search"):
-        return None, [], [], False
-
-    _clean_first, requests = extract_memory_search_requests(first_raw_text, enabled=True)
+    clean, requests = extract_memory_search_requests(first_raw_text)
     if not requests:
         return None, [], [], False
+    recall_enabled, cutoff_ts = lab_memory_recall(window, snapshot)
+    if not recall_enabled or snapshot.get("disable_active_memory_search"):
+        return clean, [], [], False
 
     actor = str(window["persona_id"]).strip().lower()
     if actor not in ("aion", "connor"):
@@ -1566,12 +1593,6 @@ async def _run_readonly_memory_search_followup(
     if cancel_event.is_set():
         return None, [], [], True
 
-    cutoff_ts: float | None = None
-    if snapshot.get("memory_recall_mode") == "branch_cutoff" and snapshot.get("memory_cutoff_ts") is not None:
-        try:
-            cutoff_ts = float(snapshot["memory_cutoff_ts"])
-        except (TypeError, ValueError):
-            cutoff_ts = None
     search_now = None
     if cutoff_ts is not None:
         from datetime import datetime

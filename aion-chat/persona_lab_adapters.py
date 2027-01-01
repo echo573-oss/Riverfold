@@ -63,6 +63,7 @@ from persona_lab_core import (
     AdapterContextResult,
     PersonaAdapter,
     register_persona_adapter,
+    lab_memory_recall,
 )
 
 
@@ -219,29 +220,6 @@ def resolve_time_travel_scene_ts(
     return anchor_ts + elapsed
 
 
-def _resolve_memory_cutoff_ts(
-    window: dict[str, Any] | None,
-    effective_config: dict[str, Any] | None,
-) -> float | None:
-    cfg = effective_config or {}
-    if str(cfg.get("memory_recall_mode") or "").strip().lower() != "branch_cutoff":
-        return None
-    bm = (window or {}).get("branch_meta") or {}
-    tt = bm.get("time_travel") if isinstance(bm, dict) else None
-    for raw in (
-        cfg.get("memory_cutoff_ts"),
-        cfg.get("scene_anchor_ts"),
-        tt.get("anchor_ts") if isinstance(tt, dict) else None,
-        bm.get("source_message_created_at") if isinstance(bm, dict) else None,
-    ):
-        if raw not in (None, ""):
-            try:
-                return float(raw)
-            except (TypeError, ValueError):
-                continue
-    return None
-
-
 def _build_time_travel_rule_text(
     window: dict[str, Any] | None,
     effective_config: dict[str, Any] | None,
@@ -336,7 +314,7 @@ class AionPersonaAdapter(PersonaAdapter):
             if "include_live_context" in effective_config and effective_config["include_live_context"] is not None
             else (not is_historical_scene)
         )
-        memory_cutoff_ts = _resolve_memory_cutoff_ts(window, effective_config)
+        recall_enabled, memory_cutoff_ts = lab_memory_recall(window, effective_config)
 
         if not include_system_capabilities and not include_live_context:
             inst_segs: list[ContextSegment] = []
@@ -405,7 +383,7 @@ class AionPersonaAdapter(PersonaAdapter):
         recall_keywords: list[str] = []
         recall_query = ""
 
-        if effective_config.get("include_memory_recall", True):
+        if recall_enabled:
             actual_recent = _recent_for_digest(lab_messages, user_content)
             try:
                 digest_result = await instant_digest(actual_recent)
@@ -578,7 +556,7 @@ class ConnorPersonaAdapter(PersonaAdapter):
             if "include_live_context" in effective_config and effective_config["include_live_context"] is not None
             else (not is_historical_scene)
         )
-        memory_cutoff_ts = _resolve_memory_cutoff_ts(window, effective_config)
+        recall_enabled, memory_cutoff_ts = lab_memory_recall(window, effective_config)
 
         state: list[dict[str, Any]] = []
         data: list[dict[str, Any]] = []
@@ -636,7 +614,7 @@ class ConnorPersonaAdapter(PersonaAdapter):
         captured_recalled: list[dict[str, Any]] = []
         captured_surfaced: list[dict[str, Any]] = []
 
-        if effective_config.get("include_memory_recall", True):
+        if recall_enabled:
             actual_recent = _recent_for_digest(lab_messages, user_content)
 
             async def _chatroom_recall(query: str, keywords: list[str]):

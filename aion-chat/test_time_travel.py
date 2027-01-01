@@ -196,6 +196,22 @@ class TestTimeTravelMode(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updated["config_snapshot"]["scene_time_mode"], "current")
         self.assertTrue(updated["config_snapshot"]["include_live_context"])
 
+        # 修改配置后再次发言，模型指令不能绕过关闭档位。
+        async def request_search(*args, **kwargs):
+            yield "想想看 [MEMORY_SEARCH: 极光|detail]"
+
+        with (
+            patch.object(persona_lab_core, "stream_ai", request_search),
+            patch.object(persona_lab_core, "search_actor_memories", new_callable=AsyncMock) as search,
+            patch.object(persona_lab_adapters, "instant_digest", new_callable=AsyncMock) as digest,
+            patch.object(persona_lab_adapters, "build_context_segments", new=AsyncMock(return_value=[])),
+        ):
+            events = [e async for e in persona_lab_core.run_lab_turn_stream(win["id"], "还记得吗？")]
+        self.assertEqual(events[-1]["status"], "ok")
+        self.assertEqual(events[-1]["message"]["content"], "想想看")
+        search.assert_not_awaited()
+        digest.assert_not_awaited()
+
     def test_harness_real_date_warning_flags(self):
         # Codex App Server 已关闭 include_environment_context，不报真实日期风险
         codex_key = next((k for k, v in config.MODELS.items() if v.get("provider") == "codex_cli"), None)
