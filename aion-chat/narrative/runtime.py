@@ -6,11 +6,25 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 from narrative.works import NEBULA, RIVER, NarrativeWork
 
 NEBULA_ANCHOR_KEY = "connor_unified"
+
+
+def _flatten_messages_for_single_prompt(messages: list[dict[str, Any]]) -> str:
+    """兼容仅接受单条 prompt 的旧调用方/测试替身：将多轮探索消息平铺为连贯续问文本。"""
+    if not messages:
+        return ""
+    if len(messages) == 1:
+        return str(messages[0].get("content") or "")
+    parts = [str(messages[0].get("content") or "")]
+    for msg in messages[1:]:
+        role = str(msg.get("role") or "user")
+        label = "【你刚才的查询请求】" if role == "assistant" else "【系统返回的查询结果与提示】"
+        parts.append(f"{label}\n{str(msg.get('content') or '')}")
+    return "\n\n".join(parts)
 
 
 @dataclass
@@ -20,6 +34,15 @@ class Runtime:
     persona_block: str
     model_label: str
     call: Callable[[str], Awaitable[str]]
+    call_messages: Callable[[list[dict[str, Any]]], Awaitable[str]] | None = None
+
+    async def invoke(self, messages: list[dict[str, Any]]) -> str:
+        """首轮沿用单 prompt 调用以保持零额外开销与既有契约；多轮探索优先走原生 messages 列表。"""
+        if len(messages) == 1 and str(messages[0].get("role") or "user") == "user":
+            return await self.call(str(messages[0].get("content") or ""))
+        if self.call_messages is not None:
+            return await self.call_messages(list(messages))
+        return await self.call(_flatten_messages_for_single_prompt(messages))
 
 
 def _worldbook_persona(wb: dict) -> tuple[str, str, str]:
@@ -61,7 +84,12 @@ async def river_runtime(*, model_key: str | None = None, ai_name: str | None = N
 
         return await simple_ai_call([{"role": "user", "content": prompt}], chosen, trace_label=RIVER.trace_label)
 
-    return Runtime(ai_name, user_name, persona_block, chosen, call)
+    async def call_messages(messages: list[dict[str, Any]]) -> str:
+        from ai_providers import simple_ai_call
+
+        return await simple_ai_call(messages, chosen, trace_label=RIVER.trace_label)
+
+    return Runtime(ai_name, user_name, persona_block, chosen, call, call_messages=call_messages)
 
 
 def _nebula_model_label() -> str:
@@ -91,7 +119,27 @@ async def nebula_runtime() -> Runtime:
             prompt, None, trace_label=NEBULA.trace_label, include_device_context=False,
         ) or ""
 
-    return Runtime(lumi_name, user_name, block, _nebula_model_label(), call)
+    async def call_messages(messages: list[dict[str, Any]]) -> str:
+        from chatroom import simple_connor_cli_call
+
+        try:
+            return await simple_connor_cli_call(
+                "",
+                None,
+                messages=messages,
+                trace_label=NEBULA.trace_label,
+                include_device_context=False,
+            ) or ""
+        except TypeError:
+            # 兼容单测中未声明 messages 参数的 simple_connor_cli_call 替身
+            return await simple_connor_cli_call(
+                _flatten_messages_for_single_prompt(messages),
+                None,
+                trace_label=NEBULA.trace_label,
+                include_device_context=False,
+            ) or ""
+
+    return Runtime(lumi_name, user_name, block, _nebula_model_label(), call, call_messages=call_messages)
 
 
 async def runtime_for(work: NarrativeWork) -> Runtime:

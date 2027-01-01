@@ -40,6 +40,13 @@ from context_blocks import build_persona_prefix
 from context_builder import fetch_merged_timeline, render_merged_timeline
 from database import get_db
 from private_messages import insert_private_message
+from readonly_memory_tools import (
+    clean_chat_text as _clean_chat_text,
+    execute_readonly_memory_tool,
+    expand_memory_source as _shared_expand_memory_source,
+    expand_single_chat_source as _shared_expand_single_chat_source,
+    format_local_ts as _format_local_ts,
+)
 from room_messages import insert_room_message
 from system_logs import is_private_model_call, private_model_call
 
@@ -48,33 +55,6 @@ from .domain import LetterError, format_sealed_notice_text
 from .manifest import BranchExcerpt, ModelInvocationResult
 from .session_runner import ModelLockError
 from .store import FutureLettersStore
-
-_META_TAG_RE = re.compile(r"<meta\b[^>]*>[\s\S]*?</meta\s*>", re.IGNORECASE)
-
-
-def _clean_chat_text(raw_content: str, *, role: str = "", attachments: Any = None) -> str:
-    text = str(raw_content or "")
-    if role in ("assistant", "aion", "connor"):
-        text = _META_TAG_RE.sub("", text).strip()
-    if attachments:
-        try:
-            from river_digest import _extract_media_transcript
-
-            merged = _extract_media_transcript({"role": role, "content": text, "attachments": attachments})
-            if merged:
-                text = merged
-        except Exception:
-            pass
-    return text.strip()
-
-
-def _format_local_ts(ts: float | None) -> str:
-    if not ts or float(ts) <= 0:
-        return ""
-    try:
-        return datetime.fromtimestamp(float(ts), tz=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
-    except Exception:
-        return ""
 
 
 def _models_match(requested_model_id: str, response_model: str) -> bool:
@@ -398,7 +378,7 @@ class AionsHomeFutureLettersHost:
         )
         return _snapshot_to_excerpt(snap)
 
-    # ── 通用只读原文展开（private:ID / chatroom:ID / memory:ID） ──
+    # ── 通用只读原文展开（委托公共 readonly_memory_tools，保留方法签名供既有测试与《河》展开复用） ──
     async def _expand_single_chat_source(
         self,
         db: aiosqlite.Connection,
@@ -409,118 +389,9 @@ class AionsHomeFutureLettersHost:
         before_n: int = 5,
         after_n: int = 5,
     ) -> dict[str, Any]:
-        before_n = max(0, min(20, int(before_n)))
-        after_n = max(0, min(20, int(after_n)))
-        ref = f"{kind}:{msg_id}"
-
-        if kind == "private":
-            if actor_id != "aion":
-                return {"ok": False, "ref": ref, "status": "forbidden", "available": False, "reason": "无权读取主私聊原文"}
-            anchor = await (await db.execute(
-                """
-                SELECT m.rowid AS _rowid, m.id, m.conv_id AS window_id, m.role AS sender,
-                       m.content, m.attachments, m.created_at, COALESCE(c.title, '') AS window_title
-                FROM messages m
-                LEFT JOIN conversations c ON c.id = m.conv_id
-                WHERE m.id = ? AND m.role IN ('user', 'assistant')
-                """,
-                (msg_id,),
-            )).fetchone()
-            if not anchor:
-                return {"ok": False, "ref": ref, "status": "not_found", "available": False, "reason": "未在私聊库中找到该消息 ID"}
-            prev_rows = list(reversed(await (await db.execute(
-                """
-                SELECT rowid AS _rowid, id, conv_id AS window_id, role AS sender, content, attachments, created_at
-                FROM messages
-                WHERE conv_id = ? AND role IN ('user', 'assistant')
-                  AND (created_at < ? OR (created_at = ? AND rowid < ?))
-                ORDER BY created_at DESC, rowid DESC LIMIT ?
-                """,
-                (anchor["window_id"], anchor["created_at"], anchor["created_at"], anchor["_rowid"], before_n),
-            )).fetchall())) if before_n > 0 else []
-            next_rows = list(await (await db.execute(
-                """
-                SELECT rowid AS _rowid, id, conv_id AS window_id, role AS sender, content, attachments, created_at
-                FROM messages
-                WHERE conv_id = ? AND role IN ('user', 'assistant')
-                  AND (created_at > ? OR (created_at = ? AND rowid > ?))
-                ORDER BY created_at ASC, rowid ASC LIMIT ?
-                """,
-                (anchor["window_id"], anchor["created_at"], anchor["created_at"], anchor["_rowid"], after_n),
-            )).fetchall()) if after_n > 0 else []
-        elif kind == "chatroom":
-            anchor = await (await db.execute(
-                """
-                SELECT m.rowid AS _rowid, m.id, m.room_id AS window_id, m.sender,
-                       m.content, m.attachments, m.created_at,
-                       COALESCE(r.title, '') AS window_title, COALESCE(r.type, '') AS room_type
-                FROM chatroom_messages m
-                LEFT JOIN chatroom_rooms r ON r.id = m.room_id
-                WHERE m.id = ?
-                """,
-                (msg_id,),
-            )).fetchone()
-            if not anchor:
-                return {"ok": False, "ref": ref, "status": "not_found", "available": False, "reason": "未在聊天室库中找到该消息 ID"}
-            # 角色权限隔离：岚只读自己在场的群聊，Lumi 可读自己在场的群聊和自己的 1v1；单聊与群聊在场均以成员表为准。
-            if anchor["room_type"] == scenes.DIRECT and not await scenes.owns_direct(db, anchor["window_id"], actor_id):
-                return {"ok": False, "ref": ref, "status": "forbidden", "available": False, "reason": "无权读取他人私聊窗口"}
-            member_clause = ""
-            if await scenes.has_members(db):
-                member_clause = f" AND {scenes.history_filter(actor_id)}"
-                visible_anchor = await (await db.execute(
-                    "SELECT 1 FROM chatroom_messages m JOIN chatroom_rooms r ON r.id = m.room_id "
-                    f"WHERE m.id = ?{member_clause}",
-                    (msg_id,),
-                )).fetchone()
-                if not visible_anchor:
-                    return {"ok": False, "ref": ref, "status": "forbidden", "available": False, "reason": "无权读取不在场期间的聊天室消息"}
-            prev_rows = list(reversed(await (await db.execute(
-                f"""
-                SELECT m.rowid AS _rowid, m.id, m.room_id AS window_id, m.sender, m.content, m.attachments, m.created_at
-                FROM chatroom_messages m
-                JOIN chatroom_rooms r ON r.id = m.room_id
-                WHERE m.room_id = ? AND m.sender IN ('user', 'aion', 'connor'){member_clause}
-                  AND (m.created_at < ? OR (m.created_at = ? AND m.rowid < ?))
-                ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?
-                """,
-                (anchor["window_id"], anchor["created_at"], anchor["created_at"], anchor["_rowid"], before_n),
-            )).fetchall())) if before_n > 0 else []
-            next_rows = list(await (await db.execute(
-                f"""
-                SELECT m.rowid AS _rowid, m.id, m.room_id AS window_id, m.sender, m.content, m.attachments, m.created_at
-                FROM chatroom_messages m
-                JOIN chatroom_rooms r ON r.id = m.room_id
-                WHERE m.room_id = ? AND m.sender IN ('user', 'aion', 'connor'){member_clause}
-                  AND (m.created_at > ? OR (m.created_at = ? AND m.rowid > ?))
-                ORDER BY m.created_at ASC, m.rowid ASC LIMIT ?
-                """,
-                (anchor["window_id"], anchor["created_at"], anchor["created_at"], anchor["_rowid"], after_n),
-            )).fetchall()) if after_n > 0 else []
-        else:
-            return {"ok": False, "ref": ref, "status": "unsupported", "available": False, "reason": f"不支持的来源类型：{kind}"}
-
-        ordered = [*prev_rows, anchor, *next_rows]
-        messages = [
-            {
-                "source_id": f"{kind}:{r['id']}",
-                "sender": r["sender"],
-                "time": _format_local_ts(r["created_at"]),
-                "content": _clean_chat_text(r["content"], role=str(r["sender"] or ""), attachments=r["attachments"]),
-                "is_anchor": str(r["id"]) == str(anchor["id"]),
-            }
-            for r in ordered
-        ]
-        return {
-            "ok": True,
-            "ref": ref,
-            "status": "resolved",
-            "available": True,
-            "kind": kind,
-            "window_id": anchor["window_id"],
-            "window_title": anchor["window_title"] or ("私聊" if kind == "private" else "聊天室"),
-            "messages": messages,
-        }
+        return await _shared_expand_single_chat_source(
+            db, actor_id=actor_id, kind=kind, msg_id=msg_id, before_n=before_n, after_n=after_n
+        )
 
     async def _expand_memory_source(
         self,
@@ -531,70 +402,9 @@ class AionsHomeFutureLettersHost:
         before_n: int = 3,
         after_n: int = 3,
     ) -> dict[str, Any]:
-        table = "memories" if actor_id == "aion" else "chatroom_memories"
-        has_tbl = await (await db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
-        )).fetchone()
-        if not has_tbl:
-            return {"ok": False, "id": mem_id, "status": "not_found", "available": False}
-
-        if table == "memories":
-            row = await (await db.execute(
-                "SELECT id, content, type, created_at, archive_state, source_conv, source_msg_id, source_start_ts, source_end_ts "
-                "FROM memories WHERE id = ?",
-                (mem_id,),
-            )).fetchone()
-        else:
-            row = await (await db.execute(
-                "SELECT id, content, scope AS type, created_at, archive_state, source_room AS source_conv, source_msg_id, source_start_ts, source_end_ts "
-                "FROM chatroom_memories WHERE id = ? AND scope = 'connor'",
-                (mem_id,),
-            )).fetchone()
-        if not row:
-            return {"ok": False, "id": mem_id, "status": "not_found", "available": False, "reason": "未找到该记忆记录"}
-
-        d = dict(row)
-        resolved_segments: list[dict[str, Any]] = []
-        raw_src_ids: list[str] = []
-        raw_mid = str(d.get("source_msg_id") or "").strip()
-        if raw_mid:
-            if raw_mid.startswith(("private:", "chatroom:")):
-                raw_src_ids.append(raw_mid)
-            else:
-                prefix = "chatroom" if (table == "chatroom_memories" or str(d.get("source_conv") or "").startswith("chatroom:")) else "private"
-                raw_src_ids.append(f"{prefix}:{raw_mid}")
-        else:
-            try:
-                from memory import _resolve_lineage_source_groups
-
-                exact_ids, _approx = await _resolve_lineage_source_groups(
-                    "main" if table == "memories" else "connor", d, get_db
-                )
-                raw_src_ids.extend(exact_ids[:6])
-            except Exception:
-                pass
-
-        for sid in raw_src_ids[:4]:
-            if ":" in sid:
-                k, mid = sid.split(":", 1)
-                seg = await self._expand_single_chat_source(
-                    db, actor_id=actor_id, kind=k, msg_id=mid, before_n=before_n, after_n=after_n
-                )
-                resolved_segments.append(seg)
-
-        return {
-            "ok": True,
-            "id": d["id"],
-            "status": "resolved",
-            "available": True,
-            "content": str(d.get("content") or ""),
-            "type": str(d.get("type") or ""),
-            "archive_state": str(d.get("archive_state") or "active"),
-            "created_at": _format_local_ts(d.get("created_at")),
-            "source_start": _format_local_ts(d.get("source_start_ts")),
-            "source_end": _format_local_ts(d.get("source_end_ts")),
-            "source_segments": resolved_segments,
-        }
+        return await _shared_expand_memory_source(
+            db, actor_id=actor_id, mem_id=mem_id, before_n=before_n, after_n=after_n
+        )
 
     # ── 《河》可选只读探索实现（仅 actor == "aion" 且存在 river_chapters 时可用） ──
     async def _river_list_catalog(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -1078,61 +888,8 @@ class AionsHomeFutureLettersHost:
         pid = str(actor_id or "").strip().lower()
         args = arguments if isinstance(arguments, dict) else {}
 
-        if tool_name == "search_memory":
-            from active_memory_search import MemorySearchRequest, search_actor_memories
-
-            if pid not in ("aion", "connor"):
-                return {"ok": False, "error": "当前成员无独立记忆库"}
-            query = str(args.get("query") or "").strip()[:80]
-            if not query:
-                return {"ok": False, "error": "query 不能为空"}
-            mode = str(args.get("mode") or "relevant").strip().lower()
-            if mode not in ("relevant", "latest", "earliest"):
-                mode = "relevant"
-            req = MemorySearchRequest(
-                query=query,
-                mode=mode,  # type: ignore[arg-type]
-                date_text=str(args.get("date") or "").strip(),
-                range_text=str(args.get("range") or "").strip(),
-                include_detail=bool(args.get("detail", True)),
-                history=bool(args.get("history", False)),
-                source_id=str(args.get("open") or "").strip()[:160],
-                study=bool(args.get("study", False)),
-            )
-            results = await search_actor_memories(pid, [req], study_audience=(pid,))
-            return {
-                "ok": True,
-                "count": len(results),
-                "items": [
-                    {
-                        "id": r.memory_id if r.raw.get("history") else f"memory:{r.memory_id}",
-                        "store": r.store,
-                        "content": str(r.content or ""),
-                        "occurred_at": _format_local_ts(r.occurred_at),
-                        "sources": [str(s) for s in (r.sources or [])[:4]],
-                    }
-                    for r in results[:10]
-                ],
-                "tip": "如需查看某条记忆或聊天记录的完整上下文，请调用 open_source。",
-            }
-
-        if tool_name == "open_source":
-            source_id = str(args.get("source_id") or args.get("id") or "").strip()
-            if ":" not in source_id:
-                return {"ok": False, "error": "source_id 需为 private:ID / chatroom:ID / memory:ID 格式"}
-            kind, raw_id = source_id.split(":", 1)
-            kind = kind.strip().lower()
-            before_n = int(args.get("before_n", 5))
-            after_n = int(args.get("after_n", 5))
-            async with get_db() as db:
-                db.row_factory = aiosqlite.Row
-                if kind == "memory":
-                    return await self._expand_memory_source(
-                        db, actor_id=pid, mem_id=raw_id.strip(), before_n=before_n, after_n=after_n
-                    )
-                return await self._expand_single_chat_source(
-                    db, actor_id=pid, kind=kind, msg_id=raw_id.strip(), before_n=before_n, after_n=after_n
-                )
+        if tool_name in ("search_memory", "open_source"):
+            return await execute_readonly_memory_tool(pid, tool_name, args)
 
         if tool_name in ("river_list_catalog", "river_read_chapter", "river_expand_sources"):
             if pid != "aion":

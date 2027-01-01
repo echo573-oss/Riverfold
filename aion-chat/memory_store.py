@@ -485,6 +485,41 @@ async def fetch_memories_by_ids(
     return {str(row["id"]): normalize_memory_row(row, checked) for row in rows}
 
 
+async def fetch_actor_memory_detail(db, actor: str, mem_id: str) -> dict | None:
+    """按居民归属读取单条记忆卡的溯源详情（含来源窗口与原始消息 ID，允许读冷卡）。"""
+    pid = str(actor or "").strip().lower()
+    if pid not in residents.LEGACY_IDS:
+        return None
+    store_name, _scope = owner_binding(pid)
+    table, scope_sql = store_table_and_scope(store_name)
+    has_tbl = await (await db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+    )).fetchone()
+    if not has_tbl:
+        return None
+    cols = {r[1] for r in await (await db.execute(f"PRAGMA table_info({table})")).fetchall()}
+    archive_expr = "archive_state" if "archive_state" in cols else "'active' AS archive_state"
+    msg_id_expr = "source_msg_id" if "source_msg_id" in cols else "'' AS source_msg_id"
+    start_expr = "source_start_ts" if "source_start_ts" in cols else "NULL AS source_start_ts"
+    end_expr = "source_end_ts" if "source_end_ts" in cols else "NULL AS source_end_ts"
+    if store_name == "main":
+        type_expr = "type" if "type" in cols else "'' AS type"
+        conv_expr = "source_conv" if "source_conv" in cols else "'' AS source_conv"
+    else:
+        type_expr = "scope AS type" if "scope" in cols else "'' AS type"
+        conv_expr = "room_id AS source_conv" if "room_id" in cols else "'' AS source_conv"
+    db.row_factory = aiosqlite.Row
+    row = await (await db.execute(
+        f"SELECT id, content, {type_expr}, created_at, {archive_expr}, {conv_expr}, "
+        f"{msg_id_expr}, {start_expr}, {end_expr} "
+        f"FROM {table} WHERE {scope_sql} AND id = ?",
+        (mem_id,),
+    )).fetchone()
+    if not row:
+        return None
+    return {**dict(row), "_store": store_name}
+
+
 def _before_cursor_sql(before_ts: float | None, before_id: str | None) -> tuple[str, list]:
     """构造按发生时间倒序、ID 倒序的游标翻页过滤子句。"""
     if before_ts is None:

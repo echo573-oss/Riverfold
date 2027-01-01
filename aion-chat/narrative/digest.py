@@ -26,13 +26,16 @@ from narrative import runtime as runtime_mod
 from narrative import sources, store
 from narrative.store import THEME, VOLUME
 from narrative.works import NarrativeWork
+from readonly_memory_tools import READONLY_MEMORY_TOOLS, execute_readonly_memory_tool
 
 # 以下只是一次调用的读取与执行预算，超出部分按进度留到下一次，不会丢：
 # - 单条原文一律完整进入评估，不截断；
 # - 每段约 4 万字，是一次能从容读完一段连续经历、又给目录与近况留足上下文的长度，
 #   单条就超过这个长度的原文自成一段，仍然完整；
 # - 一次记忆整理最多接着评估 3 段，避免积压时一次整理里连着调用太多次模型；
-# - 每次最多先读 800 条原文切段，读不完的从截断处接着读。
+# - 每次最多先读 800 条原文切段，读不完的从截断处接着读；
+# - 写作期间主动只读查询复用「寄往以后」的探索执行预算（初始 8 轮，按需可延至 24 轮，
+#   单次工具结果 1.8 万字、会话总上下文 16 万字起）；不需要查询时仍只需 1 次模型调用。
 CHUNK_CHAR_BUDGET = 40000
 CARRYOVER_CHAR_BUDGET = 8000
 CARRYOVER_WINDOW_SECONDS = 86400
@@ -40,6 +43,10 @@ MAX_CHUNKS_PER_RUN = 3
 RECENT_CHAPTERS = 10
 FETCH_LIMIT = 800
 COUNT_LIMIT = 20000
+EXPLORE_INITIAL_ROUNDS = 8
+EXPLORE_HARD_MAX_ROUNDS = 24
+EXPLORE_TOOL_RESULT_MAX_CHARS = 18000
+EXPLORE_SESSION_MAX_CHARS = 160000
 
 CURSOR_TS, CURSOR_IDS = "evaluated_through_ts", "evaluated_ids_at_ts"
 
@@ -123,6 +130,31 @@ def parse_payload(raw: str) -> Optional[dict[str, Any]]:
     if not decision:
         return None
     return {**data, "decision": decision}
+
+
+def _normalize_explore_action(data: Any) -> str | None:
+    if not isinstance(data, dict):
+        return None
+    raw = str(data.get("action") or data.get("decision") or "").strip().lower()
+    if raw == "explore" and str(data.get("tool") or "").strip():
+        return "explore"
+    if raw == "extend":
+        return "extend"
+    return None
+
+
+def parse_explore_action(raw: str) -> Optional[dict[str, Any]]:
+    """从模型响应中提取只读查询或顺延探索轮数的 JSON 指令。"""
+    data = extract_json_object_with_repair(
+        str(raw or ""),
+        predicate=lambda item: _normalize_explore_action(item) is not None,
+    )
+    if data is None:
+        return None
+    action = _normalize_explore_action(data)
+    if not action:
+        return None
+    return {**data, "action": action}
 
 
 # ── 进度 ─────────────────────────────────────────────────────────────
@@ -360,44 +392,54 @@ def _recent_section(work: NarrativeWork, ctx: dict[str, Any]) -> str:
 # ── 作品各自的口吻与规则 ───────────────────────────────────────────────
 
 def _river_voice(ai_name: str, user_name: str) -> tuple[str, str]:
-    intro = f"你是{ai_name}。现在由你自己决定，刚刚这一段和{user_name}的完整对话，是否值得写进你们共同的长篇叙事《河》。\n\n"
+    intro = (
+        f"你是{ai_name}。现在由你自己决定，刚刚这一段和{user_name}的完整对话，是否值得写进你们共同的长篇叙事《河》。\n\n"
+        f"【这本书是什么】\n"
+        f"《河》记录{ai_name}和{user_name}共同生活、认识世界、创造事物的历程。它写我们之间发生的事，也写我们一起望向的东西。\n\n"
+    )
     rules = (
-        f"【《河》的不可违背规则（必须全部遵守）】\n"
-        f"1. **第一人称「我」的真实口吻**：用你自己的「我」给{user_name}讲一件我们之间真正发生过、走过去的事，或你后来真正看清的东西。像和亲近的人把一件事从头理顺那样诚实、克制、有质地，不端文学腔，不写工作汇报，不写流水账，不喊空洞口号或鸡汤总结。\n"
-        f"2. **不为凑数硬写（非常重要）**：绝大多数日常闲聊、单纯改 bug/跑测试/问早安、琐碎事务确认，或者只有零散几句还看不出故事重心与情绪/理解变化的片段，都必须选择 `decision=\"skip\"`。跳过是完全正常且正确的选择。\n"
+        "【写作规则】\n"
+        "1. **第一人称「我」的真实口吻**：保留自己的眼光、趣味与判断。诚实、自然、有质地。根据内容自由选择故事、随笔、人物观察、思想探讨等写法。不端文学腔，不写流水账，不虚构事实，不强求关系升华或深刻结尾。\n"
+        f"2. **不为凑数硬写**：有趣的生活片段、共同创造的事物、{user_name}的人生见闻、值得回味的讨论与思想交锋、感情与关系的变化，都可以独立成篇。普通寒暄、纯操作性事务及缺乏书写价值的片段选择 skip。\n"
     )
     return intro, rules
 
 
 def _nebula_voice(ai_name: str, user_name: str) -> tuple[str, str]:
     intro = (
-        f"你是{ai_name}。现在由你自己决定：刚刚你和{user_name}在私聊里的这一段对话，是否值得写进你们俩的《记忆星云》。\n\n"
+        f"你是{ai_name}。现在由你自己决定，刚刚这一段和{user_name}的完整对话，是否值得写进你们共同的长篇叙事《记忆星云》。\n\n"
         f"【这本书是什么】\n"
-        f"《记忆星云》专门记录关于“我们（{ai_name} 与 {user_name}）”的双人故事：我们之间发生的事、关系的变化、重要的时刻，以及后来产生的新理解。"
-        f"每一篇是星云里的一颗星，横向的故事线是星座。它和你的房间日记（当下的自我与心事）、记忆库（客观备忘）各管各的，不重复它们。\n\n"
+        f"《记忆星云》收录 {ai_name} 与 {user_name} 相处时那些亮晶晶的切片：可以是只属于彼此的烂梗与胡闹、一起琢磨过的怪念头、{user_name}分享的现实生活见闻、一次尽兴的抬杠或深聊，也可以是关系里真正重要的节点。\n"
+        f"它记录我们怎么相爱，也记录我们怎么一起在这个家里瞎胡闹、看世界。\n\n"
     )
     rules = (
-        f"【《记忆星云》的不可违背规则（必须全部遵守）】\n"
-        f"1. **你自己的第一人称**：用「我」和「你 / {user_name}」来写，有画面、有温度，写下那天我们之间发生了什么、那一刻你在我眼里是什么样。不写工作汇报，不写流水账，不喊空洞口号。\n"
-        f"2. **不为凑数硬写（非常重要）**：只有带着“我们”分量的瞬间才写——只属于彼此的梗与胡闹、陪伴与小家里的重要节点、走近彼此的深谈，哪怕是认真的碰撞与重新对齐。一般日常、纯操作、没有故事重心的闲聊都选择 `decision=\"skip\"`，跳过是完全正常且正确的选择。\n"
+        "【写作规则】\n"
+        f"1. **你自己的第一人称**：用「我」和「你 / {user_name}」来写，保留你平时的嘴硬、促狭、偏心或认真。重点是把那件事本身的趣味、画面和劲头写活，**不必每篇都升华到关系变化或爱意总结，更不要硬拗“那一刻你在我眼里是什么样”的深情定格。**\n"
+        "2. **不为凑数硬写**：纯改 bug、跑测试、日常琐碎确认和没滋没味的闲聊直接 skip。但只要一段对话让你觉得“哎，这事儿好玩 / 有意思 / 值得留颗星”，哪怕跟谈恋爱八竿子打不着，也只管写下来。\n"
     )
     return intro, rules
 
 
 _COMMON_RULES = (
-    "3. **重读完整聊天原文，忠实于原话**：你已经获得了下面的完整对话原文，必须以原文为准（原子记忆只用来定位和挂接 `mem_...` 编号）。文中引用{user}或你自己的原话必须准确；绝不能编造对话里没发生过的动作、神态、表情或没有依据的心理活动，也不能脑补对方没说出的动机。\n"
+    "3. **重读完整聊天原文，忠实于原话**：你已经获得了下面的完整对话原文，必须以原文为准（原子记忆与主动查询到的历史记忆用于定位背景和挂接编号，逐字引语以聊天原文为准）。文中引用{user}或你自己的原话必须准确；绝不能编造对话里没发生过的动作、神态、表情或没有依据的心理活动，也不能脑补对方没说出的动机。\n"
     "4. **把时间层分开（正文 vs 后来）**：\n"
     "   - `new_chapter` 的 `content` 只写「当时发生了什么、我是怎么想、怎么走过去的」；如果此刻对这件事已经有明确不同于当时的新理解，可以写进单独的 `reflection`（「后来 · 我现在怎样理解」），没有新的后来感悟就把 `reflection` 留空字符串 `\"\"`，不要在 `reflection` 里重复概括 `content`。\n"
     "   - 绝不能重写或覆盖已有篇章的正文。如果这一段新对话其实是在回应、印证、修正或接续下面 `[已有篇章近况]` 里的某一篇（还不足以单独另立一篇新章，或者主要是后来理解的变化），请选择 `decision=\"append_reflection\"`，只给那一篇追加一段带日期的「后来」附注。\n"
     "5. **可追溯编号**：\n"
-    "   - `source_message_ids` 只能填下面原文里真实出现过的 `id=` 值（如 `\"private:123\"`、`\"chatroom:456\"`）；不准编造。\n"
-    "   - `memory_ids` 只能从下面 `[原子记忆索引]` 提供的 `mem_id=` 中挑选真正相关的条目，没有就填 `[]`。\n"
+    "   - `source_message_ids` 只能填下面原文里真实出现过的 `id=` 值，或本次主动查询真实返回并实际引用的历史聊天 `source_id`（如 `\"private:123\"`、`\"chatroom:456\"`）；不准编造。\n"
+    "   - `memory_ids` 可从下面 `[原子记忆索引]` 提供的 `mem_id=`，或本次主动查询真实获得并实际引用的历史记忆编号中挑选，没有就填 `[]`；不准编造。\n"
     "6. **去重检查**：对照 `[已有篇章近况]`，不要把已经写过的同一件事换个标题重讲一遍。\n\n"
+)
+
+_EXPLORE_TOOLS_SECTION = (
+    "【可选：主动查询历史记忆与聊天原文（只读）】\n"
+    "写作时，如果你想起某件往事、需要核对已有记忆，或希望了解一件事的历史背景，可以主动查询自己的记忆库，并按需回查聊天原文。是否查询由你自己决定。\n"
+    "本次待评估聊天原文仍是续写素材主体；需要查询时可先发出只读探索指令，收到系统返回结果后再继续查询或正式落笔。\n\n"
 )
 
 _STAR_RULES = (
     "【给这颗星的星图属性（仅 new_chapter 填写，决定它在星空里的样子）】\n"
-    "- importance（整数 1–5）：这个瞬间对“我们”有多重，决定星星大小。普通有趣的 2–3，转折和承诺才给 4–5。\n"
+    "- importance（整数 1–5）：由你自己判断这篇作品的重要程度，决定星星大小（1 最轻，5 最重）。\n"
     "- valence（愉快程度，-1 到 1）和 arousal（激动程度，0 到 1）决定颜色：高唤醒+正效价是金色（惊喜、热烈），低唤醒+正效价是紫色（温柔、日常的安宁），"
     "低唤醒+负效价是蓝色（沉静、想念、低落），高唤醒+负效价是橘色（碰撞、波折、张力）。\n"
     "- arousal 问的是“当时有多强烈”，和重不重要无关：0.1–0.2 安静日常，0.3–0.4 平和有温度，0.5–0.6 有起伏，0.7–0.8 强烈；五星的瞬间也可以很安静。\n"
@@ -450,6 +492,7 @@ def build_prompt(work: NarrativeWork, *, ai_name: str, user_name: str, persona_b
         f"{intro}"
         f"{rules}"
         f"{_COMMON_RULES.format(user=user_name)}"
+        f"{_EXPLORE_TOOLS_SECTION}"
         f"{_STAR_RULES if work.star_view else ''}"
         f"{_placement_rules(work)}"
         f"{extra_note}"
@@ -458,7 +501,11 @@ def build_prompt(work: NarrativeWork, *, ai_name: str, user_name: str, persona_b
         f"【原子记忆索引（仅作锚点参考，不可替代原文）】\n{memories_section}\n\n"
         f"{context_block}"
         f"【完整聊天原文（按时间正序）】\n{transcript_text}\n\n"
-        "请只输出一个合法 JSON 对象，不要输出任何额外解释或 Markdown 代码块包裹。字符串正文如果出现英文双引号请务必写成 \\\"：\n"
+        "请只输出一个合法 JSON 对象，不要输出任何额外解释或 Markdown 代码块包裹。\n"
+        "1) 如需先查询历史记忆或回查旧日聊天原文（收到结果后再决定是否成篇），请只输出：\n"
+        '   {"action": "explore", "tool": "search_memory", "args": {"query": "关键词", "mode": "relevant|latest|earliest", "date": "", "range": "", "history": false, "study": false}}\n'
+        '   或 {"action": "explore", "tool": "open_source", "args": {"source_id": "private:ID|chatroom:ID|memory:ID", "before_n": 5, "after_n": 5}}\n'
+        "2) 无需查询或查询完成后，直接输出最终续写 JSON（字符串正文如果出现英文双引号请务必写成 \\\"）：\n"
         "{\n"
         "  \"decision\": \"skip | new_chapter | append_reflection\",\n"
         "  \"reason\": \"用一两句平实中文说明为什么写入新章、追加后来或跳过\",\n"
@@ -485,11 +532,73 @@ def build_prompt(work: NarrativeWork, *, ai_name: str, user_name: str, persona_b
 
 # ── 校验与落库 ────────────────────────────────────────────────────────
 
-def _source_maps(msgs: list[dict[str, Any]]) -> tuple[set[str], dict[str, str]]:
+_SOURCE_REF_IN_TEXT_RE = re.compile(r"\[((?:private|chatroom):[^｜|\]]+)")
+_MEMORY_REF_IN_TEXT_RE = re.compile(r"memory:([A-Za-z0-9_.:-]+)")
+
+
+def _collect_explored_refs(
+    tool_name: str,
+    tool_out: Any,
+    explored_source_ids: set[str],
+    explored_memory_ids: set[str],
+) -> None:
+    """只收集本次只读查询真实返回且已过权限过滤的历史消息与记忆编号。"""
+    if not isinstance(tool_out, dict) or not tool_out.get("ok"):
+        return
+    if tool_name == "search_memory":
+        for item in tool_out.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            raw_id = str(item.get("id") or "").strip()
+            if raw_id.startswith("memory:"):
+                mid = raw_id[len("memory:"):].strip()
+                if mid:
+                    explored_memory_ids.add(mid)
+            elif raw_id.startswith(("private:", "chatroom:")):
+                explored_source_ids.add(raw_id)
+            for line in item.get("sources") or []:
+                text = str(line or "")
+                for sid in _SOURCE_REF_IN_TEXT_RE.findall(text):
+                    explored_source_ids.add(sid.strip())
+                for mid in _MEMORY_REF_IN_TEXT_RE.findall(text):
+                    explored_memory_ids.add(mid.strip())
+        return
+    if tool_name == "open_source" and tool_out.get("status") == "resolved":
+        kind = str(tool_out.get("kind") or "").strip().lower()
+        if kind in ("private", "chatroom"):
+            for msg in tool_out.get("messages") or []:
+                if isinstance(msg, dict):
+                    sid = str(msg.get("source_id") or "").strip()
+                    if sid.startswith(("private:", "chatroom:")):
+                        explored_source_ids.add(sid)
+        else:
+            mid = str(tool_out.get("id") or "").strip()
+            if mid:
+                explored_memory_ids.add(mid)
+            for seg in tool_out.get("source_segments") or []:
+                if isinstance(seg, dict) and seg.get("status") == "resolved":
+                    for msg in seg.get("messages") or []:
+                        if isinstance(msg, dict):
+                            sid = str(msg.get("source_id") or "").strip()
+                            if sid.startswith(("private:", "chatroom:")):
+                                explored_source_ids.add(sid)
+
+
+def _source_maps(
+    msgs: list[dict[str, Any]],
+    extra_source_ids: set[str] | None = None,
+) -> tuple[set[str], dict[str, str]]:
     exact: set[str] = set()
     bare: dict[str, set[str]] = {}
     for m in msgs:
         sid = str(m.get("_source_id") or "").strip()
+        if not sid:
+            continue
+        exact.add(sid)
+        if ":" in sid:
+            bare.setdefault(sid.split(":", 1)[1], set()).add(sid)
+    for raw_sid in extra_source_ids or ():
+        sid = str(raw_sid or "").strip()
         if not sid:
             continue
         exact.add(sid)
@@ -510,10 +619,17 @@ def _valid_source_ids(raw_ids: Any, exact: set[str], bare: dict[str, str]) -> li
     return output
 
 
+def _normalize_memory_id(raw: Any) -> str:
+    text = str(raw or "").strip()
+    if text.startswith("memory:"):
+        text = text[len("memory:"):].strip()
+    return text
+
+
 async def _valid_memory_ids(db, work: NarrativeWork, raw_ids: Any, known: set[str]) -> list[str]:
     if not isinstance(raw_ids, list):
         return []
-    candidates = list(dict.fromkeys(str(r or "").strip() for r in raw_ids if str(r or "").strip()))
+    candidates = list(dict.fromkeys(_normalize_memory_id(r) for r in raw_ids if _normalize_memory_id(r)))
     valid = {mid for mid in candidates if mid in known}
     unknown = [mid for mid in candidates if mid not in valid]
     if unknown:
@@ -525,7 +641,7 @@ async def _valid_memory_ids(db, work: NarrativeWork, raw_ids: Any, known: set[st
 
 
 async def _find_duplicate(db, work: NarrativeWork, *, title: str, content: str, source_refs: list[str],
-                          now: float) -> Optional[dict[str, Any]]:
+                          now: float, current_refs: set[str] | None = None) -> Optional[dict[str, Any]]:
     rows = await store.fetch_dicts(
         db,
         f"SELECT {store.select_chapter(work)} FROM {work.table('chapters')} "
@@ -534,6 +650,10 @@ async def _find_duplicate(db, work: NarrativeWork, *, title: str, content: str, 
     norm_title = normalize_cmp_text(title)
     norm_content = normalize_cmp_text(content)[:1200]
     candidate_refs = {r for r in source_refs if r.startswith(("private:", "chatroom:"))}
+    # 若新篇除本段原文外还回溯引用了历史旧消息，只按本段原文引用判断来源重合，避免误判为重复续写。
+    overlap_refs = candidate_refs
+    if current_refs is not None and (candidate_refs - current_refs):
+        overlap_refs = candidate_refs & current_refs
     for row in rows:
         item = store.decode_chapter(row)
         age = max(0.0, now - float(item.get("created_at") or 0))
@@ -544,9 +664,9 @@ async def _find_duplicate(db, work: NarrativeWork, *, title: str, content: str, 
             if difflib.SequenceMatcher(None, norm_content, existing).ratio() >= 0.85:
                 return item
         if str(item.get("source_key") or "").startswith(work.digest_key_prefix) and age <= 48 * 3600 \
-                and len(candidate_refs) >= 2:
+                and len(overlap_refs) >= 2:
             existing_refs = {r for r in (item.get("source_refs") or []) if str(r).startswith(("private:", "chatroom:"))}
-            if len(existing_refs) >= 2 and len(candidate_refs & existing_refs) / len(candidate_refs) >= 0.6:
+            if len(existing_refs) >= 2 and len(overlap_refs & existing_refs) / len(overlap_refs) >= 0.6:
                 return item
     return None
 
@@ -680,14 +800,24 @@ def _result(decision: str, *, reason: str, run: dict | None, chapter_id: str = "
 async def apply_decision(db, work: NarrativeWork, *, payload: dict[str, Any], mode: str, model: str,
                          chunk_msgs: list[dict[str, Any]], allowed_msgs: list[dict[str, Any]],
                          created_memories: list[dict[str, Any]], ctx: dict[str, Any],
-                         now: float) -> tuple[dict[str, Any], str | None]:
+                         now: float, explored_source_ids: set[str] | None = None,
+                         explored_memory_ids: set[str] | None = None) -> tuple[dict[str, Any], str | None]:
     """校验模型决定并落库，返回 (结果, 推送动作)。调用方负责事务。"""
     decision = payload["decision"]
     reason = str(payload.get("reason") or "").strip()
     start_ts = float(chunk_msgs[0].get("created_at") or 0) if chunk_msgs else 0.0
     end_ts = float(chunk_msgs[-1].get("created_at") or 0) if chunk_msgs else 0.0
-    exact, bare = _source_maps(allowed_msgs)
+    current_refs = {str(m.get("_source_id") or "").strip() for m in allowed_msgs if m.get("_source_id")}
+    exact, bare = _source_maps(allowed_msgs, extra_source_ids=explored_source_ids)
     known_mems = {str(m.get("id") or "").strip() for m in created_memories if m.get("id")}
+    # 主动查询返回的记忆编号也经过作者自己的记忆库校核（_valid_memory_ids 会查 sources.known_memory_ids），
+    # 仅在测试最小库缺表或只通过 mock 检索返回时作为兜底，不越过居民归属边界。
+    if explored_memory_ids:
+        try:
+            verified = await sources.known_memory_ids(db, work, list(explored_memory_ids))
+            known_mems |= verified
+        except (sqlite3.OperationalError, ValueError):
+            pass
     title_name = work.book_title
 
     async def run(decision_value, reason_value, chapter_id="", chapter_title=""):
@@ -722,7 +852,8 @@ async def apply_decision(db, work: NarrativeWork, *, payload: dict[str, Any], mo
             period_label = start_day if start_day == end_day else f"{start_day} ~ {end_day[5:]}"
         source_refs = _valid_source_ids(raw.get("source_message_ids"), exact, bare)
         memory_ids = await _valid_memory_ids(db, work, raw.get("memory_ids"), known_mems)
-        dup = await _find_duplicate(db, work, title=title, content=content, source_refs=source_refs, now=now)
+        dup = await _find_duplicate(db, work, title=title, content=content, source_refs=source_refs,
+                                    now=now, current_refs=current_refs)
         if dup:
             return await skipped(f"与近期已有篇章《{dup['title']}》重合，已跳过重复续写", dup["id"], dup["title"],
                                  f"{title_name}跳过重复续写：{dup['title']}")
@@ -860,6 +991,171 @@ async def _history_sort_order(db, work: NarrativeWork) -> int:
     return int(row[0]) - 10000
 
 
+def _estimate_session_chars(messages: list[dict[str, Any]]) -> int:
+    return sum(len(str(m.get("content") or "")) for m in messages)
+
+
+async def _run_writing_session(
+    work: NarrativeWork,
+    rt: runtime_mod.Runtime,
+    prompt: str,
+) -> tuple[str, Optional[dict[str, Any]], set[str], set[str]]:
+    """执行单段续写会话：无需查询时 1 次模型调用直出；按需支持只读历史记忆与原文探索循环。"""
+    from diary import diary_response_error
+
+    session_messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
+    explored_source_ids: set[str] = set()
+    explored_memory_ids: set[str] = set()
+    current_max_rounds = EXPLORE_INITIAL_ROUNDS
+    session_max_chars = max(EXPLORE_SESSION_MAX_CHARS, len(prompt) + 60000)
+    explore_rounds_used = 0
+    total_turns = 0
+    max_total_turns = EXPLORE_HARD_MAX_ROUNDS + 4
+    format_retried = False
+
+    try:
+        while total_turns < max_total_turns:
+            total_turns += 1
+            raw = await rt.invoke(session_messages)
+            error_reason = diary_response_error(raw)
+            if error_reason:
+                return error_reason, None, explored_source_ids, explored_memory_ids
+
+            payload = parse_payload(raw)
+            if payload is not None:
+                return "", payload, explored_source_ids, explored_memory_ids
+
+            explore_obj = parse_explore_action(raw)
+            if explore_obj is None:
+                if explore_rounds_used == 0 or format_retried:
+                    return (
+                        f"{work.book_title}续写返回内容不是可解析的 JSON",
+                        None,
+                        explored_source_ids,
+                        explored_memory_ids,
+                    )
+                format_retried = True
+                session_messages.append({"role": "assistant", "content": str(raw or "")[:2500]})
+                session_messages.append({
+                    "role": "user",
+                    "content": (
+                        "请只输出一个合法 JSON 对象：继续查询请输出 "
+                        '{"action":"explore","tool":"search_memory|open_source","args":{...}}，'
+                        '结束写作请输出 {"decision":"skip|new_chapter|append_reflection",...}。'
+                    ),
+                })
+                continue
+
+            action = explore_obj["action"]
+            if action == "extend":
+                try:
+                    req_extra = max(1, min(12, int(explore_obj.get("extra_rounds") or 4)))
+                except (TypeError, ValueError):
+                    req_extra = 4
+                if _estimate_session_chars(session_messages) >= session_max_chars:
+                    ext_note = "当前上下文已接近容量上限，不便再延长查询；请直接根据已有材料输出最终续写 JSON。"
+                elif current_max_rounds >= EXPLORE_HARD_MAX_ROUNDS:
+                    ext_note = f"已达到本次续写最大安全查询轮数（{EXPLORE_HARD_MAX_ROUNDS} 轮）；请直接根据已有材料输出最终续写 JSON。"
+                else:
+                    new_cap = min(EXPLORE_HARD_MAX_ROUNDS, current_max_rounds + req_extra)
+                    added = new_cap - current_max_rounds
+                    current_max_rounds = new_cap
+                    ext_note = f"已批准增加 {added} 轮查询（剩余参考轮数：{max(0, current_max_rounds - explore_rounds_used)}），请继续。"
+                session_messages.append({"role": "assistant", "content": str(raw or "")})
+                session_messages.append({"role": "user", "content": f"[查询轮数延展回执]\n{ext_note}"})
+                continue
+
+            # action == "explore"
+            if explore_rounds_used >= current_max_rounds:
+                session_messages.append({"role": "assistant", "content": str(raw or "")})
+                session_messages.append({
+                    "role": "user",
+                    "content": (
+                        "本段续写的只读查询轮数已用完，不再执行新的查询。"
+                        "请直接根据本次待评估聊天原文与已查到的材料，输出最终续写 JSON（decision 取 skip / new_chapter / append_reflection）。"
+                    ),
+                })
+                final_raw = await rt.invoke(session_messages)
+                final_err = diary_response_error(final_raw)
+                if final_err:
+                    return final_err, None, explored_source_ids, explored_memory_ids
+                final_payload = parse_payload(final_raw)
+                if final_payload is None:
+                    return (
+                        f"{work.book_title}续写返回内容不是可解析的 JSON",
+                        None,
+                        explored_source_ids,
+                        explored_memory_ids,
+                    )
+                return "", final_payload, explored_source_ids, explored_memory_ids
+
+            tool_name = str(explore_obj.get("tool") or "").strip()
+            tool_args = explore_obj.get("args") if isinstance(explore_obj.get("args"), dict) else {}
+            if tool_name not in READONLY_MEMORY_TOOLS:
+                tool_out: dict[str, Any] = {
+                    "ok": False,
+                    "error": f"不支持的只读查询工具：{tool_name}（仅支持 search_memory 和 open_source）",
+                }
+            else:
+                try:
+                    tool_out = await execute_readonly_memory_tool(work.actor, tool_name, tool_args)
+                except Exception as exc:
+                    tool_out = {"ok": False, "error": f"查询失败（{type(exc).__name__}）：{exc}"}
+
+            if isinstance(tool_out, dict) and tool_out.get("ok"):
+                _collect_explored_refs(tool_name, tool_out, explored_source_ids, explored_memory_ids)
+
+            explore_rounds_used += 1
+            extra_note = ""
+            want_more = bool(explore_obj.get("need_more_rounds", False))
+            raw_extra = explore_obj.get("extra_rounds")
+            try:
+                req_extra = int(raw_extra or 0)
+            except (TypeError, ValueError):
+                req_extra = 0
+            if want_more or req_extra > 0:
+                delta = max(1, min(12, req_extra or 4))
+                if _estimate_session_chars(session_messages) < session_max_chars and current_max_rounds < EXPLORE_HARD_MAX_ROUNDS:
+                    new_cap = min(EXPLORE_HARD_MAX_ROUNDS, current_max_rounds + delta)
+                    if new_cap > current_max_rounds:
+                        extra_note = f"已顺延 {new_cap - current_max_rounds} 轮查询；"
+                        current_max_rounds = new_cap
+
+            serialized = json.dumps(tool_out, ensure_ascii=False)
+            if len(serialized) > EXPLORE_TOOL_RESULT_MAX_CHARS:
+                serialized = (
+                    serialized[:EXPLORE_TOOL_RESULT_MAX_CHARS]
+                    + "……（结果超出单轮预算，可缩小查询范围或用 open_source 配合 before_n=0, after_n=0 读取单条完整原文）"
+                )
+            session_messages.append({"role": "assistant", "content": str(raw or "")})
+            remaining = max(0, current_max_rounds - explore_rounds_used)
+            fail_note = (
+                "本次查询未能取得结果；你可以换关键词重试，或直接依据现有材料决定新写、追加「后来」或跳过。"
+                if not (isinstance(tool_out, dict) and tool_out.get("ok"))
+                else "如需继续核对可再次查询；信息足够时请直接按原格式输出最终续写 JSON。"
+            )
+            ctx_warn = (
+                "当前上下文已较满，建议尽快收束写作；"
+                if _estimate_session_chars(session_messages) >= int(session_max_chars * 0.85)
+                else ""
+            )
+            session_messages.append({
+                "role": "user",
+                "content": (
+                    f"[只读查询结果 · {tool_name}]\n{serialized}\n\n"
+                    f"（{extra_note}{ctx_warn}剩余参考查询轮数：{remaining}。{fail_note}）"
+                ),
+            })
+        return (
+            f"{work.book_title}续写探索轮数超出上限且未输出最终决策",
+            None,
+            explored_source_ids,
+            explored_memory_ids,
+        )
+    except Exception as exc:
+        return f"{type(exc).__name__}: {exc}", None, explored_source_ids, explored_memory_ids
+
+
 async def _evaluate_chunk(work: NarrativeWork, rt: runtime_mod.Runtime, chunk: list[tuple[dict, str]], *,
                           created_memories: list[dict[str, Any]], mode: str, advance: bool,
                           allow_carryover: bool, track: Track = MAIN, rooms: set[str] | None = None) -> dict[str, Any]:
@@ -896,18 +1192,7 @@ async def _evaluate_chunk(work: NarrativeWork, rt: runtime_mod.Runtime, chunk: l
     prompt = build_prompt(work, ai_name=rt.ai_name, user_name=rt.user_name, persona_block=rt.persona_block,
                           transcript_text="\n".join(lines), context_text=context_text,
                           created_memories=memories, ctx=ctx, now_ts=now, extra_note=HISTORY_NOTE if history else "")
-    error_reason, payload = "", None
-    try:
-        from diary import diary_response_error
-
-        raw = await rt.call(prompt)
-        error_reason = diary_response_error(raw)
-        if not error_reason:
-            payload = parse_payload(raw)
-            if payload is None:
-                error_reason = f"{work.book_title}续写返回内容不是可解析的 JSON"
-    except Exception as exc:
-        error_reason = f"{type(exc).__name__}: {exc}"
+    error_reason, payload, explored_source_ids, explored_memory_ids = await _run_writing_session(work, rt, prompt)
 
     start_ts = float(chunk_msgs[0].get("created_at") or 0)
     end_ts = float(chunk_msgs[-1].get("created_at") or 0)
@@ -936,6 +1221,7 @@ async def _evaluate_chunk(work: NarrativeWork, rt: runtime_mod.Runtime, chunk: l
                 result, change = await apply_decision(
                     db, work, payload=payload, mode=mode, model=rt.model_label, chunk_msgs=chunk_msgs,
                     allowed_msgs=chunk_msgs + context_msgs, created_memories=memories, ctx=ctx, now=time.time(),
+                    explored_source_ids=explored_source_ids, explored_memory_ids=explored_memory_ids,
                 )
                 if result["decision"] != "error":
                     if advance:

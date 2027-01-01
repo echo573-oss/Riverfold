@@ -497,24 +497,30 @@ async def simple_connor_cli_call(
     prompt: str,
     model_key: str | None = None,
     *,
+    messages: list[dict] | None = None,
     trace_label: str = "chatroom_connor_call",
     include_device_context: bool = True,
 ) -> Optional[str]:
-    """非流式调用 Connor 模型，根据 connor_model 配置选择 Codex CLI 或 stream_ai"""
+    """非流式调用 Connor 模型，根据 connor_model 配置选择 Codex CLI 或 stream_ai。"""
     if model_key is None:
         cfg = load_chatroom_config()
         model_key = cfg.get("connor_model") or "Codex"
     model_key = (model_key or "Codex").strip() or "Codex"
     full_text = ""
     if model_key == "Codex":
-        async for chunk in stream_connor_cli(prompt, include_device_context=include_device_context):
+        stream = (
+            stream_connor_cli(messages=messages, include_device_context=include_device_context)
+            if messages is not None
+            else stream_connor_cli(prompt, include_device_context=include_device_context)
+        )
+        async for chunk in stream:
             if not chunk.startswith(CLI_STATUS_PREFIX):
                 full_text += chunk
     else:
         from ai_providers import simple_ai_call
-        messages = [{"role": "user", "content": prompt}]
+        payload_messages = list(messages) if messages is not None else [{"role": "user", "content": prompt}]
         full_text = await simple_ai_call(
-            messages,
+            payload_messages,
             model_key,
             trace_label=trace_label,
             include_device_context=include_device_context,
