@@ -602,6 +602,28 @@ class TestTimeTravelMode(unittest.IsolatedAsyncioTestCase):
         reflow_empty = await reflow_time_travel_window(win["id"])
         self.assertEqual(reflow_empty["status"], "empty")
 
+    async def test_lab_latest_page_and_explicit_older_offsets(self):
+        from routes.persona_lab import api_list_messages
+
+        window = await persona_lab_core.create_lab_window("aion")
+        wid = window["id"]
+        async with database.get_db() as db:
+            await db.executemany(
+                "INSERT INTO persona_lab_messages(id,window_id,role,source,content,created_at) VALUES(?,?,?,?,?,?)",
+                [(f"page_{i}", wid, "user", "human", str(i), self.anchor_ts) for i in range(206)],
+            )
+            await db.commit()
+        notice = await persona_lab_core.save_lab_message(
+            wid, role="system", source="future_letter_sealed", content="已寄出",
+        )
+        page = await api_list_messages(wid, offset=None, limit=200)
+        self.assertEqual(page["total"], 207)
+        self.assertEqual(len(page["messages"]), 200)
+        self.assertEqual(page["messages"][-1]["id"], notice["id"])
+        older = await persona_lab_core.list_lab_messages(wid, offset=0, limit=7)
+        self.assertEqual([m["id"] for m in older + page["messages"][:-1]], [f"page_{i}" for i in range(206)])
+        self.assertEqual((await persona_lab_core.list_lab_messages(wid, offset=5, limit=1))[0]["id"], "page_5")
+
     async def test_lumi_historical_branch_defaults_cutoff_and_scene_time(self):
         async with database.get_db() as db:
             await db.execute("DELETE FROM chatroom_messages")

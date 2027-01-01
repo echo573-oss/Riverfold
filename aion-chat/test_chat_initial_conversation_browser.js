@@ -42,7 +42,7 @@ function staticFile(pathname) {
  */
 async function openChat({
   conversations = [], lastConv = null, search = '', models = [{ key: 'test-model', provider: 'openai' }],
-  hold = [], subpage = () => '<main>功能页</main>',
+  hold = [], subpage = () => '<main>功能页</main>', labMessages, onSocket = () => {},
 } = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
@@ -59,9 +59,20 @@ async function openChat({
       sessionStorage.setItem('test-seeded', '1');
     }
   }, [lastConv]);
-  await page.routeWebSocket(/\/ws$/, () => {}); // 接住长连接，不推送任何事件
+  await page.routeWebSocket(/\/ws$/, onSocket);
   const isHeld = pathname => hold.some(item => item instanceof RegExp ? item.test(pathname) : item === pathname);
-  const respond = (method, pathname, body) => {
+  const respond = (method, pathname, body, params) => {
+    if (labMessages && pathname.startsWith('/api/persona-lab/')) {
+      const win = { id: 'lab1', title: '重逢', persona_id: 'aion', message_count: labMessages.length };
+      if (pathname.endsWith('/personas')) return { personas: [], models: [] };
+      if (pathname.endsWith('/windows')) return { windows: [win] };
+      if (pathname.endsWith('/windows/lab1')) return { window: win };
+      if (pathname.endsWith('/windows/lab1/messages')) {
+        const limit = Number(params.get('limit') || 200);
+        const start = Number(params.get('offset') ?? Math.max(0, labMessages.length - limit));
+        return { messages: labMessages.slice(start, start + limit), total: labMessages.length };
+      }
+    }
     if (method === 'GET' && pathname === '/api/models') return models;
     if (method === 'GET' && pathname === '/api/conversations') return conversations;
     if (method === 'POST' && pathname === '/api/conversations') {
@@ -100,7 +111,7 @@ async function openChat({
     waiting.get(pathname)?.();
     let override;
     if (isHeld(pathname)) override = await new Promise(resolve => held.set(pathname, resolve));
-    const payload = override !== undefined ? override : respond(method, pathname, body);
+    const payload = override !== undefined ? override : respond(method, pathname, body, url.searchParams);
     if (payload instanceof Error) return route.fulfill({ status: 500, json: { detail: payload.message } });
     if (payload === null) return route.fulfill({ status: 404, json: { detail: '测试未提供' } });
     return route.fulfill({ json: payload });
@@ -363,4 +374,40 @@ test('chat startup preserves a destination already chosen on the early desktop',
       else assert.deepEqual([frame.shown, frame.src], [true, [ORIGIN + target]]);
     } finally { await chat.close(); }
   }
+});
+
+test('实验窗补读最新页、按 ID 去重，断线期间的普通消息和寄信提示都能恢复', async () => {
+  const rows = Array.from({ length: 207 }, (_, i) => message('lab1', 'history' + i));
+  const sockets = [];
+  const chat = await openChat({
+    conversations: [conv('existing', 'Test')], search: '?conv=&openLabWindow=lab1',
+    labMessages: rows, onSocket: socket => sockets.push(socket),
+  });
+  const page = chat.page;
+  const byId = id => page.locator(`[data-plab-msg-id="${id}"]`);
+  try {
+    await byId('history206').waitFor();
+    assert.equal(await byId('history0').count(), 0);
+    await page.locator('[data-plab-earlier]').click();
+    await byId('history0').waitFor({ state: 'attached' });
+    assert.equal(await page.locator('[data-plab-msg-id]').count(), 207);
+    const notice = {
+      id: 'letter', role: 'system', content: '已寄出',
+      attachments: [{ type: 'future_letter_sealed', href: '/future-letters' }],
+    };
+    for (let i = 0; i < 200 && !sockets.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(sockets.length, 1);
+    await sockets[0].close();
+    rows.push(message('lab1', 'offline'), notice);
+    await byId('offline').waitFor({ state: 'attached', timeout: 8000 });
+    const link = byId('letter').locator('a');
+    await link.waitFor();
+    assert.equal(sockets.length, 2);
+    sockets[1].send(JSON.stringify({ type: 'persona_lab_notice', window_id: 'lab1', message: notice }));
+    await chat.settle();
+    assert.equal(await byId('letter').count(), 1);
+    assert.equal(await byId('history0').count(), 1);
+    await link.click();
+    assert.ok((await chat.startupFrame()).src.some(url => url.endsWith('/future-letters')));
+  } finally { await chat.close(); }
 });

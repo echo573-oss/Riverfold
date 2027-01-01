@@ -354,7 +354,7 @@ async def reflow_time_travel_window(
         if persona_id not in ("aion", "connor"):
             raise ValueError(f"不支持的人格类型: {persona_id}")
 
-        all_msgs = await list_lab_messages(window_id, limit=500)
+        all_msgs = await list_lab_messages(window_id, offset=0, limit=500)
         dialogue_msgs = lab_dialogue(all_msgs)
         snapshot_msgs = [m for m in dialogue_msgs if m.get("source") == "branch_snapshot"]
         new_msgs = [m for m in dialogue_msgs if m.get("source") != "branch_snapshot"]
@@ -484,7 +484,7 @@ async def revoke_time_travel_reflow(window_id: str) -> dict[str, Any]:
         owner_id = OWNER_MAIN if persona_id == "aion" else OWNER_SECOND
         table = "memories" if persona_id == "aion" else "chatroom_memories"
 
-        all_msgs = await list_lab_messages(window_id, limit=500)
+        all_msgs = await list_lab_messages(window_id, offset=0, limit=500)
         window_msg_ids = [
             f"lab:{m['id']}"
             for m in lab_dialogue(all_msgs)

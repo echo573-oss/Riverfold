@@ -1148,21 +1148,19 @@ async def delete_lab_window(window_id: str) -> bool:
         return cur.rowcount > 0
 
 
-async def list_lab_messages(window_id: str, *, offset: int = 0, limit: int = 200) -> list[dict[str, Any]]:
-    offset = max(0, int(offset))
+async def list_lab_messages(window_id: str, *, offset: int | None = None, limit: int = 200) -> list[dict[str, Any]]:
+    """默认取最新一页；显式 offset 仍从最早消息起算，返回顺序始终为正序。"""
     limit = max(1, min(500, int(limit)))
+    order = "created_at DESC, rowid DESC" if offset is None else "created_at ASC, rowid ASC"
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
-            """
-            SELECT * FROM persona_lab_messages
-            WHERE window_id = ?
-            ORDER BY created_at ASC, rowid ASC
-            LIMIT ? OFFSET ?
-            """,
-            (window_id, limit, offset),
+            f"SELECT * FROM persona_lab_messages WHERE window_id = ? ORDER BY {order} LIMIT ? OFFSET ?",
+            (window_id, limit, max(0, int(offset or 0))),
         )
         rows = await cur.fetchall()
+    if offset is None:
+        rows.reverse()
     return [_row_to_message(r) for r in rows]
 
 

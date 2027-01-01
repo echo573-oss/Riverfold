@@ -3,6 +3,7 @@
   'use strict';
 
   const API_BASE = '/api/persona-lab';
+  const PAGE_SIZE = 200;
 
   function escapeHtml(value) {
     return String(value == null ? '' : value)
@@ -123,6 +124,7 @@
       activeWindowId: null,
       activeWindow: null,
       messages: [],
+      messageOffset: 0,
       isGenerating: false,
       menuOpen: false,
       autoPollTimer: null,
@@ -532,7 +534,10 @@
         (acc, item, idx) => (item.source === 'branch_snapshot' ? idx : acc),
         -1
       );
-      messagesEl.innerHTML = state.messages
+      const earlier = state.messageOffset > 0
+        ? '<button type="button" class="plab-mini-btn" data-plab-earlier>查看更早的消息</button>'
+        : '';
+      messagesEl.innerHTML = earlier + state.messages
         .map((msg, idx) => {
           const dividerHtml = idx === lastSnapshotIdx
             ? '<div class="plab-branch-divider"><span>以上为分支前情快照（固定不变）</span></div>'
@@ -602,31 +607,55 @@
       }
     }
 
-    async function openWindow(windowId) {
+    // 重连和自动试聊共用最新页；本地流结束时已有一次完整补读。
+    async function syncActiveWindow() {
+      if (!state.activeWindowId || state.streamAbort) return;
+      await openWindow(state.activeWindowId, true);
+    }
+
+    async function openWindow(windowId, background = false) {
+      const previous = state.messages;
+      const count = previous.length;
       try {
         const [winData, msgData] = await Promise.all([
           apiJson(`/windows/${encodeURIComponent(windowId)}`),
           apiJson(`/windows/${encodeURIComponent(windowId)}/messages`),
         ]);
+        if (background && (state.activeWindowId !== windowId || state.streamAbort || previous !== state.messages)) return;
+        const latest = Array.isArray(msgData.messages) ? msgData.messages : [];
+        let offset = Math.max(0, (msgData.total || 0) - latest.length);
+        if (state.activeWindowId === windowId) {
+          // 补读期间新到的实时消息可能晚于这次查询，按消息 ID 去重。
+          for (const incoming of previous.slice(count)) {
+            if (!latest.some(m => m.id === incoming.id)) latest.push(incoming);
+          }
+          // 已向前翻页时保留仍与最新页衔接的历史。
+          const overlap = previous.findIndex(m => m.id === latest[0]?.id);
+          if (count > PAGE_SIZE && overlap > 0 && state.messageOffset + overlap === offset) {
+            latest.unshift(...previous.slice(0, overlap));
+            offset = state.messageOffset;
+          }
+        }
+        const changed = offset !== state.messageOffset || latest.length !== previous.length ||
+          latest.some((m, i) => m.id !== previous[i].id);
+        state.messageOffset = offset;
         state.activeWindowId = windowId;
         state.activeWindow = winData.window;
         if (winData.display_name) state.displayName = winData.display_name;
         if (winData.formal_config) state.formalConfig = winData.formal_config;
-        state.messages = Array.isArray(msgData.messages) ? msgData.messages : [];
+        state.messages = latest;
         state.isGenerating = !!winData.window.is_generating;
         stageEl.classList.add('is-visible');
         renderHeader();
-        renderMessages(true);
+        if (!background || changed) renderMessages(true);
         renderWindowList();
         updateSendButton();
         if (typeof controller.onWindowOpened === 'function') {
           controller.onWindowOpened(state.activeWindow);
         }
-        if (typeof options.closeSidebarFn === 'function') {
-          options.closeSidebarFn();
-        }
+        if (!background && typeof options.closeSidebarFn === 'function') options.closeSidebarFn();
       } catch (err) {
-        notify(err.message || '打开测试窗口失败');
+        if (!background) notify(err.message || '打开测试窗口失败');
       }
     }
 
@@ -1071,7 +1100,7 @@
               tempAssistant.content = rawAcc;
               renderMessages(true);
             } else if (ev.type === 'done') {
-              if (assistantAppended) state.messages.pop();
+              state.messages = state.messages.filter(m => m !== tempAssistant);
               if (ev.message) {
                 state.messages.push(ev.message);
               }
@@ -1131,7 +1160,7 @@
               tempAssistant.content = rawAcc;
               renderMessages(true);
             } else if (ev.type === 'done') {
-              state.messages.pop();
+              state.messages = state.messages.filter(m => m !== tempAssistant);
               if (ev.message) state.messages.push(ev.message);
               if (ev.status === 'error' && ev.error) notify(ev.error);
               renderMessages(true);
@@ -1180,7 +1209,7 @@
               tempAssistant.content = rawAcc;
               renderMessages(true);
             } else if (ev.type === 'done') {
-              state.messages.pop();
+              state.messages = state.messages.filter(m => m !== tempAssistant);
               if (ev.message) state.messages.push(ev.message);
               if (ev.status === 'error' && ev.error) notify(ev.error);
               else if (ev.status === 'cancelled') notify('已停止生成');
@@ -1532,7 +1561,29 @@
       }
     });
 
-    messagesEl.addEventListener('click', (e) => {
+    messagesEl.addEventListener('click', async (e) => {
+      const earlier = e.target.closest('[data-plab-earlier]');
+      if (earlier) {
+        const id = state.activeWindowId;
+        const end = state.messageOffset;
+        const start = Math.max(0, end - PAGE_SIZE);
+        earlier.disabled = true;
+        try {
+          const data = await apiJson(`/windows/${encodeURIComponent(id)}/messages?offset=${start}&limit=${end - start}`);
+          if (id !== state.activeWindowId || end !== state.messageOffset) return;
+          const seen = new Set(state.messages.map(m => m.id));
+          const height = messagesEl.scrollHeight;
+          state.messages = [...data.messages.filter(m => !seen.has(m.id)), ...state.messages];
+          state.messageOffset = start;
+          renderMessages(false);
+          messagesEl.scrollTop = messagesEl.scrollHeight - height;
+        } catch (err) {
+          notify(err.message || '加载更早消息失败');
+        } finally {
+          earlier.disabled = false;
+        }
+        return;
+      }
       const chip = e.target.closest('[data-plab-toggle-panel]');
       if (chip) {
         const pid = chip.getAttribute('data-plab-toggle-panel');
@@ -1635,27 +1686,8 @@
 
       if (st === 'running' && !state.autoPollTimer) {
         state.autoPollTimer = setInterval(async () => {
-          if (!state.activeWindowId || state.isGenerating) return;
-          try {
-            const [winData, msgData] = await Promise.all([
-              apiJson(`/windows/${encodeURIComponent(state.activeWindowId)}`),
-              apiJson(`/windows/${encodeURIComponent(state.activeWindowId)}/messages`),
-            ]);
-            const prevCount = state.messages.length;
-            state.activeWindow = winData.window;
-            state.messages = Array.isArray(msgData.messages) ? msgData.messages : [];
-            renderHeader();
-            renderAutoBar(state.activeWindow);
-            if (state.messages.length !== prevCount) {
-              renderMessages(true);
-            }
-            refreshWindows();
-            if (state.activeWindow.status !== 'running') {
-              stopAutoPolling();
-            }
-          } catch (_) {
-            // 忽略单次轮询失败
-          }
+          await syncActiveWindow();
+          refreshWindows();
         }, 1800);
       } else if (st !== 'running') {
         stopAutoPolling();
@@ -1906,6 +1938,7 @@
       openModal,
       closeModal,
       openWindow,
+      syncActiveWindow,
       refreshWindows,
       renderHeader,
       renderMessages,

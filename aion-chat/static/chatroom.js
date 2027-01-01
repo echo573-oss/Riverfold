@@ -7906,6 +7906,7 @@ function connectWS() {
     crSendTTSState();
     ws.send(JSON.stringify({ type: 'ping' }));
     crReconcileSyncEvents();
+    window.PersonaLabController?.syncActiveWindow?.();
     window.WindowTocUI?.refresh?.();
   };
 

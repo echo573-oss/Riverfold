@@ -1962,6 +1962,7 @@ function connectWS() {
     socket.send(JSON.stringify({type:'register_client',client_id:_clientId}));
     _sendTTSState();
     reconcilePrivateSync();
+    window.PersonaLabController?.syncActiveWindow?.();
     window.WindowTocUI?.refresh?.();
   };
   socket.onmessage = e => {

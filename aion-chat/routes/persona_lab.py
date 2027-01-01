@@ -206,7 +206,7 @@ async def api_delete_window(window_id: str):
 @router.get("/windows/{window_id}/messages")
 async def api_list_messages(
     window_id: str,
-    offset: int = Query(default=0, ge=0),
+    offset: Optional[int] = Query(default=None, ge=0),
     limit: int = Query(default=200, ge=1, le=500),
 ):
     window = await get_lab_window(window_id)
