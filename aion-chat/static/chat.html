@@ -531,7 +531,10 @@ window.AionSubPageNavigation = (() => {
 // chat.js?v=siwc1 adopts this same frame once it is ready, preserving early navigation.
 (() => {
   const launchParams = new URLSearchParams(location.search);
-  if (launchParams.has('conv')) return;
+  if (launchParams.has('conv') || launchParams.get('openLabWindow')?.trim()) {
+    window.__aionStartupPage = '/chat';
+    return;
+  }
   // Native wakeups enter /chat, with the requested feature inside its shell.
   // This preserves shared back navigation and the status-bar inset for every page.
   let startupPage = '/';

@@ -380,13 +380,14 @@ test('实验窗补读最新页、按 ID 去重，断线期间的普通消息和�
   const rows = Array.from({ length: 207 }, (_, i) => message('lab1', 'history' + i));
   const sockets = [];
   const chat = await openChat({
-    conversations: [conv('existing', 'Test')], search: '?conv=&openLabWindow=lab1',
+    conversations: [conv('existing', 'Test')], search: '?openLabWindow=lab1',
     labMessages: rows, onSocket: socket => sockets.push(socket),
   });
   const page = chat.page;
   const byId = id => page.locator(`[data-plab-msg-id="${id}"]`);
   try {
     await byId('history206').waitFor();
+    assert.equal((await chat.startupFrame()).shown, false, '从信箱进入实验窗不能被首页遮挡');
     assert.equal(await byId('history0').count(), 0);
     await page.locator('[data-plab-earlier]').click();
     await byId('history0').waitFor({ state: 'attached' });
