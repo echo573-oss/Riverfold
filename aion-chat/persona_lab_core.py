@@ -1447,6 +1447,11 @@ def _build_provider_call_args(
     return caps["model_key"], meta, temperature, max_tokens
 
 
+def lab_dialogue(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """只保留对话双方的发言，界面轻提示不占用对话条数。"""
+    return [m for m in (messages or ()) if m.get("role") in ("user", "assistant")]
+
+
 def _lab_timeline_for_working_memory(lab_messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         {
@@ -1454,8 +1459,7 @@ def _lab_timeline_for_working_memory(lab_messages: list[dict[str, Any]]) -> list
             "sender": "assistant" if m.get("role") == "assistant" else "user",
             "content": m.get("content", ""),
         }
-        for m in (lab_messages or ())
-        if m.get("role") in ("user", "assistant")
+        for m in lab_dialogue(lab_messages)
     ]
 
 
@@ -2045,7 +2049,7 @@ async def reply_pending_lab_turn_stream(window_id: str) -> AsyncIterator[dict[st
     if not window:
         raise KeyError(f"测试窗口不存在: {window_id}")
     msgs = await list_lab_messages(window_id, limit=300)
-    dialogue_msgs = [m for m in msgs if m.get("role") in ("user", "assistant")]
+    dialogue_msgs = lab_dialogue(msgs)
     if not dialogue_msgs or dialogue_msgs[-1]["role"] != "user":
         raise ValueError("当前测试窗口末尾没有待回答的用户消息")
     last_user = dialogue_msgs[-1]

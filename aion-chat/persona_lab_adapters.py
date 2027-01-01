@@ -60,6 +60,7 @@ from memory import (
     select_recalled_memories,
 )
 from persona_lab_core import (
+    lab_dialogue,
     AdapterContextResult,
     PersonaAdapter,
     register_persona_adapter,
@@ -108,7 +109,7 @@ def _format_lab_history_messages(
     context_limit: int,
 ) -> list[dict[str, Any]]:
     """把当前测试窗口的隔离消息转成严格遵守 CTX_TRANSCRIPT 契约的对话列表（跳过 UI-only system 提示）。"""
-    dialogue = [m for m in (lab_messages or ()) if m.get("role") in ("user", "assistant")]
+    dialogue = lab_dialogue(lab_messages)
     window_slice = dialogue[-max(1, int(context_limit or 30)):]
     formatted: list[dict[str, Any]] = []
     for msg in window_slice:
@@ -145,7 +146,7 @@ def _summarize_recalled_entries(entries: list[dict[str, Any]], *, source_store: 
 
 def _recent_for_digest(lab_messages: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
     recent = []
-    dialogue = [m for m in (lab_messages or ()) if m.get("role") in ("user", "assistant")]
+    dialogue = lab_dialogue(lab_messages)
     for m in dialogue[-6:]:
         role = "assistant" if m.get("role") == "assistant" else "user"
         recent.append({"role": role, "content": str(m.get("content") or "")[:200]})

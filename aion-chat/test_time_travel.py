@@ -593,6 +593,12 @@ class TestTimeTravelMode(unittest.IsolatedAsyncioTestCase):
         formatted = persona_lab_adapters._format_lab_history_messages(msgs, ai_sender="aion", context_limit=30)
         self.assertFalse(any("寄往以后" in m["content"] for m in formatted))
 
+        from persona_lab_autochat import _build_agent_messages
+        # 提示不应成为代聊模型的自述，也不能挤掉真实对话。
+        agent = _build_agent_messages({}, msgs + [notice_row] * 24, round_index=1, target_rounds=2)
+        self.assertNotIn(notice_row["content"], [m["content"] for m in agent])
+        self.assertIn("好呀，我带上薄外套就出门。", [m["content"] for m in agent])
+
         reflow_empty = await reflow_time_travel_window(win["id"])
         self.assertEqual(reflow_empty["status"], "empty")
 

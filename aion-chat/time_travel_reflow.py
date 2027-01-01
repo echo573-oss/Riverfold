@@ -29,6 +29,7 @@ from memory_coverage import OWNER_MAIN, OWNER_SECOND, ensure_coverage_schema, ma
 from memory_vectors import current_embedding_model_key, embedding_model_of, record_pending_vector, table_columns
 from model_json import extract_json_value
 from persona_lab_core import (
+    lab_dialogue,
     get_lab_window,
     get_persona_adapter,
     list_lab_messages,
@@ -354,7 +355,7 @@ async def reflow_time_travel_window(
             raise ValueError(f"不支持的人格类型: {persona_id}")
 
         all_msgs = await list_lab_messages(window_id, limit=500)
-        dialogue_msgs = [m for m in all_msgs if m.get("role") in ("user", "assistant")]
+        dialogue_msgs = lab_dialogue(all_msgs)
         snapshot_msgs = [m for m in dialogue_msgs if m.get("source") == "branch_snapshot"]
         new_msgs = [m for m in dialogue_msgs if m.get("source") != "branch_snapshot"]
         if not new_msgs:
@@ -486,8 +487,8 @@ async def revoke_time_travel_reflow(window_id: str) -> dict[str, Any]:
         all_msgs = await list_lab_messages(window_id, limit=500)
         window_msg_ids = [
             f"lab:{m['id']}"
-            for m in all_msgs
-            if m.get("role") in ("user", "assistant") and m.get("source") != "branch_snapshot" and m.get("id")
+            for m in lab_dialogue(all_msgs)
+            if m.get("source") != "branch_snapshot" and m.get("id")
         ]
         existing_reflow = tt.get("reflow") if isinstance(tt.get("reflow"), dict) else {}
         meta_mem_ids = [str(mid).strip() for mid in (existing_reflow.get("memory_ids") or []) if str(mid).strip()]

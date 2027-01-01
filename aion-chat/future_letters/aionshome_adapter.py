@@ -1889,7 +1889,7 @@ async def trigger_time_travel_reunion_letter(
     from datetime import datetime
     from chat_branching import clamp_history_limit
     from persona_lab_adapters import resolve_time_travel_scene_ts
-    from persona_lab_core import get_lab_window, get_persona_adapter, list_lab_messages
+    from persona_lab_core import get_lab_window, get_persona_adapter, lab_dialogue, list_lab_messages
 
     window = await get_lab_window(window_id)
     if not window:
@@ -1916,7 +1916,7 @@ async def trigger_time_travel_reunion_letter(
         default=50,
     )
     msgs = await list_lab_messages(window_id, limit=max(240, effective_limit + 120))
-    dialogue_msgs = [m for m in msgs if m.get("role") in ("user", "assistant")]
+    dialogue_msgs = lab_dialogue(msgs)
     snapshot_msgs = [m for m in dialogue_msgs if m.get("source") == "branch_snapshot"][-effective_limit:]
     new_msgs = [m for m in dialogue_msgs if m.get("source") != "branch_snapshot"]
     selected_msgs = [*snapshot_msgs, *new_msgs]

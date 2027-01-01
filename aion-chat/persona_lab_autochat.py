@@ -17,6 +17,7 @@ from ai_providers import CLI_STATUS_PREFIX, StreamActivity, stream_ai
 from config import SETTINGS
 from database import get_db
 from persona_lab_core import (
+    lab_dialogue,
     cancel_lab_generation,
     extract_lab_usage,
     get_lab_window,
@@ -204,6 +205,7 @@ def _build_agent_messages(
         {"role": "system", "content": "\n\n".join(sys_parts)}
     ]
 
+    lab_messages = lab_dialogue(lab_messages)
     if not lab_messages:
         messages.append({
             "role": "user",
