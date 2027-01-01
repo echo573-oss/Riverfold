@@ -403,6 +403,11 @@ def memory_within_cutoff(mem: dict, max_ts: float | None) -> bool:
         )
         if ts is not None
     ]
+    # 压缩引用可能只覆盖周期的前几天，周/月卡还必须等整个周期结束。
+    if mem.get("period_kind") in ("week", "month"):
+        period_end = _coerce_ts(mem.get("period_end_ts"))
+        if period_end is None or period_end > cutoff:
+            return False
     if candidates:
         return max(candidates) <= cutoff
     created = _coerce_ts(mem.get("created_at"))
@@ -575,6 +580,7 @@ def _main_fetch_rows_builder(current_model: str):
                 "embedding_model",
                 "compression_stage",
                 "period_kind",
+                "period_end_ts",
                 "compression_batch_id",
                 "thought_edit_times",
             )
@@ -963,7 +969,7 @@ async def build_surfacing_memories(topic: str = "", keywords: list[str] = None,
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         mem_cols = await _table_columns(db, "memories")
-        opt_cols = [c for c in ("source_msg_id", "compression_stage", "period_kind", "compression_batch_id", "thought_edit_times") if c in mem_cols]
+        opt_cols = [c for c in ("source_msg_id", "compression_stage", "period_kind", "period_end_ts", "compression_batch_id", "thought_edit_times") if c in mem_cols]
         unresolved_rows = await _memory_store.fetch_surfacing_unresolved(
             db, "main", opt_cols=opt_cols, max_ts=cutoff, excluded_json=excluded,
         )
@@ -979,6 +985,7 @@ async def build_surfacing_memories(topic: str = "", keywords: list[str] = None,
             "unresolved": True, "evidence_summary": row["evidence_summary"] or "",
             "compression_stage": row["compression_stage"] if "compression_stage" in row_keys else 0,
             "period_kind": row["period_kind"] if "period_kind" in row_keys else "",
+            "period_end_ts": row["period_end_ts"] if "period_end_ts" in row_keys else None,
             "compression_batch_id": row["compression_batch_id"] if "compression_batch_id" in row_keys else "",
             "thought_edit_times": row["thought_edit_times"] if "thought_edit_times" in row_keys else "[]",
         }
@@ -996,7 +1003,7 @@ async def build_surfacing_memories(topic: str = "", keywords: list[str] = None,
             async with get_db() as db:
                 db.row_factory = aiosqlite.Row
                 mem_cols = await _table_columns(db, "memories")
-                opt_cols = [c for c in ("embedding_model", "source_msg_id", "compression_stage", "period_kind", "compression_batch_id", "thought_edit_times") if c in mem_cols]
+                opt_cols = [c for c in ("embedding_model", "source_msg_id", "compression_stage", "period_kind", "period_end_ts", "compression_batch_id", "thought_edit_times") if c in mem_cols]
                 opt_sql = (", " + ", ".join(opt_cols)) if opt_cols else ""
                 cur = await db.execute(
                     f"SELECT id, content, type, created_at, embedding, keywords, importance, "
@@ -1036,6 +1043,7 @@ async def build_surfacing_memories(topic: str = "", keywords: list[str] = None,
                         "evidence_summary": row["evidence_summary"] or "",
                         "compression_stage": row["compression_stage"] if "compression_stage" in row_keys else 0,
                         "period_kind": row["period_kind"] if "period_kind" in row_keys else "",
+                        "period_end_ts": row["period_end_ts"] if "period_end_ts" in row_keys else None,
                         "compression_batch_id": row["compression_batch_id"] if "compression_batch_id" in row_keys else "",
                         "thought_edit_times": row["thought_edit_times"] if "thought_edit_times" in row_keys else "[]",
                         "sim": sim,
@@ -1060,7 +1068,7 @@ async def build_surfacing_memories(topic: str = "", keywords: list[str] = None,
         async with get_db() as db:
             db.row_factory = aiosqlite.Row
             mem_cols = await _table_columns(db, "memories")
-            opt_cols = [c for c in ("source_msg_id", "compression_stage", "period_kind", "compression_batch_id", "thought_edit_times") if c in mem_cols]
+            opt_cols = [c for c in ("source_msg_id", "compression_stage", "period_kind", "period_end_ts", "compression_batch_id", "thought_edit_times") if c in mem_cols]
             recent_rows = await _memory_store.fetch_surfacing_recent(
                 db,
                 "main",
@@ -1090,6 +1098,7 @@ async def build_surfacing_memories(topic: str = "", keywords: list[str] = None,
                 "evidence_summary": row["evidence_summary"] or "",
                 "compression_stage": row["compression_stage"] if "compression_stage" in row_keys else 0,
                 "period_kind": row["period_kind"] if "period_kind" in row_keys else "",
+                "period_end_ts": row["period_end_ts"] if "period_end_ts" in row_keys else None,
                 "compression_batch_id": row["compression_batch_id"] if "compression_batch_id" in row_keys else "",
                 "thought_edit_times": row["thought_edit_times"] if "thought_edit_times" in row_keys else "[]",
                 "unresolved": False,

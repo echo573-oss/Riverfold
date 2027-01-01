@@ -212,6 +212,45 @@ class TestTimeTravelMode(unittest.IsolatedAsyncioTestCase):
         search.assert_not_awaited()
         digest.assert_not_awaited()
 
+    async def test_cross_period_cards_use_calendar_end_not_just_last_source(self):
+        import active_memory_search
+        import chatroom
+        import memory
+
+        anchor = self.anchor_ts
+        for target, actor, surface in (
+            ("main", "aion", memory.build_surfacing_memories),
+            ("chatroom", "connor", chatroom.build_surfacing_chatroom_memories),
+        ):
+            for kind, stage, start, end in (
+                ("week", 2, 1754841600, 1755446400),
+                ("month", 3, 1753977600, 1756656000),
+            ):
+                with self.subTest(actor=actor, kind=kind):
+                    key = f"{actor}_{kind}"
+                    parent = "mem_past_recent"
+                    lo, hi = memory_compression._source_time_span(
+                        [parent], {parent: {"source_start_ts": anchor - 3600, "source_end_ts": anchor - 600}},
+                        start, end,
+                    )
+                    self.assertLess(hi, anchor)
+                    self.assertGreater(end, anchor)
+                    async with database.get_db() as db:
+                        await memory_compression._insert_output(
+                            db, target=target, memory_id=key, batch_id="batch_" + key,
+                            item={"content": "江边汽水" + key, "keywords": ["汽水"], "importance": 0.99,
+                                  "source_memory_ids": [parent]},
+                            stage=stage, period_kind=kind, period_start_ts=start, period_end_ts=end,
+                            source_start_ts=lo, source_end_ts=hi, allowed_source_ids=[parent], embedding=None,
+                        )
+                        await db.commit()
+                    self.assertNotIn(key, (await surface(max_ts=anchor))[1])
+                    for cutoff, visible in ((anchor, False), (end, True), (None, True)):
+                        opened = await active_memory_search.open_memory_source(
+                            actor, "memory:" + key, "汽水", max_ts=cutoff,
+                        )
+                        self.assertEqual(bool(opened), visible)
+
     def test_harness_real_date_warning_flags(self):
         # Codex App Server 已关闭 include_environment_context，不报真实日期风险
         codex_key = next((k for k, v in config.MODELS.items() if v.get("provider") == "codex_cli"), None)

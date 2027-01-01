@@ -601,6 +601,7 @@ def _chatroom_row_opt_fields(row) -> dict:
         "memory_kind": row["memory_kind"] if "memory_kind" in row_keys else "long_term",
         "compression_stage": row["compression_stage"] if "compression_stage" in row_keys else 0,
         "period_kind": row["period_kind"] if "period_kind" in row_keys else "",
+        "period_end_ts": row["period_end_ts"] if "period_end_ts" in row_keys else None,
         "compression_batch_id": row["compression_batch_id"] if "compression_batch_id" in row_keys else "",
         "thought_edit_times": row["thought_edit_times"] if "thought_edit_times" in row_keys else "[]",
     }
@@ -675,6 +676,7 @@ async def _recall_chatroom_memories(
                 "memory_kind",
                 "compression_stage",
                 "period_kind",
+                "period_end_ts",
                 "compression_batch_id",
                 "thought_edit_times",
             )
@@ -838,7 +840,7 @@ async def build_surfacing_chatroom_memories(
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         cols = await _table_columns(db, "chatroom_memories")
-        opt_cols = [c for c in ("memory_kind", "room_id", "source_msg_id", "compression_stage", "period_kind", "compression_batch_id", "thought_edit_times") if c in cols]
+        opt_cols = [c for c in ("memory_kind", "room_id", "source_msg_id", "compression_stage", "period_kind", "period_end_ts", "compression_batch_id", "thought_edit_times") if c in cols]
         unresolved_rows = await memory_store.fetch_surfacing_unresolved(
             db, "chatroom", opt_cols=opt_cols, max_ts=cutoff,
         )
@@ -870,7 +872,7 @@ async def build_surfacing_chatroom_memories(
             async with get_db() as db:
                 db.row_factory = aiosqlite.Row
                 cols = await _table_columns(db, "chatroom_memories")
-                opt_cols = [c for c in ("embedding_model", "memory_kind", "room_id", "source_msg_id", "compression_stage", "period_kind", "compression_batch_id", "thought_edit_times") if c in cols]
+                opt_cols = [c for c in ("embedding_model", "memory_kind", "room_id", "source_msg_id", "compression_stage", "period_kind", "period_end_ts", "compression_batch_id", "thought_edit_times") if c in cols]
                 opt_sql = (", " + ", ".join(opt_cols)) if opt_cols else ""
                 cur = await db.execute(
                     f"SELECT id, content, scope AS type, created_at, embedding, keywords, importance, "
@@ -927,7 +929,7 @@ async def build_surfacing_chatroom_memories(
         async with get_db() as db:
             db.row_factory = aiosqlite.Row
             cols = await _table_columns(db, "chatroom_memories")
-            opt_cols = [c for c in ("memory_kind", "room_id", "source_msg_id", "compression_stage", "period_kind", "compression_batch_id", "thought_edit_times") if c in cols]
+            opt_cols = [c for c in ("memory_kind", "room_id", "source_msg_id", "compression_stage", "period_kind", "period_end_ts", "compression_batch_id", "thought_edit_times") if c in cols]
             recent_rows = await memory_store.fetch_surfacing_recent(
                 db,
                 "chatroom",

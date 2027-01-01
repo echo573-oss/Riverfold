@@ -383,7 +383,7 @@ DELETED_SUPERSEDE_SENTINEL = "__deleted__"
 
 
 def _with_optional_actor_cols(sql: str, cols: set[str]) -> str:
-    extra = [c for c in ("archive_state", "embedding_model", "superseded_by") if c in cols]
+    extra = [c for c in ("archive_state", "embedding_model", "superseded_by", "period_kind", "period_end_ts") if c in cols]
     if not extra:
         return sql
     return sql.replace(" FROM ", f", {', '.join(extra)} FROM ", 1)
@@ -534,6 +534,7 @@ async def resolve_supersede_chain(
 
     arch_expr = "COALESCE(archive_state,'active') AS archive_state" if "archive_state" in cols_set else "'active' AS archive_state"
     sel_cols = f"id, content, created_at, source_start_ts, source_end_ts, {arch_expr}, superseded_by"
+    sel_cols += "".join(f", {c}" for c in ("period_kind", "period_end_ts") if c in cols_set)
     visited = {str(start_id)}
     cur_id = first
     hops = 0
@@ -774,6 +775,7 @@ async def _load_direct_child_lines(
         return []
     sql, params = actor_memory_query(actor)
     sql = sql.replace("COALESCE(archive_state,'active')='active'", "1=1")
+    sql = _with_optional_actor_cols(sql, await table_columns(db, table))
     placeholders = ",".join("?" for _ in child_ids)
     child_rows = [
         dict(item)

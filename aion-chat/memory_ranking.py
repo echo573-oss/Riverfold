@@ -582,6 +582,7 @@ def _default_row_to_item(row: dict) -> dict:
         "evidence_summary": row.get("evidence_summary") or "",
         "compression_stage": row.get("compression_stage") or 0,
         "period_kind": row.get("period_kind") or "",
+        "period_end_ts": row.get("period_end_ts"),
         "compression_batch_id": row.get("compression_batch_id") or "",
         "thought_edit_times": row.get("thought_edit_times") or "[]",
     }
