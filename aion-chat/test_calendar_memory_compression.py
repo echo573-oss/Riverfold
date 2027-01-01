@@ -918,21 +918,22 @@ class CompressionPromptTests(unittest.TestCase):
 
 
 class ColdArchiveRecallSafetyTests(unittest.TestCase):
-    def test_main_recall_queries_filter_cold_archive(self):
-        source = (ROOT / "memory.py").read_text(encoding="utf-8")
+    def _check_active_queries(self, recall, surfacing):
+        import inspect
+        import memory_store
 
-        self.assertGreaterEqual(
-            source.count("COALESCE(archive_state,'active')='active'"),
-            4,
-        )
+        # 四处各自检查，防止其他无关 SQL 的重复条件掩盖单条漏筛。
+        for query in (recall, surfacing, memory_store.fetch_surfacing_unresolved, memory_store.fetch_surfacing_recent):
+            with self.subTest(query=query.__name__):
+                self.assertIn("COALESCE(archive_state,'active')='active'", inspect.getsource(query))
+
+    def test_main_recall_queries_filter_cold_archive(self):
+        import memory
+        self._check_active_queries(memory._main_fetch_rows_builder, memory.build_surfacing_memories)
 
     def test_chatroom_recall_queries_filter_cold_archive(self):
-        source = (ROOT / "chatroom.py").read_text(encoding="utf-8")
-
-        self.assertGreaterEqual(
-            source.count("COALESCE(archive_state,'active')='active'"),
-            4,
-        )
+        import chatroom
+        self._check_active_queries(chatroom._recall_chatroom_memories, chatroom.build_surfacing_chatroom_memories)
 
 
 class KeepIdsAndCapRemovalTests(unittest.IsolatedAsyncioTestCase):

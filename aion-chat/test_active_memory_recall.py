@@ -325,45 +325,41 @@ class ActiveMemoryRecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(executed["params"][0], "connor")
 
     async def test_companion_background_surfacing_filters_every_query_by_scope(self):
+        import database
+        import time
+
         executed = []
 
-        class Cursor:
-            async def fetchall(self):
-                return []
+        @asynccontextmanager
+        async def traced_db():
+            async with database.get_db() as db:
+                await db.set_trace_callback(executed.append)
+                yield db
 
-        class Db:
-            row_factory = None
+        async with _isolated_db():
+            async with database.get_db() as db:
+                await db.executemany(
+                    "INSERT INTO chatroom_memories (id, room_id, scope, content, unresolved, archive_state, created_at) "
+                    "VALUES (?, 'r1', ?, ?, 1, ?, ?)",
+                    [(key, scope, key, archive, time.time()) for key, scope, archive in (
+                        ("own", "connor", "active"), ("other", "group", "active"), ("old", "connor", "cold"),
+                    )],
+                )
+                await db.commit()
+            with (
+                patch("chatroom.get_embedding", new=AsyncMock(return_value=[1.0, 0.0])),
+                patch("chatroom.get_db", traced_db),
+            ):
+                rows, ids = await chatroom.build_surfacing_chatroom_memories(topic="scope isolation probe")
+            self.assertEqual(ids, {"own"})
+            self.assertEqual([row["id"] for row in rows], ["own"])
 
-            async def execute(self, sql, params=()):
-                executed.append((sql, params))
-                return Cursor()
-
-        class DbContext:
-            async def __aenter__(self):
-                return Db()
-
-            async def __aexit__(self, exc_type, exc, tb):
-                return False
-
-        with (
-            patch("chatroom.get_embedding", new=AsyncMock(return_value=[1.0, 0.0])),
-            patch("chatroom.get_db", return_value=DbContext()),
-        ):
-            await chatroom.build_surfacing_chatroom_memories(
-                topic="scope isolation probe",
-                keywords=[],
-                max_total=8,
-            )
-
-        memory_queries = [
-            (sql, params)
-            for sql, params in executed
-            if "FROM chatroom_memories" in sql
-        ]
-        self.assertEqual(len(memory_queries), 3)
-        for sql, params in memory_queries:
-            self.assertIn("scope = ?", sql)
-            self.assertIn("connor", params)
+        # SQLite 展开绑定值后，逐条验证待跟进、话题、近期三条真实查询。
+        queries = [sql for sql in executed if "FROM chatroom_memories" in sql]
+        self.assertEqual(len(queries), 3)
+        for sql in queries:
+            self.assertRegex(sql, r"\bscope\s*=\s*'connor'")
+            self.assertIn("COALESCE(archive_state,'active')='active'", sql)
 
     async def test_private_chat_regenerate_injects_recalled_memory_without_search_signal(self):
         captured = {}
