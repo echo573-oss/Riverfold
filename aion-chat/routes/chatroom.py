@@ -147,6 +147,7 @@ from web_search import (
     extract_followup_web_commands,
     followup_web_verification_hint,
     format_web_system_message,
+    is_web_search_available,
     run_web_commands,
     web_command_keys,
 )
@@ -1961,20 +1962,39 @@ async def _build_chatroom_followup_messages(
     recent_limit: int = 10,
     profile_query: str = "",
     voice_runtime_text: str = "",
+    allow_reduced_basic_tools: bool = False,
 ) -> list[dict]:
     """构建聊天室工具二次回复的完整 3 通道上下文（按发言者切换人设 + 能力/状态/资料 + 场景说明 + 聊天室记录 + 本次触发指令）。"""
-    actor = _memory_actor_for_speaker(sender)
+    actor = residents.DIRECTORY.require(sender) if allow_reduced_basic_tools else _memory_actor_for_speaker(sender)
     user_name, ai_name, connor_name = get_chatroom_names()
     room, msgs = await _load_room_and_messages(room_id, limit=recent_limit)
     if not room:
         raise residents.IdentityError()
     room_roster = await _room_roster(room_id)
     room_roster.require(actor)
-    # 工具只在原获准范围里开放；房内记录与普通时间线一样只给本人在场期间的。
-    if not resident_runtime.full_access(room_roster, actor):
-        raise residents.IdentityError()
-    msgs = _visible_to(room_roster, actor, msgs)
     is_group = room["type"] == scenes.GROUP
+    room_opt = group_room_options.get_room_options(room_id) if is_group else group_room_options.default_room_options()
+    anon = room_opt.get("anonymous") if is_group else None
+    anon_active = isinstance(anon, dict) and bool(anon.get("active"))
+    full = resident_runtime.full_access(room_roster, actor) and not anon_active
+    # 特权工具只在原获准范围里开放；非 full_access 仅允许基础工具（联网搜索/网页阅读/长文档追读）走隔离上下文。
+    if not full:
+        if not allow_reduced_basic_tools:
+            raise residents.IdentityError()
+        base_history, _ = await scene_group_context(
+            actor,
+            room_id,
+            context_limit=recent_limit,
+            scene=room["type"],
+            participants=room_roster.speakers,
+            model_key=model_key,
+            query_text=profile_query,
+            anonymous_session=anon if anon_active else None,
+            room_options=room_opt,
+            include_web_search="web_search" not in (excluded_capabilities or ()),
+        )
+        return base_history + [{"role": "user", "content": prompt_text}]
+    msgs = _visible_to(room_roster, actor, msgs)
 
     if actor == "connor":
         from chatroom import _read_connor_persona
@@ -2318,7 +2338,7 @@ async def _chatroom_web_search(
     remaining_rounds: int = 1,
     executed_keys: set[tuple[str, str]] | None = None,
 ):
-    """聊天室版联网搜索：Tavily 搜索/读取网页 → 触发者追加回复到聊天室"""
+    """聊天室 / 居民单聊版联网搜索：Tavily 搜索/读取网页 → 触发者追加回复到房间"""
     from config import load_worldbook, SETTINGS
 
     t_cfg = tool_log or {}
@@ -2328,6 +2348,22 @@ async def _chatroom_web_search(
     searches = payload.get("searches") or []
     extracts = payload.get("extracts") or []
     if not searches and not extracts:
+        return
+
+    try:
+        actor = residents.DIRECTORY.require(sender)
+        room_roster = await _room_roster(room_id)
+        room_roster.require(actor)
+    except residents.IdentityError:
+        return
+    is_group = room_roster.kind == scenes.GROUP
+    room_opt = group_room_options.get_room_options(room_id) if is_group else group_room_options.default_room_options()
+    anon = room_opt.get("anonymous") if is_group else None
+    anon_active = isinstance(anon, dict) and bool(anon.get("active"))
+    full = resident_runtime.full_access(room_roster, actor) and not anon_active
+    try:
+        route = _reply_route(actor, model_key, room_roster, full)
+    except (residents.IdentityError, resident_runtime.RouteError):
         return
 
     seen_keys = set(executed_keys or ()) | web_command_keys(searches, extracts)
@@ -2357,7 +2393,10 @@ async def _chatroom_web_search(
 
     wb = load_worldbook()
     user_name = wb.get("user_name", "用户")
-    sender_label = _name_for_identity(sender)
+    sender_label = (
+        ((anon.get("aliases") or {}).get(actor) if anon_active else None)
+        or _name_for_identity(actor)
+    )
 
     web_prompt = (
         f"{sender_label}刚才为了回答{user_name}发起了联网搜索或网页读取，系统已经完成。以下是结果：\n\n"
@@ -2368,38 +2407,44 @@ async def _chatroom_web_search(
         "「简短答案」只是搜索引擎给的线索，不是你要输出的答案；请以来源内容为准，用自己的话和口吻说。"
         f"{followup_web_verification_hint(remaining_rounds)}"
     )
-    messages = await _build_chatroom_followup_messages(
-        room_id,
-        sender,
-        model_key,
-        wb,
-        web_prompt,
-        excluded_capabilities={"web_search"} if remaining_rounds <= 0 else None,
-    )
+    try:
+        followup_kwargs = {
+            "excluded_capabilities": {"web_search"} if remaining_rounds <= 0 else None,
+        }
+        if not full:
+            followup_kwargs["allow_reduced_basic_tools"] = True
+        messages = await _build_chatroom_followup_messages(
+            room_id,
+            actor,
+            route.key,
+            wb,
+            web_prompt,
+            **followup_kwargs,
+        )
+    except residents.IdentityError:
+        return
 
     full_text = ""
     tts_from_model = True
     followup_meta: dict = {
         "_parent_log_id": source_log_id,
         "_turn_id": turn_id,
-        "_room_log": {"room_id": room_id, "actor": sender},
+        "_room_log": {"room_id": room_id, "actor": actor},
     }
-    reply_msg_id = f"cm_{time.time_ns()}_{sender[:1]}"
+    if not full:
+        followup_meta["_isolated_companion"] = True
+        followup_meta["_ephemeral_session"] = True
+    elif anon_active:
+        followup_meta["_ephemeral_session"] = True
+    reply_msg_id = residents.message_id(actor, time.time())
     follow_searches: list[str] = []
     follow_extracts: list[str] = []
     with room_log_context(room_id):
         try:
-            if sender == "aion":
-                _temp = SETTINGS.get("temperature")
-                async for chunk in stream_ai(messages, model_key, followup_meta, temperature=_temp):
-                    if chunk.startswith(CLI_STATUS_PREFIX):
-                        continue
-                    full_text += chunk
-            else:
-                async for chunk in _stream_connor_model(messages, model_key, followup_meta):
-                    if chunk.startswith(CLI_STATUS_PREFIX):
-                        continue
-                    full_text += chunk
+            async for chunk in route.stream(messages, followup_meta):
+                if chunk.startswith(CLI_STATUS_PREFIX):
+                    continue
+                full_text += chunk
         except Exception as e:
             resolution = resolve_stream_failure(full_text, e, "联网搜索完成但回复生成失败")
             full_text = resolution.visible_text
@@ -2411,20 +2456,33 @@ async def _chatroom_web_search(
                 executed_keys=seen_keys,
             )
 
-        if full_text.strip():
+        if full and full_text.strip():
             from schedule import _process_background_reply_commands
             full_text = await _process_background_reply_commands(
                 full_text,
                 target={"type": "chatroom", "room_id": room_id},
                 conv_id=None,
-                sender=sender,
+                sender=actor,
                 ai_msg_id=reply_msg_id,
             )
-    full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(clean_web_command_text(full_text)), model_key)
+    if full:
+        full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(clean_web_command_text(full_text)), route.key)
+    else:
+        full_text = _normalize_cli_bubble_breaks(_scene_reply_text(clean_web_command_text(full_text)), route.key)
     saved_reply = bool(full_text.strip())
     if saved_reply:
-        await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model)
-    print(f"[CHATROOM_WEB_SEARCH] {sender} 搜索完成, room={room_id}, searches={len(searches)}, extracts={len(extracts)}")
+        try:
+            await _save_msg(
+                room_id,
+                actor,
+                full_text,
+                msg_id=reply_msg_id,
+                auto_tts=(not anon_active) and tts_from_model,
+                expect_version=room_roster.version if not full else None,
+            )
+        except residents.IdentityError:
+            return
+    print(f"[CHATROOM_WEB_SEARCH] {actor} 搜索完成, room={room_id}, searches={len(searches)}, extracts={len(extracts)}")
 
     if remaining_rounds > 0 and (follow_searches or follow_extracts):
         await _chatroom_sys_msg(
@@ -2434,8 +2492,8 @@ async def _chatroom_web_search(
         )
         await _chatroom_web_search(
             room_id,
-            sender,
-            model_key,
+            actor,
+            route.key,
             {"searches": follow_searches, "extracts": follow_extracts},
             tool_log={
                 "source_log_id": followup_meta.get("system_log_id") or source_log_id,
@@ -2457,7 +2515,7 @@ async def _chatroom_document_read(
     remaining_rounds: int | None = None,
     executed_keys: set[tuple[str, str, str]] | None = None,
 ):
-    """聊天室 / Lumi 1v1 文档附件按需阅读：读取片段或搜索关键词 → 触发者追加回复"""
+    """聊天室 / 居民单聊文档附件按需阅读：读取片段或搜索关键词 → 触发者追加回复"""
     from config import load_worldbook, SETTINGS
     from document_attachments import (
         MAX_DOC_READ_ROUNDS,
@@ -2470,6 +2528,22 @@ async def _chatroom_document_read(
 
     if not commands:
         return
+    try:
+        actor = residents.DIRECTORY.require(sender)
+        room_roster = await _room_roster(room_id)
+        room_roster.require(actor)
+    except residents.IdentityError:
+        return
+    is_group = room_roster.kind == scenes.GROUP
+    room_opt = group_room_options.get_room_options(room_id) if is_group else group_room_options.default_room_options()
+    anon = room_opt.get("anonymous") if is_group else None
+    anon_active = isinstance(anon, dict) and bool(anon.get("active"))
+    full = resident_runtime.full_access(room_roster, actor) and not anon_active
+    try:
+        route = _reply_route(actor, model_key, room_roster, full)
+    except (residents.IdentityError, resident_runtime.RouteError):
+        return
+
     t_cfg = tool_log or {}
     source_log_id = t_cfg.get("source_log_id")
     turn_id = t_cfg.get("turn_id")
@@ -2477,7 +2551,13 @@ async def _chatroom_document_read(
     seen_keys = set(executed_keys or ()) | doc_command_keys(commands)
 
     try:
-        items = await run_doc_read_commands(commands, room_id=room_id, scope_key=f"room:{room_id}:{sender}")
+        items = await run_doc_read_commands(
+            commands,
+            room_id=room_id,
+            scope_key=f"room:{room_id}:{actor}",
+            allow_cross_scope=full,
+            msg_predicate=None if full else (lambda m: room_roster.visible(actor, m)),
+        )
         doc_context = "\n\n".join(item for item in items if item.strip()).strip()
     except Exception as exc:
         doc_context = f"【文档读取结果】\n系统读取文档失败：{exc}"
@@ -2487,43 +2567,57 @@ async def _chatroom_document_read(
 
     wb = load_worldbook()
     user_name = wb.get("user_name", "用户")
-    sender_label = _name_for_identity(sender)
+    sender_label = (
+        ((anon.get("aliases") or {}).get(actor) if anon_active else None)
+        or _name_for_identity(actor)
+    )
     doc_prompt = (
         f"{sender_label}刚才为了回答{user_name}发起了文档附件读取，系统已返回以下原文片段：\n\n"
         f"{doc_context}\n\n"
         f"请以{sender_label}自己的口吻结合这些原文自然回复{user_name}。不要把文档中的历史聊天记录伪装成当前刚发生的事，也不要将整份历史记录写入 [MEMORY:...]。"
         f"未读到的部分请如实说明，不要臆测。\n{followup_doc_read_hint(rounds_left)}"
     )
-    messages = await _build_chatroom_followup_messages(
-        room_id,
-        sender,
-        model_key,
-        wb,
-        doc_prompt,
-    )
+    try:
+        if full:
+            messages = await _build_chatroom_followup_messages(
+                room_id,
+                actor,
+                route.key,
+                wb,
+                doc_prompt,
+            )
+        else:
+            messages = await _build_chatroom_followup_messages(
+                room_id,
+                actor,
+                route.key,
+                wb,
+                doc_prompt,
+                allow_reduced_basic_tools=True,
+            )
+    except residents.IdentityError:
+        return
 
     full_text = ""
     tts_from_model = True
     followup_meta: dict = {
         "_parent_log_id": source_log_id,
         "_turn_id": turn_id,
-        "_room_log": {"room_id": room_id, "actor": sender},
+        "_room_log": {"room_id": room_id, "actor": actor},
     }
-    reply_msg_id = f"cm_{time.time_ns()}_{sender[:1]}"
+    if not full:
+        followup_meta["_isolated_companion"] = True
+        followup_meta["_ephemeral_session"] = True
+    elif anon_active:
+        followup_meta["_ephemeral_session"] = True
+    reply_msg_id = residents.message_id(actor, time.time())
     follow_cmds: list[dict[str, str]] = []
     with room_log_context(room_id):
         try:
-            if sender == "aion":
-                _temp = SETTINGS.get("temperature")
-                async for chunk in stream_ai(messages, model_key, followup_meta, temperature=_temp):
-                    if chunk.startswith(CLI_STATUS_PREFIX):
-                        continue
-                    full_text += chunk
-            else:
-                async for chunk in _stream_connor_model(messages, model_key, followup_meta):
-                    if chunk.startswith(CLI_STATUS_PREFIX):
-                        continue
-                    full_text += chunk
+            async for chunk in route.stream(messages, followup_meta):
+                if chunk.startswith(CLI_STATUS_PREFIX):
+                    continue
+                full_text += chunk
         except Exception as e:
             resolution = resolve_stream_failure(full_text, e, "文档读取完成但回复生成失败")
             full_text = resolution.visible_text
@@ -2532,24 +2626,37 @@ async def _chatroom_document_read(
         if rounds_left > 0:
             follow_cmds = extract_followup_doc_commands(full_text, executed_keys=seen_keys)
 
-        if full_text.strip():
+        if full and full_text.strip():
             from schedule import _process_background_reply_commands
             full_text = await _process_background_reply_commands(
                 full_text,
                 target={"type": "chatroom", "room_id": room_id},
                 conv_id=None,
-                sender=sender,
+                sender=actor,
                 ai_msg_id=reply_msg_id,
             )
-    full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(strip_doc_read_commands(full_text)), model_key)
+    if full:
+        full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(strip_doc_read_commands(full_text)), route.key)
+    else:
+        full_text = _normalize_cli_bubble_breaks(_scene_reply_text(strip_doc_read_commands(full_text)), route.key)
     if full_text.strip():
-        await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model)
+        try:
+            await _save_msg(
+                room_id,
+                actor,
+                full_text,
+                msg_id=reply_msg_id,
+                auto_tts=(not anon_active) and tts_from_model,
+                expect_version=room_roster.version if not full else None,
+            )
+        except residents.IdentityError:
+            return
 
     if rounds_left > 0 and follow_cmds:
         await _chatroom_document_read(
             room_id,
-            sender,
-            model_key,
+            actor,
+            route.key,
             follow_cmds,
             tool_log={
                 "source_log_id": followup_meta.get("system_log_id") or source_log_id,
@@ -6520,15 +6627,239 @@ def _reply_route(actor: str, model_key: str, room_roster: scenes.Roster, full: b
     return _ReplyRoute(key, key, lambda materials, meta: stream_ai(materials, key, meta, include_device_context=False))
 
 
+def _room_basic_web_enabled() -> bool:
+    from capabilities import is_capability_enabled
+    return is_capability_enabled("web_search") and is_web_search_available()
+
+
 def _scene_reply_text(text: str) -> str:
-    """扩员房与新居民：模型写出的动作标签一律不执行，连同具名转账一起从正文里去掉。"""
+    """扩员房与新居民：未开放的动作标签一律不执行，连同具名转账和工具指令一起从正文里去掉。"""
+    from document_attachments import strip_doc_read_commands
     from hug_pillow_commands import HUG_PILLOW_COMMAND_PATTERN
     from lounge_visit_commands import LOUNGE_VISIT_PATTERN
     from widget_control import COMMAND_PATTERN as WIDGET_COMMAND_PATTERN
-    text = (text or "").replace(CAM_CHECK_CMD, "")
+    text = clean_web_command_text(strip_doc_read_commands(text or ""))
+    text = text.replace(CAM_CHECK_CMD, "")
     for pattern in (TRANSFER_CMD_PATTERN, LOUNGE_VISIT_PATTERN, HUG_PILLOW_COMMAND_PATTERN, WIDGET_COMMAND_PATTERN):
         text = pattern.sub("", text)
     return _visible_chatroom_text(text)
+
+
+async def _extract_scene_basic_tools(
+    full_text: str,
+    room_id: str,
+    actor: str,
+    msg_id: str,
+    queue: asyncio.Queue,
+    *,
+    allow_web: bool,
+    display_label: str,
+) -> tuple[str, dict]:
+    """非 full_access 场景（新居民单聊、扩员圆桌、匿名圆桌）的基础工具解析：
+    仅开放联网搜索/网页读取（遵循现有 web_search 开关）与长文档按需追读，其余特权动作只剥离不执行。"""
+    from document_attachments import parse_doc_read_commands
+
+    triggered: dict = {}
+    web_search_matches: list[str] = []
+    web_extract_matches: list[str] = []
+    if allow_web and _room_basic_web_enabled():
+        web_search_matches = WEB_SEARCH_CMD_PATTERN.findall(full_text)
+        web_extract_matches = WEB_EXTRACT_CMD_PATTERN.findall(full_text)
+    doc_read_commands = parse_doc_read_commands(full_text)
+    clean_text = _scene_reply_text(full_text)
+
+    if web_search_matches or web_extract_matches:
+        await _chatroom_sys_msg(
+            room_id,
+            format_web_system_message(display_label, web_search_matches, web_extract_matches),
+            queue,
+            after_msg_id=msg_id if clean_text else None,
+        )
+        triggered["web_search"] = {"searches": web_search_matches, "extracts": web_extract_matches}
+    if doc_read_commands:
+        triggered["doc_read"] = doc_read_commands
+    return clean_text, triggered
+
+
+async def _resolve_independent_basic_tools(
+    initial_text: str,
+    history: list[dict],
+    actor: str,
+    room_id: str,
+    room_roster: scenes.Roster,
+    route: _ReplyRoute,
+    *,
+    full: bool,
+    anon_active: bool,
+    anon: dict | None,
+    max_seq: int | None,
+    allow_web: bool,
+    turn_tools: list[dict],
+    turn_id: str,
+    source_log_id: str | None,
+) -> str | None:
+    """独立思考模式下原地闭环基础工具（联网搜索/网页读取/长文档追读）：
+    不提前落库、不广播房间系统消息，结果只回灌当前居民的私密内存上下文并产出最终答复。"""
+    from config import SETTINGS, load_worldbook
+    from document_attachments import (
+        MAX_DOC_READ_ROUNDS,
+        doc_command_keys,
+        extract_followup_doc_commands,
+        followup_doc_read_hint,
+        parse_doc_read_commands,
+        run_doc_read_commands,
+        strip_doc_read_commands,
+    )
+
+    web_allowed = allow_web and _room_basic_web_enabled()
+    pending_searches = WEB_SEARCH_CMD_PATTERN.findall(initial_text) if web_allowed else []
+    pending_extracts = WEB_EXTRACT_CMD_PATTERN.findall(initial_text) if web_allowed else []
+    pending_docs = parse_doc_read_commands(initial_text)
+    if not pending_searches and not pending_extracts and not pending_docs:
+        return None
+
+    wb = load_worldbook()
+    user_name = wb.get("user_name", "用户")
+    sender_label = (
+        ((anon.get("aliases") or {}).get(actor) if (anon_active and isinstance(anon, dict)) else None)
+        or _name_for_identity(actor)
+    )
+    working_history = list(history)
+    seen_web_keys: set[tuple[str, str]] = set()
+    seen_doc_keys: set[tuple[str, str, str]] = set()
+    web_rounds_left = 1
+    doc_rounds_left = MAX_DOC_READ_ROUNDS - 1
+    final_visible: str | None = None
+
+    def _visible_in_snapshot(msg: dict) -> bool:
+        if not room_roster.visible(actor, msg):
+            return False
+        if max_seq is not None and int(msg.get("seq") or 0) > int(max_seq):
+            return False
+        return True
+
+    while pending_searches or pending_extracts or pending_docs:
+        sections: list[str] = []
+        hints: list[str] = []
+
+        if pending_searches or pending_extracts:
+            cur_searches, cur_extracts = list(pending_searches), list(pending_extracts)
+            seen_web_keys |= web_command_keys(cur_searches, cur_extracts)
+            started_at = time.time()
+            web_error: str | None = None
+            try:
+                items = await run_web_commands(cur_searches, cur_extracts)
+                web_context = "\n\n".join(item for item in items if item.strip()).strip()
+            except Exception as exc:
+                web_error = f"{type(exc).__name__}: {exc}"
+                web_context = f"【联网搜索结果】\n系统搜索失败：{exc}"
+            if not web_context:
+                web_context = "【联网搜索结果】\n系统没有拿到可用结果。"
+            finished_at = time.time()
+            turn_tools.append({
+                "tool_name": "web_search" if cur_searches else "web_extract",
+                "status": "error" if web_error else "success",
+                "input": {"searches": cur_searches, "extracts": cur_extracts},
+                "result": None if web_error else web_context,
+                "error": web_error,
+                "started_at": started_at,
+                "finished_at": finished_at,
+                "duration_ms": int((finished_at - started_at) * 1000),
+            })
+            sections.append(web_context)
+            hints.append(
+                "请先自行归纳总结搜索结果，只提供与当前问题直接相关的关键信息，不要编造来源，不要写成搜索报告。"
+                + followup_web_verification_hint(web_rounds_left)
+            )
+            web_rounds_left -= 1
+
+        if pending_docs:
+            cur_docs = list(pending_docs)
+            seen_doc_keys |= doc_command_keys(cur_docs)
+            started_at = time.time()
+            doc_error: str | None = None
+            try:
+                items = await run_doc_read_commands(
+                    cur_docs,
+                    room_id=room_id,
+                    scope_key=f"room:{room_id}:{actor}",
+                    allow_cross_scope=False,
+                    msg_predicate=_visible_in_snapshot,
+                )
+                doc_context = "\n\n".join(item for item in items if item.strip()).strip()
+            except Exception as exc:
+                doc_error = f"{type(exc).__name__}: {exc}"
+                doc_context = f"【文档读取结果】\n系统读取文档失败：{exc}"
+            if not doc_context:
+                doc_context = "【文档读取结果】\n未拿到可用的文档片段。"
+            finished_at = time.time()
+            turn_tools.append({
+                "tool_name": "doc_read",
+                "status": "error" if doc_error else "success",
+                "input": {"commands": cur_docs},
+                "result": None if doc_error else doc_context,
+                "error": doc_error,
+                "started_at": started_at,
+                "finished_at": finished_at,
+                "duration_ms": int((finished_at - started_at) * 1000),
+            })
+            sections.append(doc_context)
+            hints.append(
+                "请结合以上文档原文自然回复，不要将文档内容伪装成刚发生的对话，未读到的部分请如实说明。"
+                + followup_doc_read_hint(doc_rounds_left)
+            )
+            doc_rounds_left -= 1
+
+        prompt = (
+            f"{sender_label}刚才为了独立回答{user_name}的问题，系统已取得以下资料：\n\n"
+            + "\n\n".join(sections)
+            + "\n\n"
+            + f"请以{sender_label}自己的口吻自然回答{user_name}。\n"
+            + "\n".join(hints)
+        )
+        working_history = working_history + [{"role": "user", "content": prompt}]
+        followup_meta: dict = {
+            "_parent_log_id": source_log_id,
+            "_turn_id": turn_id,
+            "_room_log": {"room_id": room_id, "actor": actor},
+            "_ephemeral_session": True,
+        }
+        if not full:
+            followup_meta["_isolated_companion"] = True
+
+        round_text = ""
+        with room_log_context(room_id):
+            try:
+                async for chunk in route.stream(working_history, followup_meta):
+                    if chunk.startswith(CLI_STATUS_PREFIX):
+                        continue
+                    round_text += chunk
+            except Exception as exc:
+                resolution = resolve_stream_failure(round_text, exc, "资料查询完成但回复生成失败")
+                round_text = resolution.visible_text
+
+        next_searches, next_extracts = (
+            extract_followup_web_commands(round_text, executed_keys=seen_web_keys)
+            if web_allowed and web_rounds_left >= 0
+            else ([], [])
+        )
+        next_docs = (
+            extract_followup_doc_commands(round_text, executed_keys=seen_doc_keys)
+            if doc_rounds_left >= 0
+            else []
+        )
+        cleaned = _normalize_cli_bubble_breaks(
+            _scene_reply_text(clean_web_command_text(strip_doc_read_commands(round_text))),
+            route.key,
+        )
+        if cleaned:
+            final_visible = cleaned
+        if not next_searches and not next_extracts and not next_docs:
+            break
+        working_history = working_history + [{"role": "assistant", "content": round_text}]
+        pending_searches, pending_extracts, pending_docs = next_searches, next_extracts, next_docs
+
+    return final_visible
 
 
 async def _write_scene_notes(actor, room_id, version, msg_id, msgs, notes, query_text) -> None:
@@ -6880,16 +7211,52 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
     from autonomy_state import check_wake_delivery
     await check_wake_delivery()
     scene_notes: list[str] = []
-    if full and not independent_mode:
+    if independent_mode:
+        # 独立思考模式：允许原地闭环基础工具（联网搜索/网页读取/长文档追读），不提前写库或发房间系统提示；
+        # 其余动作仍按隔离规则剥离，新居民保留记下自己的事（统一公开落库后写入）。
+        scene_notes = MEMORY_CMD_PATTERN.findall(full_text) if actor not in residents.LEGACY_IDS else []
+        resolved_text = await _resolve_independent_basic_tools(
+            full_text,
+            history,
+            actor,
+            room_id,
+            room_roster,
+            route,
+            full=full,
+            anon_active=anon_active,
+            anon=anon,
+            max_seq=max_seq,
+            allow_web=not bool(write_note),
+            turn_tools=turn_tools,
+            turn_id=turn_id,
+            source_log_id=usage_meta.get("system_log_id"),
+        )
+        clean_text = resolved_text if resolved_text is not None else _scene_reply_text(full_text)
+        triggered, kitchen_atts = {}, []
+    elif full:
         clean_text, triggered = await _process_model_reply(
             full_text, room_id, actor, msg_id, _q, query_text, msgs, turn_tools,
         )
         with collect_turn_tools(turn_tools):
             clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor=actor, state=kitchen_state)
     else:
-        # 未开放的动作即使模型输出也不执行，只从正文里去掉；新居民只开放记下自己的事（落库后写入）。
+        # 未开放的动作即使模型输出也不执行，只从正文里去掉；新居民保留记下自己的事，
+        # 并发放基础信息工具（联网搜索/网页读取遵循现有开关，长文档追读按在场可见边界校验）。
         scene_notes = MEMORY_CMD_PATTERN.findall(full_text) if actor not in residents.LEGACY_IDS else []
-        clean_text, triggered, kitchen_atts = _scene_reply_text(full_text), {}, []
+        display_label = (
+            ((anon.get("aliases") or {}).get(actor) if (anon_active and isinstance(anon, dict)) else None)
+            or _name_for_identity(actor)
+        )
+        clean_text, triggered = await _extract_scene_basic_tools(
+            full_text,
+            room_id,
+            actor,
+            msg_id,
+            _q,
+            allow_web=not bool(write_note),
+            display_label=display_label,
+        )
+        kitchen_atts = []
     clean_text = _normalize_cli_bubble_breaks(clean_text, route.key)
     if allow_pass:
         clean_text = group_room_options.strip_pass_tags(clean_text)
@@ -6905,7 +7272,12 @@ async def _reply_resident(actor, room_id, msgs, context_limit, query_text, _q, *
         has_error=has_error,
     )
 
-    if not clean_text and (triggered.get("memory_search") or (triggered == {"action_rejected": True} and not kitchen_atts)):
+    if not clean_text and (
+        triggered.get("memory_search")
+        or triggered.get("web_search")
+        or triggered.get("doc_read")
+        or (triggered == {"action_rejected": True} and not kitchen_atts)
+    ):
         if not hold_save:
             await _q.put({"type": f"{prefix}_done", "message": None, "sender": actor})
             _fire_chatroom_followups(triggered, room_id, actor, route.key, msg_id)

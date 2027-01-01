@@ -645,6 +645,24 @@ def format_ability_block(abilities: list[str]) -> str:
     return block
 
 
+def build_web_search_ability_text(*, include_weather_hint: bool = True) -> str:
+    """复用现有 web_search 开关与 Tavily 可用性，生成联网搜索/网页读取能力说明。"""
+    if not (is_capability_enabled("web_search") and _is_web_search_available()):
+        return ""
+    scope_note = (
+        "查最新资讯、价格、政策、海外天气或核实未知事实时使用（国内实时天气优先用 [WEATHER]；简单常识不必搜）。"
+        if include_weather_hint
+        else "查最新资讯、价格、政策、天气或核实未知事实时使用（简单常识不必搜）。"
+    )
+    return (
+        f"[WEB_SEARCH:查询内容|选项] — {scope_note}"
+        "多方向可并列写多条（一轮最多 3 条），不要编造结果，等系统回传再答。"
+        "选项可省略，需要时用 | 分隔，支持 topic=news|general|finance、time_range=day|week|month|year、fresh（实时强刷）、depth=fast|basic|advanced（默认 advanced），"
+        "例如：[WEB_SEARCH:最新金价|fresh]。"
+        "读取网页正文用 [WEB_EXTRACT:完整URL]（可选 |depth=basic 或 |query=关注点；多个网址逐条输出，一轮最多 3 条）。"
+    )
+
+
 def build_cli_file_storage_text(model_key: str | None = None) -> str:
     if not is_capability_enabled("cli_file_storage"):
         return ""
@@ -843,13 +861,9 @@ async def build_capability_prompt_items(
         )
 
     if _active("web_search") and _is_web_search_available():
-        abilities.append(
-            "[WEB_SEARCH:查询内容|选项] — 查最新资讯、价格、政策、海外天气或核实未知事实时使用（国内实时天气优先用 [WEATHER]；简单常识不必搜）。"
-            "多方向可并列写多条（一轮最多 3 条），不要编造结果，等系统回传再答。"
-            "选项可省略，需要时用 | 分隔，支持 topic=news|general|finance、time_range=day|week|month|year、fresh（实时强刷）、depth=fast|basic|advanced（默认 advanced），"
-            "例如：[WEB_SEARCH:最新金价|fresh]。"
-            "读取网页正文用 [WEB_EXTRACT:完整URL]（可选 |depth=basic 或 |query=关注点；多个网址逐条输出，一轮最多 3 条）。"
-        )
+        web_ability = build_web_search_ability_text(include_weather_hint=True)
+        if web_ability:
+            abilities.append(web_ability)
 
     if toy_profiles.active() == "sosexy" and whisper_mode and _active("toy"):
         abilities.append(

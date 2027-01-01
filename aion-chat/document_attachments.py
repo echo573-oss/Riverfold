@@ -645,16 +645,35 @@ async def find_document_attachment(
     *,
     conv_id: str = "",
     room_id: str = "",
+    allow_cross_scope: bool = True,
+    msg_predicate: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, Any] | None:
-    """按 doc_id 从数据库历史消息中定位文档附件（支持重启、切模型与滑出窗口后的回查）。"""
+    """按 doc_id 从数据库历史消息中定位文档附件（支持重启、切模型与滑出窗口后的回查）。
+
+    当 allow_cross_scope=False 时，严格限制在指定 conv_id / room_id 内查找，
+    不跨表/跨房兜底，并可按 msg_predicate 核验成员在场与快照可见边界。
+    """
     target = str(doc_id or "").strip()
     if not target:
         return None
     from database import get_db
 
-    def _scan_rows(rows: list[Any]) -> dict[str, Any] | None:
+    def _scan_rows(rows: list[Any], *, apply_predicate: bool = False) -> dict[str, Any] | None:
         for row in rows:
-            raw = row[0] if isinstance(row, (tuple, list)) else row["attachments"]
+            if apply_predicate and msg_predicate is not None:
+                row_dict = dict(row) if not isinstance(row, (tuple, list)) else {
+                    "id": row[0],
+                    "room_id": row[1],
+                    "sender": row[2],
+                    "seq": row[3],
+                    "created_at": row[4],
+                    "attachments": row[5],
+                }
+                if not msg_predicate(row_dict):
+                    continue
+                raw = row_dict.get("attachments")
+            else:
+                raw = row[0] if isinstance(row, (tuple, list)) else row["attachments"]
             if not raw or target not in str(raw):
                 continue
             try:
@@ -682,13 +701,23 @@ async def find_document_attachment(
             if found:
                 return found
         if room_id:
-            cur = await db.execute(
-                "SELECT attachments FROM chatroom_messages WHERE room_id = ? AND attachments LIKE ? ORDER BY created_at DESC LIMIT 200",
-                (room_id, f"%{target}%"),
-            )
-            found = _scan_rows(await cur.fetchall())
+            if msg_predicate is not None:
+                cur = await db.execute(
+                    "SELECT id, room_id, sender, seq, created_at, attachments "
+                    "FROM chatroom_messages WHERE room_id = ? AND attachments LIKE ? ORDER BY created_at DESC LIMIT 200",
+                    (room_id, f"%{target}%"),
+                )
+                found = _scan_rows(await cur.fetchall(), apply_predicate=True)
+            else:
+                cur = await db.execute(
+                    "SELECT attachments FROM chatroom_messages WHERE room_id = ? AND attachments LIKE ? ORDER BY created_at DESC LIMIT 200",
+                    (room_id, f"%{target}%"),
+                )
+                found = _scan_rows(await cur.fetchall())
             if found:
                 return found
+        if not allow_cross_scope:
+            return None
         # 2. 兜底查跨窗口/跨表（支持合并时间线中引用的对方窗口文档）
         for table in ("messages", "chatroom_messages"):
             cur = await db.execute(
@@ -862,6 +891,8 @@ async def run_doc_read_commands(
     conv_id: str = "",
     room_id: str = "",
     scope_key: str = "",
+    allow_cross_scope: bool = True,
+    msg_predicate: Callable[[dict[str, Any]], bool] | None = None,
 ) -> list[str]:
     """异步执行一批 [DOC_READ:...] 指令并返回格式化结果列表。"""
     results: list[str] = []
@@ -870,7 +901,13 @@ async def run_doc_read_commands(
         doc_id = cmd.get("doc_id", "")
         action = cmd.get("action", "info")
         value = cmd.get("value", "")
-        doc = await find_document_attachment(doc_id, conv_id=conv_id, room_id=room_id)
+        doc = await find_document_attachment(
+            doc_id,
+            conv_id=conv_id,
+            room_id=room_id,
+            allow_cross_scope=allow_cross_scope,
+            msg_predicate=msg_predicate,
+        )
         if doc is None:
             results.append(f"【文档读取失败】未找到文档 `{doc_id}`，请确认文档 ID 是否正确。")
             continue

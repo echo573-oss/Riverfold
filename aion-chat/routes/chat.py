@@ -153,6 +153,7 @@ from context_blocks import (
     ContextSegment,
     build_persona_prefix,
     channel_messages,
+    format_current_time_text,
     insert_context_message,
     segments_to_messages,
 )
@@ -500,8 +501,7 @@ async def _build_private_context_messages(
     messages += segments_to_messages(state)
 
     # 当前时间是 Prompt Cache 的分界点——之前的内容相对稳定，之后全是动态内容。
-    now_str = datetime.now().strftime("%Y年%m月%d日  %H:%M:%S")
-    runtime_text = f"系统当前的准确时间是 {now_str}"
+    runtime_text = format_current_time_text(datetime.now())
     if health_text:
         runtime_text += health_text
     messages += segments_to_messages([ContextSegment(CTX_RUNTIME, runtime_text)])

@@ -21,6 +21,7 @@ from context_blocks import (
     CTX_TRANSCRIPT,
     ContextSegment,
     context_message,
+    format_current_time_text,
 )
 from database import get_db
 from taobao_context import trip_card, load_trip_products, render_trip_context
@@ -594,8 +595,7 @@ async def build_memory_blocks(
       memory_block: str — 相关记忆 + 记忆证据文本（可能为空）
       digest_result: dict — instant_digest 的结果
     """
-    now_str = datetime.now().strftime("%Y年%m月%d日  %H:%M:%S")
-    runtime_block = f"系统当前的准确时间是 {now_str}"
+    runtime_block = format_current_time_text(datetime.now())
     # 健康数据摘要
     health_text = await build_health_summary()
     if health_text:

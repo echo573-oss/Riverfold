@@ -7,6 +7,7 @@ import residents
 import resident_scenes as scenes
 from reply_timing import timed
 import json, time, struct, asyncio, uuid, os, threading, re
+from datetime import datetime
 from typing import Optional
 from pathlib import Path
 
@@ -67,6 +68,7 @@ from context_builder import (
     split_memory_blocks,
 )
 from context_blocks import (
+    CTX_ABILITY,
     CTX_MEMORY,
     CTX_RULES,
     CTX_RUNTIME,
@@ -75,6 +77,7 @@ from context_blocks import (
     apply_prompt_cache_layout,
     build_persona_prefix,
     context_message,
+    format_current_time_text,
 )
 from intimacy_skill import build_play_prompt
 from music_presence import build_now_playing_block
@@ -2194,6 +2197,7 @@ async def scene_group_context(
     toc_refresh_out: dict | None = None,
     anonymous_session: dict | None = None,
     room_options: dict | None = None,
+    include_web_search: bool = True,
 ) -> tuple[list[dict], dict]:
     """缩减范围（扩员房的原两人、新居民、匿名讨论）的上下文：人格、场景说明和本房里自己在场期间的记录（含其中的文档）。
 
@@ -2238,6 +2242,24 @@ async def scene_group_context(
             independent_mode=independent_mode,
             allow_pass=allow_pass,
         )
+    if include_web_search:
+        from capabilities import build_web_search_ability_text, format_ability_block
+        web_ability = build_web_search_ability_text(include_weather_hint=False)
+        if web_ability:
+            instructions.append({"role": "system", "content": format_ability_block([web_ability]), "_ctx": CTX_ABILITY})
+    state_blocks = []
+    time_msg = context_message(CTX_RUNTIME, format_current_time_text(datetime.now()))
+    if time_msg is not None:
+        state_blocks.append(time_msg)
+    if actor in residents.LEGACY_IDS:
+        try:
+            from cellar import build_actor_intoxication_prompt
+            intox_text = await build_actor_intoxication_prompt(actor)
+            intox_msg = context_message(CTX_RUNTIME, intox_text) if intox_text else None
+            if intox_msg is not None:
+                state_blocks.append(intox_msg)
+        except Exception:
+            pass
     timeline_history = render_merged_timeline(
         merged, actor, include_image_attachments=include_image_attachments, include_note=False,
         anonymous_session=anon if anon_active else None,
@@ -2269,7 +2291,7 @@ async def scene_group_context(
         if toc_refresh_out is not None:
             toc_refresh_out.update(
                 scope_type="chatroom", scope_id=room_id, actor=actor, rev_before=revision,
-                bg_msg_ref=toc_msg, insert_idx=len(instructions) + len(memory_blocks), **meta,
+                bg_msg_ref=toc_msg, insert_idx=len(instructions) + len(state_blocks) + len(memory_blocks), **meta,
             )
         if toc_msg is not None:
             memory_blocks.append(toc_msg)
@@ -2291,16 +2313,6 @@ async def scene_group_context(
     transcript_note = render_transcript_note()
     if transcript_note is not None:
         timeline_history.insert(0, transcript_note)
-    state_blocks = []
-    if actor in residents.LEGACY_IDS:
-        try:
-            from cellar import build_actor_intoxication_prompt
-            intox_text = await build_actor_intoxication_prompt(actor)
-            intox_msg = context_message(CTX_RUNTIME, intox_text) if intox_text else None
-            if intox_msg is not None:
-                state_blocks.append(intox_msg)
-        except Exception:
-            pass
     return instructions + state_blocks + memory_blocks + data + timeline_history, {}
 
 

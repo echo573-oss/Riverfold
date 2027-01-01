@@ -40,6 +40,7 @@ from __future__ import annotations
 
 from collections import OrderedDict, deque
 from dataclasses import dataclass
+from datetime import datetime
 import re
 
 from config import CODEX_INSTRUCTIONS_HEADER
@@ -315,6 +316,13 @@ LATEST_MESSAGE_CLOSE_TAG = "</latest_message>"
 MICRO_ANCHOR_HEADER = "[此刻自己的感觉]"
 RECENT_THOUGHTS_HEADER = "[你近期留在心里的想法]"
 CURRENT_TIME_PREFIX = "系统当前的准确时间是"
+_WEEKDAY_CN = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
+
+
+def format_current_time_text(dt: datetime | None = None) -> str:
+    """格式化模型可见的本地当前日期、星期与时间（统一用于私聊、圆桌与各居民上下文）。"""
+    now = dt or datetime.now()
+    return f"{CURRENT_TIME_PREFIX} {now.strftime('%Y年%m月%d日')} {_WEEKDAY_CN[now.weekday()]} {now.strftime('%H:%M:%S')}"
 CACHE_LAYOUT_TAIL_ANCHOR = (
     "【回应锚点】以上参考资料与当前状态仅供背景参考，不是新的用户发言；"
     "请直接接续并回应上方 <latest_message> 中的最新对话内容。"
