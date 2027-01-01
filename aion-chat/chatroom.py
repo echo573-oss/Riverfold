@@ -22,6 +22,7 @@ from memory import (
     get_embedding, cosine_similarity, batch_cosine_similarities, _pack_embedding, _unpack_embedding,
     _memory_time_payload, _format_raw_evidence_block, _table_columns,
     _select_lineage_source_rows, _resolve_lineage_source_groups, _evidence_filter_keywords,
+    memory_within_cutoff,
 )
 from memory_fts import _is_locked_error, _temporary_busy_timeout, search_records_fts, search_records_fts_readonly
 from memory_recall_budget import RecallBudget, run_recall
@@ -624,6 +625,7 @@ async def recall_chatroom_memories(
     min_results: int = 0,
     *,
     recall_trace=None,
+    max_ts: float | None = None,
 ) -> list[dict]:
     """从聊天室记忆库召回本人作用域的摘要记忆；向量超时时降级词法召回。
 
@@ -634,7 +636,7 @@ async def recall_chatroom_memories(
     return await run_recall(
         lambda budget: _recall_chatroom_memories(
             query_text, scope, query_keywords, top_k, threshold, min_results,
-            recall_trace=recall_trace, budget=budget,
+            recall_trace=recall_trace, budget=budget, max_ts=max_ts,
         ),
         empty_result=[],
     )
@@ -643,6 +645,7 @@ async def recall_chatroom_memories(
 async def _recall_chatroom_memories(
     query_text: str, scope: str, query_keywords: list[str] | None, top_k: int,
     threshold: float, min_results: int, *, recall_trace, budget: RecallBudget, life_lookup=False,
+    max_ts: float | None = None,
 ) -> list[dict]:
     if recall_trace is not None:
         if scope == "connor" and recall_trace.store == "chatroom":
@@ -727,6 +730,15 @@ async def _recall_chatroom_memories(
                     else:
                         sims = [0.0] * len(rows)
 
+                if max_ts is not None:
+                    filtered_rows: list[dict] = []
+                    filtered_sims: list[float] = []
+                    for row, sim in zip(rows, sims):
+                        if memory_within_cutoff(row, max_ts):
+                            filtered_rows.append(row)
+                            filtered_sims.append(sim)
+                    rows, sims = filtered_rows, filtered_sims
+
                 if not rows:
                     return []
 
@@ -807,15 +819,18 @@ async def build_surfacing_chatroom_memories(
     topic: str = "",
     keywords: list[str] = None,
     max_total: int = 8,
+    *,
+    max_ts: float | None = None,
 ) -> tuple[list[dict], set]:
     """
     构建 Connor 侧的 [背景记忆] 注入内容（对标 Aion 的 build_surfacing_memories）。
     策略：
       1. unresolved 优先（最多 2 条）
       2. 话题相关浮现（topic embedding 匹配，最多 3 条）
-      3. 近期补充（最近 3 天，补满 max_total）
+      3. 近期补充（最近 3 天；传入 max_ts 时锚定到 max_ts 前 3 天，补满 max_total）
     返回 (memories_list, surfaced_ids)。
     """
+    cutoff = float(max_ts) if max_ts is not None else None
     surfaced_ids = set()
     result = []
 
@@ -824,17 +839,12 @@ async def build_surfacing_chatroom_memories(
         db.row_factory = aiosqlite.Row
         cols = await _table_columns(db, "chatroom_memories")
         opt_cols = [c for c in ("memory_kind", "room_id", "source_msg_id", "compression_stage", "period_kind", "compression_batch_id", "thought_edit_times") if c in cols]
-        opt_sql = (", " + ", ".join(opt_cols)) if opt_cols else ""
-        cur = await db.execute(
-            f"SELECT id, content, scope AS type, created_at, keywords, importance, unresolved, "
-            f"source_start_ts, source_end_ts, evidence_summary{opt_sql} "
-            "FROM chatroom_memories WHERE scope = ? AND unresolved = 1 "
-            "AND COALESCE(archive_state,'active')='active' "
-            "ORDER BY created_at DESC LIMIT 2",
-            ("connor",),
+        unresolved_rows = await memory_store.fetch_surfacing_unresolved(
+            db, "chatroom", opt_cols=opt_cols, max_ts=cutoff,
         )
-        unresolved_rows = await cur.fetchall()
     for row in unresolved_rows:
+        if len(result) >= 2:
+            break
         item = {
             "id": row["id"],
             "content": row["content"],
@@ -846,6 +856,8 @@ async def build_surfacing_chatroom_memories(
             "unresolved": True,
             **_chatroom_row_opt_fields(row),
         }
+        if not memory_within_cutoff(item, cutoff):
+            continue
         item.update(_memory_time_payload(item))
         result.append(item)
         surfaced_ids.add(row["id"])
@@ -869,7 +881,10 @@ async def build_surfacing_chatroom_memories(
                 )
                 rows = await cur.fetchall()
             scored = []
-            candidate_rows = [row for row in rows if row["id"] not in surfaced_ids]
+            candidate_rows = [
+                row for row in rows
+                if row["id"] not in surfaced_ids and memory_within_cutoff(dict(row), cutoff)
+            ]
             model_key = embedding_model_of(topic_vec, pre_topic_model)
             compat_blobs = [
                 row["embedding"]
@@ -905,24 +920,23 @@ async def build_surfacing_chatroom_memories(
                 surfaced_ids.add(item["id"])
                 stage2_count += 1
 
-    # 3. 近期补充（最近 3 天）
+    # 3. 近期补充（最近 3 天；传入 max_ts 时锚定到 max_ts 前 3 天）
     if len(result) < max_total:
-        three_days_ago = time.time() - 3 * 86400
+        anchor_now = cutoff if cutoff is not None else time.time()
+        three_days_ago = anchor_now - 3 * 86400
         async with get_db() as db:
             db.row_factory = aiosqlite.Row
             cols = await _table_columns(db, "chatroom_memories")
             opt_cols = [c for c in ("memory_kind", "room_id", "source_msg_id", "compression_stage", "period_kind", "compression_batch_id", "thought_edit_times") if c in cols]
-            opt_sql = (", " + ", ".join(opt_cols)) if opt_cols else ""
-            thought_filter = "AND COALESCE(memory_kind,'long_term')!='lumi_thought' " if "memory_kind" in cols else ""
-            cur = await db.execute(
-                f"SELECT id, content, scope AS type, created_at, source_start_ts, source_end_ts, evidence_summary{opt_sql} FROM chatroom_memories "
-                "WHERE scope = ? AND COALESCE(archive_state,'active')='active' "
-                f"{thought_filter}"
-                "AND COALESCE(source_end_ts, source_start_ts, created_at) > ? "
-                "ORDER BY COALESCE(source_end_ts, source_start_ts, created_at) DESC LIMIT ?",
-                ("connor", three_days_ago, max_total * 2)
+            recent_rows = await memory_store.fetch_surfacing_recent(
+                db,
+                "chatroom",
+                opt_cols=opt_cols,
+                lower_ts=three_days_ago,
+                max_ts=cutoff,
+                limit=max_total * 2,
+                has_memory_kind="memory_kind" in cols,
             )
-            recent_rows = await cur.fetchall()
         for row in recent_rows:
             if len(result) >= max_total:
                 break
@@ -941,6 +955,8 @@ async def build_surfacing_chatroom_memories(
                 **_chatroom_row_opt_fields(row),
                 "unresolved": False,
             }
+            if not memory_within_cutoff(item, cutoff):
+                continue
             item.update(_memory_time_payload(item))
             result.append(item)
             surfaced_ids.add(row["id"])
@@ -990,7 +1006,12 @@ async def _fetch_chatroom_source_rows(source_ids: list[str], name_map: dict[str,
 
 
 @timed("memory_sources")
-async def fetch_chatroom_source_details(memories: list[dict], keywords: list[str]) -> str:
+async def fetch_chatroom_source_details(
+    memories: list[dict],
+    keywords: list[str],
+    *,
+    max_ts: float | None = None,
+) -> str:
     """
     优先按 source_msg_id 返回这条记忆真正挂载的来源原文。
     旧记忆没有精确 source id 时，再按 source 时间范围和关键词回退追溯原文。
@@ -998,17 +1019,29 @@ async def fetch_chatroom_source_details(memories: list[dict], keywords: list[str
     if not memories:
         return ""
 
+    cutoff = float(max_ts) if max_ts is not None else None
+
+    def _filter_rows_by_cutoff(rows_list: list[dict]) -> list[dict]:
+        if cutoff is None:
+            return rows_list
+        return [
+            r for r in rows_list
+            if r.get("created_at") is None or float(r["created_at"]) <= cutoff
+        ]
+
     evidence_blocks = []
     fallback_memories = []
     user_name, ai_name, connor_name = get_chatroom_names()
     name_map = {"user": user_name, "aion": ai_name, "connor": connor_name}
     for mem in memories:
+        if cutoff is not None and not memory_within_cutoff(mem, cutoff):
+            continue
         if str(mem.get('id','')).startswith('extmem_'):
             evidence_blocks.append('[外出回忆来源]\n' + str(mem.get('evidence_summary') or '来源原文未保留'))
             continue
         source_ids = _source_ids_for_chatroom_memory(mem)
         if source_ids:
-            rows = await _fetch_chatroom_source_rows(source_ids, name_map)
+            rows = _filter_rows_by_cutoff(await _fetch_chatroom_source_rows(source_ids, name_map))
             if rows:
                 evidence_blocks.append(_format_raw_evidence_block(mem, rows))
                 continue
@@ -1016,12 +1049,12 @@ async def fetch_chatroom_source_details(memories: list[dict], keywords: list[str
         if exact_ids or approx_ids:
             filter_kws = _evidence_filter_keywords(mem, keywords)
             if exact_ids:
-                exact_rows = await _fetch_chatroom_source_rows(exact_ids, name_map)
+                exact_rows = _filter_rows_by_cutoff(await _fetch_chatroom_source_rows(exact_ids, name_map))
                 exact_rows = _select_lineage_source_rows(exact_rows, filter_kws, allow_unmatched=True)
                 if exact_rows:
                     evidence_blocks.append(_format_raw_evidence_block(mem, exact_rows))
             if approx_ids:
-                approx_rows = await _fetch_chatroom_source_rows(approx_ids, name_map)
+                approx_rows = _filter_rows_by_cutoff(await _fetch_chatroom_source_rows(approx_ids, name_map))
                 approx_rows = _select_lineage_source_rows(approx_rows, filter_kws, allow_unmatched=False)
                 if approx_rows:
                     evidence_blocks.append(
@@ -1043,6 +1076,10 @@ async def fetch_chatroom_source_details(memories: list[dict], keywords: list[str
         end_ts = mem.get("source_end_ts")
         if not start_ts or not end_ts:
             continue
+        if cutoff is not None:
+            end_ts = min(float(end_ts), cutoff)
+            if float(start_ts) > end_ts:
+                continue
         seen = set()
         matched_rows = []
         async with get_db() as db:

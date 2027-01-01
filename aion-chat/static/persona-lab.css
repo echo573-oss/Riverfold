@@ -803,6 +803,16 @@
   opacity: 0.86;
 }
 
+.plab-system-notice {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 4px 0 8px;
+  font-size: 12px;
+  color: var(--text3);
+  text-align: center;
+}
+
 .plab-branch-divider {
   display: flex;
   align-items: center;

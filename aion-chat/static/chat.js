@@ -1972,6 +1972,10 @@ function connectWS() {
       _securityAlertUi.then(ui => ui?.handleMessage(msg));
       return;
     }
+    if (msg.type === 'persona_lab_notice') {
+      window.dispatchEvent(new CustomEvent('aion:persona-lab-notice', { detail: msg }));
+      return;
+    }
     rememberPrivateSyncSeq(msg, { live: true });
     handleSync(msg);
   };

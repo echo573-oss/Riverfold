@@ -511,9 +511,15 @@ class PersonaLabBranchTarget(BranchTargetAdapter):
         )
 
         overrides = dict(config_overrides or {})
-        # 默认关闭近期正式跨窗口背景与系统能力、开启真实长期记忆召回，允许显式覆盖
+        entered_at = time.time()
+        # 历史分支测试窗默认对齐分支历史时间线：仅召回分支节点前的记忆、使用节点历史时间、关闭当下实时近况与系统能力（均允许后续手动修改）
+        overrides.setdefault("scene_anchor_ts", float(snapshot.source_message_created_at))
+        overrides.setdefault("scene_entered_at", entered_at)
+        overrides.setdefault("scene_time_mode", "branch_anchor")
+        if "memory_recall_mode" not in overrides and "include_memory_recall" not in overrides:
+            overrides["memory_recall_mode"] = "branch_cutoff"
+        overrides.setdefault("include_live_context", False)
         overrides.setdefault("include_cross_messages", False)
-        overrides.setdefault("include_memory_recall", True)
         overrides.setdefault("include_system_capabilities", False)
         overrides["context_limit"] = snapshot.history_limit
 
@@ -568,9 +574,9 @@ def normalize_time_travel_mode(value: Any) -> str:
 class TimeTravelBranchTarget(BranchTargetAdapter):
     """时空旅行分支目标（复用 persona_lab 独立隔离表、热会话与滚动工作记忆）。
 
-    - original（原时空模式）：关闭记忆召回、背景记忆、跨窗口背景、主动记忆搜索与无历史版本的当下状态，
-      仅保留截至选定节点的历史快照与场景时间。
-    - lookback（回望模式）：从历史节点展开新对话，保留当前人格与完整只读记忆。
+    - original（原时空模式）：默认仅召回分支节点前的记忆、关闭当下实时近况/画像、使用节点历史时间，
+      支持后续在实验配置中手动调整。
+    - lookback（望后模式）：从历史节点展开新对话，默认保留当前人格与完整只读记忆。
     """
 
     target_type = "time_travel"
@@ -623,24 +629,30 @@ class TimeTravelBranchTarget(BranchTargetAdapter):
         overrides["context_limit"] = snapshot.history_limit
 
         if mode == "original":
-            overrides["include_memory_recall"] = False
-            overrides["include_cross_messages"] = False
-            overrides["include_system_capabilities"] = False
-            overrides["disable_active_memory_search"] = True
-        else:
-            overrides.setdefault("include_memory_recall", True)
-            overrides["include_cross_messages"] = False
+            overrides.setdefault("scene_time_mode", "branch_anchor")
+            if "memory_recall_mode" not in overrides and "include_memory_recall" not in overrides:
+                overrides["memory_recall_mode"] = "branch_cutoff"
+            overrides.setdefault("include_live_context", False)
+            overrides.setdefault("include_cross_messages", False)
             overrides.setdefault("include_system_capabilities", False)
-            overrides["disable_active_memory_search"] = False
+            overrides.setdefault("disable_active_memory_search", False)
+        else:
+            overrides.setdefault("scene_time_mode", "current")
+            if "memory_recall_mode" not in overrides and "include_memory_recall" not in overrides:
+                overrides["memory_recall_mode"] = "all"
+            overrides.setdefault("include_live_context", True)
+            overrides.setdefault("include_cross_messages", False)
+            overrides.setdefault("include_system_capabilities", False)
+            overrides.setdefault("disable_active_memory_search", False)
 
-        mode_label = "原时空" if mode == "original" else "回望模式"
+        mode_label = "原时空" if mode == "original" else "望后模式"
         anchor_date = datetime.fromtimestamp(float(snapshot.source_message_created_at)).strftime("%Y-%m-%d")
 
         branch_meta = snapshot.to_branch_meta()
         branch_meta["memory_note"] = (
-            "原时空模式：已关闭未来记忆召回、背景记忆、主动搜索及无历史版本的当下状态，当前沿用现有人格配置（可手动覆盖）。"
+            "原时空模式：默认仅召回分支节点前的记忆并关闭当下实时近况，使用节点历史时间（可在实验配置中手动调整）。"
             if mode == "original"
-            else "回望模式：从历史节点展开新对话，保留当前人格与完整只读记忆；本窗口聊天与正式记忆库隔离。"
+            else "望后模式：从历史节点展开新对话，保留当前人格与完整只读记忆；本窗口聊天与正式记忆库隔离。"
         )
         branch_meta["time_travel"] = {
             "mode": mode,

@@ -1,4 +1,4 @@
-"""时空旅行模式（原时空 / 回望）、场景时间隔离、独立记忆回流与重逢来信增量回归测试。"""
+"""时空旅行模式（原时空 / 望后）、场景时间隔离、分支记忆截断、独立记忆回流与重逢来信轻提示增量回归测试。"""
 from __future__ import annotations
 
 import json
@@ -77,6 +77,16 @@ class TestTimeTravelMode(unittest.IsolatedAsyncioTestCase):
             await db.execute(
                 "INSERT INTO memories (id, content, keywords, importance, type, created_at, source_start_ts, source_end_ts) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                ("mem_past_recent", "前天晚上在江边吹风聊起最喜欢的夏夜汽水", "江边,夏夜,汽水", 0.85, "daily", self.anchor_ts - 86400, self.anchor_ts - 86400, self.anchor_ts - 86400),
+            )
+            await db.execute(
+                "INSERT INTO memories (id, content, keywords, importance, type, created_at, source_start_ts, source_end_ts) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                ("mem_spanning_month", "整个八月跨界月卡：包含八月二十日去海边的未来计划", "八月,海边,江边", 0.9, "daily", self.anchor_ts + 86400 * 10, self.anchor_ts - 86400 * 5, self.anchor_ts + 86400 * 8),
+            )
+            await db.execute(
+                "INSERT INTO memories (id, content, keywords, importance, type, created_at, source_start_ts, source_end_ts) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 ("mem_future", "三个月后我们去看了极光（未来秘密）", "极光", 0.9, "daily", self.future_ts, self.future_ts, self.future_ts),
             )
             await db.commit()
@@ -96,9 +106,14 @@ class TestTimeTravelMode(unittest.IsolatedAsyncioTestCase):
         win = result["window"]
         snap = win["config_snapshot"]
         self.assertEqual(snap["time_travel_mode"], "original")
-        self.assertFalse(snap["include_memory_recall"])
+        self.assertEqual(snap["memory_recall_mode"], "branch_cutoff")
+        self.assertEqual(snap["memory_cutoff_ts"], self.anchor_ts)
+        self.assertTrue(snap["include_memory_recall"])
+        self.assertEqual(snap["scene_time_mode"], "branch_anchor")
+        self.assertFalse(snap["include_live_context"])
         self.assertFalse(snap["include_cross_messages"])
-        self.assertTrue(snap["disable_active_memory_search"])
+        self.assertFalse(snap["include_system_capabilities"])
+        self.assertFalse(snap["disable_active_memory_search"])
 
         # 快照严格截断，不含未来消息
         msgs = await persona_lab_core.list_lab_messages(win["id"])
@@ -106,39 +121,80 @@ class TestTimeTravelMode(unittest.IsolatedAsyncioTestCase):
         self.assertIn("好呀，我带上薄外套就出门。", contents)
         self.assertNotIn("这是三个月后的未来消息，原时空绝不能看到。", contents)
 
-        # 构建上下文：原时空模式必须跳过当下实时状态、不召回未来记忆，且时间显示为历史场景时间
+        # 构建上下文：原时空默认不加载当下实时状态、只召回分支节点前的记忆（含近3天锚定到分支前3天），
+        # 严格过滤跨界月卡与未来记忆，时间显示为历史场景时间，且提示词已精简
         adapter = persona_lab_core.get_persona_adapter("aion")
-        with patch("persona_lab_adapters.build_context_segments", new=AsyncMock(side_effect=AssertionError("不应加载当下实时状态"))), \
-             patch("persona_lab_adapters.recall_memories", new=AsyncMock(side_effect=AssertionError("原时空不应召回未来记忆"))):
+
+        async def _fake_embed(_text, **_kwargs):
+            return None
+
+        async def _fake_digest(_recent):
+            return {"keywords": ["江边", "汽水", "极光", "海边"], "topic": "夏夜", "is_search_needed": False}
+
+        with (
+            patch("persona_lab_adapters.build_context_segments", new=AsyncMock(side_effect=AssertionError("默认不应加载当下实时状态"))),
+            patch("memory.get_embedding", _fake_embed),
+            patch("persona_lab_adapters.instant_digest", _fake_digest),
+        ):
             ctx = await adapter.build_turn_context(
                 window=win,
                 lab_messages=msgs,
-                user_content="今天月亮真亮呀",
+                user_content="今天月亮真亮呀，记得江边汽水、海边和极光吗",
                 effective_config=snap,
             )
 
         all_text = "\n".join(str(m.get("content") or "") for m in ctx.messages)
         self.assertIn("系统当前的准确时间是 2025年08月12日", all_text)
+        self.assertIn("夏夜汽水", all_text)
         self.assertNotIn("极光", all_text)
-        self.assertEqual(ctx.recalled_memories, [])
+        self.assertNotIn("跨界月卡", all_text)
+        self.assertNotIn("[对话情境说明]", all_text)
+        self.assertIn("FUTURE_LETTER_REQUEST", all_text)
 
-        # 原时空模式下主动搜索必须被静默禁用
-        followup_text, traces, calls, cancelled = await persona_lab_core._run_readonly_memory_search_followup(
-            window=win,
-            snapshot=snap,
-            base_messages=ctx.messages,
-            first_raw_text="让我想想 [MEMORY_SEARCH: 极光]",
-            original_question="我们去看过极光吗",
-            model_key=snap["model_key"],
-            base_meta={},
-            temperature=None,
-            max_tokens=None,
-            cancel_event=persona_lab_core.asyncio.Event(),
-        )
-        self.assertIsNone(followup_text)
-        self.assertEqual(traces, [])
-        self.assertEqual(calls, [])
+        # 原时空下的主动搜索同样受分支截止时间约束：命中历史，不剧透未来
+        captured_followup: list[str] = []
+
+        async def _fake_followup_stream(messages, model_key, **kwargs):
+            captured_followup.append("\n".join(str(m.get("content") or "") for m in messages))
+            yield "只查到了江边汽水。"
+
+        with (
+            patch("active_memory_search.get_embedding", _fake_embed),
+            patch.object(persona_lab_core, "stream_ai", _fake_followup_stream),
+        ):
+            followup_text, traces, calls, cancelled = await persona_lab_core._run_readonly_memory_search_followup(
+                window=win,
+                snapshot=snap,
+                base_messages=ctx.messages,
+                first_raw_text="让我想想 [MEMORY_SEARCH: 极光|detail][MEMORY_SEARCH: 夏夜汽水|detail]",
+                original_question="我们去看过极光或者喝过汽水吗",
+                model_key=snap["model_key"],
+                base_meta={},
+                temperature=None,
+                max_tokens=None,
+                cancel_event=persona_lab_core.asyncio.Event(),
+            )
+        self.assertEqual(followup_text, "只查到了江边汽水。")
         self.assertFalse(cancelled)
+        self.assertEqual(len(calls), 1)
+        followup_prompt = "\n".join(captured_followup)
+        self.assertIn("夏夜汽水", followup_prompt)
+        self.assertNotIn("极光（未来秘密）", followup_prompt)
+        self.assertNotIn("跨界月卡", followup_prompt)
+
+        # 允许在实验配置中手动调整原时空参数（不再硬锁死）
+        updated = await persona_lab_core.update_lab_window_config(
+            win["id"],
+            {
+                "memory_recall_mode": "off",
+                "scene_time_mode": "current",
+                "include_live_context": True,
+            },
+        )
+        self.assertEqual(updated["config_snapshot"]["memory_recall_mode"], "off")
+        self.assertFalse(updated["config_snapshot"]["include_memory_recall"])
+        self.assertEqual(updated["config_snapshot"]["scene_time_mode"], "current")
+        self.assertTrue(updated["config_snapshot"]["include_live_context"])
 
     def test_harness_real_date_warning_flags(self):
         # Codex App Server 已关闭 include_environment_context，不报真实日期风险
@@ -433,6 +489,133 @@ class TestTimeTravelMode(unittest.IsolatedAsyncioTestCase):
                 "SELECT COUNT(*) FROM memories WHERE source_conv=?", (f"time_travel:{win_id}",)
             )).fetchone()
             self.assertEqual(cnt[0], 1)
+
+    async def test_time_travel_sealed_letter_notice_persists_broadcasts_and_stays_out_of_context(self):
+        created = await chat_branching.create_chat_branch(
+            "aion",
+            "conv_old",
+            "m_2",
+            target_type="time_travel",
+            config_overrides={"time_travel_mode": "lookback"},
+            trigger_reply=False,
+        )
+        win = created["window"]
+        self.assertIn("望后模式", win["title"])
+
+        broadcast_events: list[dict] = []
+
+        async def _fake_broadcast(ev):
+            broadcast_events.append(ev)
+
+        with patch("ws.manager.broadcast", _fake_broadcast):
+            saved_notice = await fl_adapter.publish_future_letter_sealed_notice(
+                {
+                    "id": "flt_tt_notice_1",
+                    "author_id": "aion",
+                    "author_name": "岚",
+                    "recipient_id": "user",
+                    "unlock_mode": "scheduled",
+                    "category_label": "悄悄话",
+                    "display_category": "悄悄话",
+                },
+                channel="persona_lab",
+                scope_id=win["id"],
+            )
+
+        self.assertIsNotNone(saved_notice)
+        self.assertEqual(saved_notice["role"], "system")
+        self.assertEqual(saved_notice["source"], "future_letter_sealed")
+        self.assertEqual(saved_notice["attachments"][0]["type"], "future_letter_sealed")
+        self.assertEqual(len(broadcast_events), 1)
+        self.assertEqual(broadcast_events[0]["type"], "persona_lab_notice")
+        self.assertEqual(broadcast_events[0]["window_id"], win["id"])
+
+        # 数据库读回带 attachments，但绝不进入模型对话历史与记忆回流
+        msgs = await persona_lab_core.list_lab_messages(win["id"])
+        notice_row = next(m for m in msgs if m["role"] == "system")
+        self.assertEqual(notice_row["attachments"][0]["letter_id"], "flt_tt_notice_1")
+
+        formatted = persona_lab_adapters._format_lab_history_messages(msgs, ai_sender="aion", context_limit=30)
+        self.assertFalse(any("寄往以后" in m["content"] for m in formatted))
+
+        reflow_empty = await reflow_time_travel_window(win["id"])
+        self.assertEqual(reflow_empty["status"], "empty")
+
+    async def test_lumi_historical_branch_defaults_cutoff_and_scene_time(self):
+        async with database.get_db() as db:
+            await db.execute("DELETE FROM chatroom_messages")
+            await db.execute("DELETE FROM chatroom_rooms")
+            await db.execute("DELETE FROM chatroom_memories")
+            await db.execute(
+                "INSERT INTO chatroom_rooms (id, title, type, created_at, updated_at) VALUES (?, ?, 'connor_1v1', ?, ?)",
+                ("room_lumi_old", "2025夏日唱片店", self.anchor_ts - 600, self.future_ts),
+            )
+            await db.execute(
+                "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at) VALUES (?, ?, ?, ?, ?)",
+                ("lm_1", "room_lumi_old", "user", "这张老黑胶你听过吗", self.anchor_ts - 60),
+            )
+            await db.execute(
+                "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at) VALUES (?, ?, ?, ?, ?)",
+                ("lm_2", "room_lumi_old", "connor", "听过，吉他前奏特别温柔。", self.anchor_ts),
+            )
+            await db.execute(
+                "INSERT INTO chatroom_memories (id, room_id, scope, content, keywords, importance, created_at, source_start_ts, source_end_ts) "
+                "VALUES (?, 'room_lumi_old', 'connor', ?, ?, 0.85, ?, ?, ?)",
+                ("crm_past", "前两天在唱片店试听了橙色封面的老黑胶", "唱片店,老黑胶", self.anchor_ts - 86400, self.anchor_ts - 86400, self.anchor_ts - 86400),
+            )
+            await db.execute(
+                "INSERT INTO chatroom_memories (id, room_id, scope, content, keywords, importance, created_at, source_start_ts, source_end_ts) "
+                "VALUES (?, 'room_lumi_old', 'connor', ?, ?, 0.9, ?, ?, ?)",
+                ("crm_span", "跨界月卡：八月下旬一起修了录音机（未来）", "唱片店,录音机", self.anchor_ts + 86400 * 5, self.anchor_ts - 86400 * 3, self.anchor_ts + 86400 * 4),
+            )
+            await db.execute(
+                "INSERT INTO chatroom_memories (id, room_id, scope, content, keywords, importance, created_at, source_start_ts, source_end_ts) "
+                "VALUES (?, 'room_lumi_old', 'connor', ?, ?, 0.9, ?, ?, ?)",
+                ("crm_future", "三个月后冬天一起堆了雪人（未来秘密）", "雪人,黑胶", self.future_ts, self.future_ts, self.future_ts),
+            )
+            await db.commit()
+
+        created = await chat_branching.create_chat_branch(
+            "connor",
+            "room_lumi_old",
+            "lm_2",
+            target_type="persona_lab",
+            trigger_reply=False,
+        )
+        win = created["window"]
+        snap = win["config_snapshot"]
+        self.assertEqual(snap["memory_recall_mode"], "branch_cutoff")
+        self.assertEqual(snap["scene_time_mode"], "branch_anchor")
+        self.assertFalse(snap["include_live_context"])
+        self.assertFalse(snap["include_system_capabilities"])
+
+        adapter = persona_lab_core.get_persona_adapter("connor")
+        msgs = await persona_lab_core.list_lab_messages(win["id"])
+
+        async def _fake_embed(_text, **_kwargs):
+            return None
+
+        async def _fake_digest(_recent):
+            return {"keywords": ["唱片店", "老黑胶", "雪人", "录音机"], "topic": "老黑胶", "is_search_needed": False}
+
+        with (
+            patch("persona_lab_adapters.build_context_segments", new=AsyncMock(side_effect=AssertionError("默认不应加载当下实时状态"))),
+            patch("chatroom.get_embedding", _fake_embed),
+            patch("memory.get_embedding", _fake_embed),
+            patch("context_builder.instant_digest", _fake_digest),
+        ):
+            ctx = await adapter.build_turn_context(
+                window=win,
+                lab_messages=msgs,
+                user_content="记得橙色老黑胶、录音机和雪人吗",
+                effective_config=snap,
+            )
+
+        all_text = "\n".join(str(m.get("content") or "") for m in ctx.messages)
+        self.assertIn("系统当前的准确时间是 2025年08月12日", all_text)
+        self.assertIn("橙色封面的老黑胶", all_text)
+        self.assertNotIn("跨界月卡", all_text)
+        self.assertNotIn("堆了雪人", all_text)
 
 
 if __name__ == "__main__":

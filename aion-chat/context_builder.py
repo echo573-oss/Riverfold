@@ -277,6 +277,7 @@ async def build_context_segments(
     profile_query: str = '',
     profile_audience: str = 'group',
     include_system_capabilities: bool = True,
+    include_live_context: bool = True,
 ) -> list:
     """构建分层上下文片段：能力 / 运行时状态 / 外部资料各自成段。
 
@@ -318,7 +319,7 @@ async def build_context_segments(
             return _skip
 
     async def _load_thoughts() -> str:
-        if whisper_mode or "recent_thoughts" in excluded or who not in ("aion", "connor"):
+        if not include_live_context or whisper_mode or "recent_thoughts" in excluded or who not in ("aion", "connor"):
             return ""
         try:
             from recent_thoughts import take_recent_thoughts_for_chat
@@ -327,7 +328,7 @@ async def build_context_segments(
             return ""
 
     async def _load_confirmed_traits() -> str:
-        if whisper_mode or "persona_traits" in excluded or who not in ("aion", "connor"):
+        if not include_live_context or whisper_mode or "persona_traits" in excluded or who not in ("aion", "connor"):
             return ""
         try:
             from persona_traits import build_confirmed_traits_prompt
@@ -336,7 +337,7 @@ async def build_context_segments(
             return ""
 
     async def _load_micro_anchor() -> str:
-        if whisper_mode or "persona_micro_anchor" in excluded or who not in ("aion", "connor"):
+        if not include_live_context or whisper_mode or "persona_micro_anchor" in excluded or who not in ("aion", "connor"):
             return ""
         try:
             from persona_micro_anchor import build_micro_anchor_prompt
@@ -345,7 +346,7 @@ async def build_context_segments(
             return ""
 
     async def _load_profile() -> str:
-        if "post_sentinel" in excluded:
+        if not include_live_context or "post_sentinel" in excluded:
             return ""
         try:
             from post_sentinel import build_context as build_profile_context
@@ -354,6 +355,8 @@ async def build_context_segments(
             return ""
 
     async def _load_external_memories() -> str:
+        if not include_live_context:
+            return ""
         try:
             from external_memories import recent_context
             return await recent_context(who)
@@ -361,6 +364,8 @@ async def build_context_segments(
             return ""
 
     async def _load_external_activity() -> str:
+        if not include_live_context:
+            return ""
         from external_activity import recent_context as recent_activity_context
         return await recent_activity_context(who)
 

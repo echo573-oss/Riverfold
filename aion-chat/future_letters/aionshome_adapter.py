@@ -1465,7 +1465,7 @@ async def publish_future_letter_sealed_notice(
     """
     target_channel = str(channel or "").strip().lower()
     target_scope = str(scope_id or "").strip()
-    if target_channel not in ("private", "chatroom") or not target_scope:
+    if target_channel not in ("private", "chatroom", "persona_lab") or not target_scope:
         return None
     recipient = str(envelope.get("mapped_recipient_id") or envelope.get("recipient_id") or "user").strip().lower()
     if recipient not in ("user", "all"):
@@ -1494,6 +1494,31 @@ async def publish_future_letter_sealed_notice(
         }
     ]
     created_at = time.time()
+
+    if target_channel == "persona_lab":
+        from persona_lab_core import get_lab_window, save_lab_message
+
+        if not await get_lab_window(target_scope):
+            return None
+        saved = await save_lab_message(
+            target_scope,
+            role="system",
+            source="future_letter_sealed",
+            content=content,
+            raw_content=json.dumps(attachments, ensure_ascii=False),
+        )
+        saved["attachments"] = attachments
+        try:
+            from ws import manager
+
+            await manager.broadcast({
+                "type": "persona_lab_notice",
+                "window_id": target_scope,
+                "message": saved,
+            })
+        except Exception:
+            pass
+        return saved
 
     if target_channel == "private":
         msg_id = f"msg_{time.time_ns()}_fl_sealed"
@@ -1891,8 +1916,9 @@ async def trigger_time_travel_reunion_letter(
         default=50,
     )
     msgs = await list_lab_messages(window_id, limit=max(240, effective_limit + 120))
-    snapshot_msgs = [m for m in msgs if m.get("source") == "branch_snapshot"][-effective_limit:]
-    new_msgs = [m for m in msgs if m.get("source") != "branch_snapshot"]
+    dialogue_msgs = [m for m in msgs if m.get("role") in ("user", "assistant")]
+    snapshot_msgs = [m for m in dialogue_msgs if m.get("source") == "branch_snapshot"][-effective_limit:]
+    new_msgs = [m for m in dialogue_msgs if m.get("source") != "branch_snapshot"]
     selected_msgs = [*snapshot_msgs, *new_msgs]
 
     wb = load_worldbook() or {}
@@ -1930,10 +1956,12 @@ async def trigger_time_travel_reunion_letter(
         "source_window_title": str(bm.get("source_window_title") or ""),
         "source_message_id": str(bm.get("source_message_id") or ""),
         "trigger_context": trigger_context,
+        "notify_channel": "persona_lab",
+        "notify_scope_id": window_id,
         "time_travel": {
             "reunion_letter": True,
             "mode": mode,
-            "mode_label": "原时空" if mode == "original" else "回望模式",
+            "mode_label": "原时空" if mode == "original" else "望后模式",
             "persona_id": pid,
             "anchor_ts": anchor_ts,
             "anchor_date": anchor_date,

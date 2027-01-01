@@ -127,6 +127,11 @@ class ChatBranchingCoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bm["snapshot_count"], 3)
         self.assertFalse(win["config_snapshot"]["include_cross_messages"])
         self.assertTrue(win["config_snapshot"]["include_memory_recall"])
+        self.assertEqual(win["config_snapshot"]["memory_recall_mode"], "branch_cutoff")
+        self.assertEqual(win["config_snapshot"]["memory_cutoff_ts"], 1003.0)
+        self.assertEqual(win["config_snapshot"]["scene_time_mode"], "branch_anchor")
+        self.assertFalse(win["config_snapshot"]["include_live_context"])
+        self.assertFalse(win["config_snapshot"]["include_system_capabilities"])
         self.assertEqual(win["config_snapshot"]["context_limit"], 4)
 
         msgs = await persona_lab_core.list_lab_messages(win["id"])

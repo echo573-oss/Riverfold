@@ -495,13 +495,30 @@ class TestPersonaLabStage1(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(health_called["n"], 1)
         self.assertEqual(now_playing_called["n"], 1)
 
-        # 4. 原时空模式即使误传 include_system_capabilities=True 也强制保持关闭
-        tt_snap = persona_lab_core.resolve_effective_config(
+        # 4. 原时空模式默认关闭系统能力与当下实时近况、开启分支前记忆与节点历史时间，但允许手动覆盖调整
+        tt_default_snap = persona_lab_core.resolve_effective_config(
             aion_adapter.get_formal_config(),
-            {"model_key": "HTTP-Test", "time_travel_mode": "original", "include_system_capabilities": True},
+            {"model_key": "HTTP-Test", "time_travel_mode": "original", "scene_anchor_ts": 1755005400.0},
             persona_id="aion",
         )
-        self.assertIs(tt_snap["include_system_capabilities"], False)
+        self.assertIs(tt_default_snap["include_system_capabilities"], False)
+        self.assertIs(tt_default_snap["include_live_context"], False)
+        self.assertEqual(tt_default_snap["memory_recall_mode"], "branch_cutoff")
+        self.assertEqual(tt_default_snap["scene_time_mode"], "branch_anchor")
+
+        tt_manual_snap = persona_lab_core.resolve_effective_config(
+            aion_adapter.get_formal_config(),
+            {
+                "model_key": "HTTP-Test",
+                "time_travel_mode": "original",
+                "scene_anchor_ts": 1755005400.0,
+                "include_system_capabilities": True,
+                "scene_time_mode": "current",
+            },
+            persona_id="aion",
+        )
+        self.assertIs(tt_manual_snap["include_system_capabilities"], True)
+        self.assertEqual(tt_manual_snap["scene_time_mode"], "current")
 
 
 if __name__ == "__main__":

@@ -384,6 +384,33 @@ def _memory_time_payload(mem: dict) -> dict:
     return {"memory_time": None, "memory_time_end": None, "memory_time_label": ""}
 
 
+def memory_within_cutoff(mem: dict, max_ts: float | None) -> bool:
+    """严格防剧透过滤：记忆卡结束时间（含想法卡最后编辑时间）必须 <= max_ts。"""
+    if max_ts is None:
+        return True
+    try:
+        cutoff = float(max_ts)
+    except (TypeError, ValueError):
+        return True
+    tinfo = _memory_time_payload(mem)
+    candidates = [
+        ts
+        for ts in (
+            _coerce_ts(mem.get("source_end_ts")),
+            _coerce_ts(tinfo.get("memory_time_end")),
+            _coerce_ts(tinfo.get("memory_time")),
+            _coerce_ts(mem.get("source_start_ts")),
+        )
+        if ts is not None
+    ]
+    if candidates:
+        return max(candidates) <= cutoff
+    created = _coerce_ts(mem.get("created_at"))
+    if created is not None:
+        return created <= cutoff
+    return True
+
+
 def format_thought_card_line(
     mem: dict,
     *,
@@ -582,7 +609,8 @@ async def recall_memories(query_text: str, query_keywords: list[str] = None,
                           top_k: int = 5, threshold: float = DEFAULT_RECALL_THRESHOLD, *,
                           worldbook_persona: str | None = None,
                           exclude_ids: set[str] | None = None,
-                          recall_trace=None) -> tuple[list[dict], list[dict]]:
+                          recall_trace=None,
+                          max_ts: float | None = None) -> tuple[list[dict], list[dict]]:
     """
     综合评分 = 向量相似度 + 词法/FTS 命中 + RRF 融合 + 时间意图 + 重要度。
     当 query embedding 超时/失败时自动降级为关键词/FTS 词法召回，避免完全失忆。
@@ -592,7 +620,7 @@ async def recall_memories(query_text: str, query_keywords: list[str] = None,
         lambda budget: _recall_memories(
             query_text, query_keywords, top_k, threshold,
             worldbook_persona=worldbook_persona, exclude_ids=exclude_ids,
-            recall_trace=recall_trace, budget=budget,
+            recall_trace=recall_trace, budget=budget, max_ts=max_ts,
         ),
         empty_result=([], []),
     )
@@ -601,7 +629,7 @@ async def recall_memories(query_text: str, query_keywords: list[str] = None,
 async def _recall_memories(
     query_text: str, query_keywords: list[str] | None, top_k: int, threshold: float, *,
     worldbook_persona: str | None, exclude_ids: set[str] | None, recall_trace,
-    budget: RecallBudget,
+    budget: RecallBudget, max_ts: float | None = None,
 ) -> tuple[list[dict], list[dict]]:
     if recall_trace is not None:
         if recall_trace.store == "main":
@@ -635,13 +663,16 @@ async def _recall_memories(
                     fetch_rows_fn=_main_fetch_rows_builder(model_key),
                     np_mod=_np,
                 )
-                if anchor_excluded:
+                if anchor_excluded or max_ts is not None:
                     filtered_rows: list[dict] = []
                     filtered_sims: list[float] = []
                     for row, sim in zip(all_rows, all_sims):
-                        if row.get("id") not in anchor_excluded:
-                            filtered_rows.append(row)
-                            filtered_sims.append(sim)
+                        if anchor_excluded and row.get("id") in anchor_excluded:
+                            continue
+                        if not memory_within_cutoff(row, max_ts):
+                            continue
+                        filtered_rows.append(row)
+                        filtered_sims.append(sim)
                 else:
                     filtered_rows, filtered_sims = all_rows, all_sims
 
@@ -768,7 +799,12 @@ async def _resolve_lineage_source_ids(target: str, mem: dict, local_get_db) -> l
 
 # ── 记忆证据：优先精确原文，旧数据回退范围筛选 ─────────────
 @timed("memory_sources")
-async def fetch_source_details(memories: list[dict], keywords: list[str]) -> str:
+async def fetch_source_details(
+    memories: list[dict],
+    keywords: list[str],
+    *,
+    max_ts: float | None = None,
+) -> str:
     """
     优先按 source_msg_id 返回这条记忆真正挂载的来源原文。
     旧记忆没有精确 source id 时，再按 source 时间范围和关键词回退追溯原文。
@@ -776,18 +812,30 @@ async def fetch_source_details(memories: list[dict], keywords: list[str]) -> str
     if not memories:
         return ""
 
+    cutoff = float(max_ts) if max_ts is not None else None
+
+    def _filter_rows_by_cutoff(rows_list: list[dict]) -> list[dict]:
+        if cutoff is None:
+            return rows_list
+        return [
+            r for r in rows_list
+            if r.get("created_at") is None or float(r["created_at"]) <= cutoff
+        ]
+
     wb = load_worldbook()
     user_name = wb.get("user_name", "用户")
     ai_name = wb.get("ai_name", "AI")
     evidence_blocks = []
     fallback_memories = []
     for mem in memories:
+        if cutoff is not None and not memory_within_cutoff(mem, cutoff):
+            continue
         if str(mem.get('id','')).startswith('extmem_'):
             evidence_blocks.append('[外出回忆来源]\n' + str(mem.get('evidence_summary') or '来源原文未保留'))
             continue
         source_ids = _source_ids_for_memory(mem)
         if source_ids:
-            rows = await _fetch_source_rows_by_ids(source_ids, user_name, ai_name)
+            rows = _filter_rows_by_cutoff(await _fetch_source_rows_by_ids(source_ids, user_name, ai_name))
             if rows:
                 evidence_blocks.append(_format_raw_evidence_block(mem, rows))
                 continue
@@ -795,12 +843,12 @@ async def fetch_source_details(memories: list[dict], keywords: list[str]) -> str
         if exact_ids or approx_ids:
             filter_kws = _evidence_filter_keywords(mem, keywords)
             if exact_ids:
-                exact_rows = await _fetch_source_rows_by_ids(exact_ids, user_name, ai_name)
+                exact_rows = _filter_rows_by_cutoff(await _fetch_source_rows_by_ids(exact_ids, user_name, ai_name))
                 exact_rows = _select_lineage_source_rows(exact_rows, filter_kws, allow_unmatched=True)
                 if exact_rows:
                     evidence_blocks.append(_format_raw_evidence_block(mem, exact_rows))
             if approx_ids:
-                approx_rows = await _fetch_source_rows_by_ids(approx_ids, user_name, ai_name)
+                approx_rows = _filter_rows_by_cutoff(await _fetch_source_rows_by_ids(approx_ids, user_name, ai_name))
                 approx_rows = _select_lineage_source_rows(approx_rows, filter_kws, allow_unmatched=False)
                 if approx_rows:
                     evidence_blocks.append(
@@ -824,6 +872,10 @@ async def fetch_source_details(memories: list[dict], keywords: list[str]) -> str
         if not start_ts or not end_ts:
             print(f"[source_detail] 跳过无时间范围的记忆: {mem.get('id','?')}")
             continue
+        if cutoff is not None:
+            end_ts = min(float(end_ts), cutoff)
+            if float(start_ts) > end_ts:
+                continue
         seen = set()
         matched_rows = []
         async with get_db() as db:
@@ -890,36 +942,34 @@ async def fetch_source_details(memories: list[dict], keywords: list[str]) -> str
 @timed("main_surfacing")
 async def build_surfacing_memories(topic: str = "", keywords: list[str] = None,
                                     max_total: int = 8, *,
-                                    worldbook_persona: str | None = None) -> tuple[list[dict], set]:
+                                    worldbook_persona: str | None = None,
+                                    max_ts: float | None = None) -> tuple[list[dict], set]:
     """
     构建 [背景记忆] 注入内容。
     策略：
       1. unresolved 优先（最多 2 条）
       2. 话题相关浮现（topic embedding 匹配，最多 3 条）
-      3. 近期补充（最近 3 天，补满 max_total）
+      3. 近期补充（最近 3 天；传入 max_ts 时锚定到 max_ts 前 3 天，补满 max_total）
     返回 (memories_list, surfaced_ids) 供后续 RAG 去重。
     """
+    cutoff = float(max_ts) if max_ts is not None else None
     excluded = json.dumps(sorted(worldbook_anchor_memory_ids(worldbook_persona)))
     surfaced_ids = set()
     result = []
 
     # 1. unresolved 优先
+    import memory_store as _memory_store
+
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         mem_cols = await _table_columns(db, "memories")
         opt_cols = [c for c in ("source_msg_id", "compression_stage", "period_kind", "compression_batch_id", "thought_edit_times") if c in mem_cols]
-        opt_sql = (", " + ", ".join(opt_cols)) if opt_cols else ""
-        cur = await db.execute(
-            f"SELECT id, content, type, created_at, keywords, importance, unresolved, "
-            f"source_start_ts, source_end_ts, source_conv, evidence_summary{opt_sql} "
-            "FROM memories WHERE unresolved = 1 "
-            "AND COALESCE(archive_state,'active')='active' "
-            "AND id NOT IN (SELECT value FROM json_each(?)) "
-            "ORDER BY created_at DESC LIMIT 2",
-            (excluded,),
+        unresolved_rows = await _memory_store.fetch_surfacing_unresolved(
+            db, "main", opt_cols=opt_cols, max_ts=cutoff, excluded_json=excluded,
         )
-        unresolved_rows = await cur.fetchall()
     for row in unresolved_rows:
+        if len(result) >= 2:
+            break
         row_keys = set(row.keys())
         item = {
             "id": row["id"], "content": row["content"], "type": row["type"], "created_at": row["created_at"],
@@ -932,6 +982,8 @@ async def build_surfacing_memories(topic: str = "", keywords: list[str] = None,
             "compression_batch_id": row["compression_batch_id"] if "compression_batch_id" in row_keys else "",
             "thought_edit_times": row["thought_edit_times"] if "thought_edit_times" in row_keys else "[]",
         }
+        if not memory_within_cutoff(item, cutoff):
+            continue
         item.update(_memory_time_payload(item))
         result.append(item)
         surfaced_ids.add(row["id"])
@@ -956,7 +1008,10 @@ async def build_surfacing_memories(topic: str = "", keywords: list[str] = None,
                 )
                 rows = await cur.fetchall()
             scored = []
-            candidate_rows = [row for row in rows if row["id"] not in surfaced_ids]
+            candidate_rows = [
+                row for row in rows
+                if row["id"] not in surfaced_ids and memory_within_cutoff(dict(row), cutoff)
+            ]
             model_key = embedding_model_of(topic_vec, pre_topic_model)
             compat_blobs = [
                 row["embedding"]
@@ -998,24 +1053,23 @@ async def build_surfacing_memories(topic: str = "", keywords: list[str] = None,
                 surfaced_ids.add(item["id"])
                 stage2_count += 1
 
-    # 3. 近期补充（最近 3 天）
+    # 3. 近期补充（最近 3 天；传入 max_ts 时锚定到 max_ts 前 3 天）
     if len(result) < max_total:
-        three_days_ago = time.time() - 3 * 86400
+        anchor_now = cutoff if cutoff is not None else time.time()
+        three_days_ago = anchor_now - 3 * 86400
         async with get_db() as db:
             db.row_factory = aiosqlite.Row
             mem_cols = await _table_columns(db, "memories")
             opt_cols = [c for c in ("source_msg_id", "compression_stage", "period_kind", "compression_batch_id", "thought_edit_times") if c in mem_cols]
-            opt_sql = (", " + ", ".join(opt_cols)) if opt_cols else ""
-            cur = await db.execute(
-                f"SELECT id, content, type, created_at, source_start_ts, source_end_ts, source_conv, evidence_summary{opt_sql} FROM memories "
-                "WHERE COALESCE(archive_state,'active')='active' "
-                "AND LOWER(type)!='lan_thought' "
-                "AND COALESCE(source_end_ts, source_start_ts, created_at) > ? "
-                "AND id NOT IN (SELECT value FROM json_each(?)) "
-                "ORDER BY COALESCE(source_end_ts, source_start_ts, created_at) DESC LIMIT ?",
-                (three_days_ago, excluded, max_total * 2)
+            recent_rows = await _memory_store.fetch_surfacing_recent(
+                db,
+                "main",
+                opt_cols=opt_cols,
+                lower_ts=three_days_ago,
+                max_ts=cutoff,
+                excluded_json=excluded,
+                limit=max_total * 2,
             )
-            recent_rows = await cur.fetchall()
         for row in recent_rows:
             if len(result) >= max_total:
                 break
@@ -1024,7 +1078,7 @@ async def build_surfacing_memories(topic: str = "", keywords: list[str] = None,
             if any_memory_overlap(row["content"], result):
                 continue
             row_keys = set(row.keys())
-            result.append({
+            item = {
                 "id": row["id"],
                 "content": row["content"],
                 "type": row["type"],
@@ -1039,8 +1093,11 @@ async def build_surfacing_memories(topic: str = "", keywords: list[str] = None,
                 "compression_batch_id": row["compression_batch_id"] if "compression_batch_id" in row_keys else "",
                 "thought_edit_times": row["thought_edit_times"] if "thought_edit_times" in row_keys else "[]",
                 "unresolved": False,
-            })
-            result[-1].update(_memory_time_payload(result[-1]))
+            }
+            if not memory_within_cutoff(item, cutoff):
+                continue
+            item.update(_memory_time_payload(item))
+            result.append(item)
             surfaced_ids.add(row["id"])
 
     return result, surfaced_ids

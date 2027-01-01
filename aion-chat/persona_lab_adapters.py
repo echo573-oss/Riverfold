@@ -106,8 +106,9 @@ def _format_lab_history_messages(
     ai_sender: str,
     context_limit: int,
 ) -> list[dict[str, Any]]:
-    """把当前测试窗口的隔离消息转成严格遵守 CTX_TRANSCRIPT 契约的对话列表。"""
-    window_slice = lab_messages[-max(1, int(context_limit or 30)):]
+    """把当前测试窗口的隔离消息转成严格遵守 CTX_TRANSCRIPT 契约的对话列表（跳过 UI-only system 提示）。"""
+    dialogue = [m for m in (lab_messages or ()) if m.get("role") in ("user", "assistant")]
+    window_slice = dialogue[-max(1, int(context_limit or 30)):]
     formatted: list[dict[str, Any]] = []
     for msg in window_slice:
         role = "assistant" if msg.get("role") == "assistant" else "user"
@@ -143,7 +144,8 @@ def _summarize_recalled_entries(entries: list[dict[str, Any]], *, source_store: 
 
 def _recent_for_digest(lab_messages: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
     recent = []
-    for m in lab_messages[-6:]:
+    dialogue = [m for m in (lab_messages or ()) if m.get("role") in ("user", "assistant")]
+    for m in dialogue[-6:]:
         role = "assistant" if m.get("role") == "assistant" else "user"
         recent.append({"role": role, "content": str(m.get("content") or "")[:200]})
     if not recent and user_content:
@@ -177,17 +179,23 @@ def resolve_time_travel_scene_ts(
     *,
     now_ts: float | None = None,
 ) -> float | None:
-    """计算原时空模式下 AI 可见的场景时间（节点时间 + 进入分支后的自然流逝时长）。
+    """计算历史节点时间模式下 AI 可见的场景时间（节点时间 + 进入分支后的自然流逝时长）。
 
+    适用于历史分支测试窗与时空旅行原时空模式（scene_time_mode='branch_anchor'）；
     仅影响发给模型的场景时间文本，绝不修改宿主机时钟或数据库落盘时间戳。
-    非原时空模式返回 None。
+    使用真实当前时间模式时返回 None。
     """
     cfg = effective_config or {}
     bm = (window or {}).get("branch_meta") or {}
     tt = bm.get("time_travel") if isinstance(bm, dict) else None
-    mode = str(cfg.get("time_travel_mode") or (tt.get("mode") if isinstance(tt, dict) else "") or "").strip().lower()
-    if mode != "original":
+    scene_time_mode = str(cfg.get("scene_time_mode") or "").strip().lower()
+    if scene_time_mode == "current":
         return None
+    if scene_time_mode != "branch_anchor":
+        # 兼容旧快照（未含 scene_time_mode 字段时按原时空模式判断）
+        mode = str(cfg.get("time_travel_mode") or (tt.get("mode") if isinstance(tt, dict) else "") or "").strip().lower()
+        if mode != "original":
+            return None
     anchor_raw = cfg.get("scene_anchor_ts")
     if anchor_raw is None and isinstance(tt, dict):
         anchor_raw = tt.get("anchor_ts")
@@ -200,6 +208,8 @@ def resolve_time_travel_scene_ts(
     entered_raw = cfg.get("scene_entered_at")
     if entered_raw is None and isinstance(tt, dict):
         entered_raw = tt.get("entered_at")
+    if entered_raw is None and isinstance(bm, dict):
+        entered_raw = bm.get("branched_at")
     try:
         entered_ts = float(entered_raw) if entered_raw is not None else None
     except (TypeError, ValueError):
@@ -207,6 +217,29 @@ def resolve_time_travel_scene_ts(
     real_now = float(now_ts) if now_ts is not None else time.time()
     elapsed = max(0.0, real_now - entered_ts) if entered_ts is not None else 0.0
     return anchor_ts + elapsed
+
+
+def _resolve_memory_cutoff_ts(
+    window: dict[str, Any] | None,
+    effective_config: dict[str, Any] | None,
+) -> float | None:
+    cfg = effective_config or {}
+    if str(cfg.get("memory_recall_mode") or "").strip().lower() != "branch_cutoff":
+        return None
+    bm = (window or {}).get("branch_meta") or {}
+    tt = bm.get("time_travel") if isinstance(bm, dict) else None
+    for raw in (
+        cfg.get("memory_cutoff_ts"),
+        cfg.get("scene_anchor_ts"),
+        tt.get("anchor_ts") if isinstance(tt, dict) else None,
+        bm.get("source_message_created_at") if isinstance(bm, dict) else None,
+    ):
+        if raw not in (None, ""):
+            try:
+                return float(raw)
+            except (TypeError, ValueError):
+                continue
+    return None
 
 
 def _build_time_travel_rule_text(
@@ -232,17 +265,11 @@ def _build_time_travel_rule_text(
         "`[FUTURE_LETTER_REQUEST: 一句简短灵感]`，系统会在后台为你单独写信并投入正式信箱（不要在聊天回复里直接写信件正文，也不要每轮刻意提及）。"
     )
     if mode == "original":
-        return (
-            "[对话情境说明]\n"
-            "请承接上方对话自然继续交流；不要刻意强调穿越或时空设定，也不必替用户预设剧本。"
-            "只基于当前对话与你的人格自然回应。\n"
-            f"{letter_hint}"
-        )
+        return letter_hint
     date_part = f"（节点：{anchor_date}）" if anchor_date else ""
     return (
-        f"[回望模式说明{date_part}]\n"
-        "你们正从这段历史对话节点展开新对话；你保留着此刻的完整记忆与人格，请自然陪伴交流，"
-        "不要每轮刻意强调时空设定或强行按剧本推进。\n"
+        f"[望后模式说明{date_part}]\n"
+        "你们正从这段历史对话节点展开新对话；你保留着此刻的完整记忆与人格。\n"
         f"{letter_hint}"
     )
 
@@ -268,7 +295,10 @@ class AionPersonaAdapter(PersonaAdapter):
             "verbosity": normalize_codex_verbosity(SETTINGS.get("codex_verbosity")),
             "temperature": None,
             "max_tokens": None,
+            "memory_recall_mode": "all",
+            "scene_time_mode": "current",
             "include_memory_recall": True,
+            "include_live_context": True,
             "include_cross_messages": False,
             "include_system_capabilities": False,
             "context_limit": 30,
@@ -299,11 +329,16 @@ class AionPersonaAdapter(PersonaAdapter):
         )
 
         scene_ts = resolve_time_travel_scene_ts(window, effective_config)
-        is_original_tt = scene_ts is not None
+        is_historical_scene = scene_ts is not None
         include_system_capabilities = bool(effective_config.get("include_system_capabilities", False))
+        include_live_context = (
+            bool(effective_config["include_live_context"])
+            if "include_live_context" in effective_config and effective_config["include_live_context"] is not None
+            else (not is_historical_scene)
+        )
+        memory_cutoff_ts = _resolve_memory_cutoff_ts(window, effective_config)
 
-        if is_original_tt:
-            # 原时空模式：硬屏蔽所有无历史版本的当下实时状态、画像、近期想法、微锚点与外部动态
+        if not include_system_capabilities and not include_live_context:
             inst_segs: list[ContextSegment] = []
             state_segs: list[ContextSegment] = []
             data_segs: list[ContextSegment] = []
@@ -321,6 +356,7 @@ class AionPersonaAdapter(PersonaAdapter):
                         profile_audience="aion",
                         include_kitchen=True,
                         include_system_capabilities=True,
+                        include_live_context=include_live_context,
                     ),
                     build_health_summary(),
                     build_now_playing_block(),
@@ -334,6 +370,7 @@ class AionPersonaAdapter(PersonaAdapter):
                     profile_audience="aion",
                     include_kitchen=False,
                     include_system_capabilities=False,
+                    include_live_context=include_live_context,
                 )
                 health_text = ""
                 now_playing_text = ""
@@ -351,7 +388,7 @@ class AionPersonaAdapter(PersonaAdapter):
 
         # 2. 状态通道（保留 CURRENT_TIME_PREFIX 以维持三通道排序契约）
         state = segments_to_messages(state_segs)
-        now_dt = datetime.fromtimestamp(scene_ts) if is_original_tt else datetime.now()
+        now_dt = datetime.fromtimestamp(scene_ts) if is_historical_scene else datetime.now()
         now_str = now_dt.strftime("%Y年%m月%d日  %H:%M:%S")
         runtime_text = f"系统当前的准确时间是 {now_str}"
         if health_text:
@@ -387,18 +424,21 @@ class AionPersonaAdapter(PersonaAdapter):
             surfacing_topic = "" if recall_query else topic
 
             async def _do_surfacing():
-                return await build_surfacing_memories(
-                    surfacing_topic, recall_keywords, worldbook_persona=effective_persona
-                )
+                kwargs: dict[str, Any] = {"worldbook_persona": effective_persona}
+                if memory_cutoff_ts is not None:
+                    kwargs["max_ts"] = memory_cutoff_ts
+                return await build_surfacing_memories(surfacing_topic, recall_keywords, **kwargs)
 
             async def _do_recall():
                 if recall_query:
-                    return await recall_memories(
-                        recall_query,
-                        query_keywords=recall_keywords,
-                        top_k=10,
-                        worldbook_persona=effective_persona,
-                    )
+                    kwargs: dict[str, Any] = {
+                        "query_keywords": recall_keywords,
+                        "top_k": 10,
+                        "worldbook_persona": effective_persona,
+                    }
+                    if memory_cutoff_ts is not None:
+                        kwargs["max_ts"] = memory_cutoff_ts
+                    return await recall_memories(recall_query, **kwargs)
                 return [], []
 
             (surfaced, surfaced_ids), (matched_mems, _top6) = await asyncio.gather(
@@ -417,7 +457,10 @@ class AionPersonaAdapter(PersonaAdapter):
             if is_search_needed and recalled:
                 top_source = next((r for r in recalled if r.get("source_start_ts")), None)
                 if top_source:
-                    detail_text = await fetch_source_details([top_source], recall_keywords)
+                    detail_kwargs: dict[str, Any] = {}
+                    if memory_cutoff_ts is not None:
+                        detail_kwargs["max_ts"] = memory_cutoff_ts
+                    detail_text = await fetch_source_details([top_source], recall_keywords, **detail_kwargs)
 
             if surfaced:
                 bg_lines = format_recalled_memories_for_prompt(surfaced)
@@ -497,7 +540,10 @@ class ConnorPersonaAdapter(PersonaAdapter):
             "verbosity": normalize_codex_verbosity(SETTINGS.get("codex_verbosity")),
             "temperature": None,
             "max_tokens": None,
+            "memory_recall_mode": "all",
+            "scene_time_mode": "current",
             "include_memory_recall": True,
+            "include_live_context": True,
             "include_cross_messages": False,
             "include_system_capabilities": False,
             "context_limit": 30,
@@ -525,12 +571,18 @@ class ConnorPersonaAdapter(PersonaAdapter):
             include_system_prompt=False,
         )
         scene_ts = resolve_time_travel_scene_ts(window, effective_config)
-        is_original_tt = scene_ts is not None
+        is_historical_scene = scene_ts is not None
         include_system_capabilities = bool(effective_config.get("include_system_capabilities", False))
+        include_live_context = (
+            bool(effective_config["include_live_context"])
+            if "include_live_context" in effective_config and effective_config["include_live_context"] is not None
+            else (not is_historical_scene)
+        )
+        memory_cutoff_ts = _resolve_memory_cutoff_ts(window, effective_config)
 
         state: list[dict[str, Any]] = []
         data: list[dict[str, Any]] = []
-        if not is_original_tt:
+        if include_system_capabilities or include_live_context:
             segments = await build_context_segments(
                 user_name,
                 who="connor",
@@ -539,6 +591,7 @@ class ConnorPersonaAdapter(PersonaAdapter):
                 profile_query=user_content,
                 profile_audience="connor",
                 include_system_capabilities=include_system_capabilities,
+                include_live_context=include_live_context,
             )
             for seg in segments:
                 msg = seg.to_message()
@@ -564,6 +617,18 @@ class ConnorPersonaAdapter(PersonaAdapter):
             "_ctx": CTX_RULES,
         })
 
+        # 状态通道时间块（严格遵循场景时间设置，且仅在开启系统能力时附带健康摘要）
+        now_dt = datetime.fromtimestamp(scene_ts) if is_historical_scene else datetime.now()
+        now_str = now_dt.strftime("%Y年%m月%d日  %H:%M:%S")
+        runtime_text = f"系统当前的准确时间是 {now_str}"
+        if include_system_capabilities:
+            health_text = await build_health_summary()
+            if health_text:
+                runtime_text += health_text
+        rt_msg = context_message(CTX_RUNTIME, runtime_text)
+        if rt_msg:
+            state.append(rt_msg)
+
         # 2. 记忆召回（严格只读 chatroom_memories，绝不越权读取主私聊 memories）
         recalled_entries: list[dict[str, Any]] = []
         recall_keywords: list[str] = []
@@ -578,14 +643,20 @@ class ConnorPersonaAdapter(PersonaAdapter):
                 nonlocal recall_query, recall_keywords
                 recall_query = query
                 recall_keywords = list(keywords or [])
+                kwargs: dict[str, Any] = {"top_k": 10, "min_results": 0}
+                if memory_cutoff_ts is not None:
+                    kwargs["max_ts"] = memory_cutoff_ts
                 rows = await recall_chatroom_memories(
-                    query, "", "connor", keywords, top_k=10, min_results=0
+                    query, "", "connor", keywords, **kwargs
                 )
                 captured_recalled.extend(rows or [])
                 return rows
 
             async def _chatroom_surfacing(topic: str, keywords: list[str]):
-                res = await build_surfacing_chatroom_memories(topic, keywords)
+                kwargs: dict[str, Any] = {}
+                if memory_cutoff_ts is not None:
+                    kwargs["max_ts"] = memory_cutoff_ts
+                res = await build_surfacing_chatroom_memories(topic, keywords, **kwargs)
                 if isinstance(res, tuple) and res:
                     captured_surfaced.extend(res[0] or [])
                 elif isinstance(res, list):
@@ -593,7 +664,10 @@ class ConnorPersonaAdapter(PersonaAdapter):
                 return res
 
             async def _chatroom_source(memories: list[dict], keywords: list[str]):
-                return await fetch_chatroom_source_details(memories, keywords)
+                kwargs: dict[str, Any] = {}
+                if memory_cutoff_ts is not None:
+                    kwargs["max_ts"] = memory_cutoff_ts
+                return await fetch_chatroom_source_details(memories, keywords, **kwargs)
 
             mem_result = await build_memory_blocks(
                 user_content,
@@ -604,11 +678,7 @@ class ConnorPersonaAdapter(PersonaAdapter):
                 chatroom_source_fn=_chatroom_source,
                 always_include_recalled=True,
             )
-            runtime_block, background_block, related_block = split_memory_blocks(mem_result)
-            if runtime_block:
-                rt_msg = context_message(CTX_RUNTIME, runtime_block)
-                if rt_msg:
-                    state.append(rt_msg)
+            _runtime_block, background_block, related_block = split_memory_blocks(mem_result)
             if background_block:
                 bg_msg = context_message(CTX_MEMORY, background_block)
                 if bg_msg:
@@ -627,14 +697,8 @@ class ConnorPersonaAdapter(PersonaAdapter):
                 _summarize_recalled_entries(captured_surfaced, source_store="chatroom_surfacing")
                 + _summarize_recalled_entries(captured_recalled, source_store="chatroom_recall")
             )
-        else:
-            now_dt = datetime.fromtimestamp(scene_ts) if is_original_tt else datetime.now()
-            now_str = now_dt.strftime("%Y年%m月%d日  %H:%M:%S")
-            rt_msg = context_message(CTX_RUNTIME, f"系统当前的准确时间是 {now_str}")
-            if rt_msg:
-                state.append(rt_msg)
 
-        if not is_original_tt and include_system_capabilities:
+        if include_system_capabilities:
             now_playing_text = await build_now_playing_block()
             if now_playing_text:
                 np_msg = context_message(CTX_RUNTIME, now_playing_text)

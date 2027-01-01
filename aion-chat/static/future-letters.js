@@ -656,7 +656,7 @@
     bar.innerHTML = `
       <span class="fl-tt-label">往事节点「${escapeHtml(anchor.source_window_title)}」</span>
       <button type="button" class="fl-btn fl-btn-secondary" data-fl-tt-mode="original">回到原时空</button>
-      <button type="button" class="fl-btn fl-btn-secondary" data-fl-tt-mode="lookback">回望</button>
+      <button type="button" class="fl-btn fl-btn-secondary" data-fl-tt-mode="lookback">望后</button>
     `;
     bar.querySelectorAll('[data-fl-tt-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {

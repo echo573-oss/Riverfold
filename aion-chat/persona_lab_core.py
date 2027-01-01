@@ -231,6 +231,8 @@ _PROVIDER_LAB_POLICY: dict[str, dict[str, Any]] = {
 _VALID_REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _VALID_VERBOSITIES = ("low", "medium", "high")
 _VALID_PERSONA_MODES = ("inherit", "replace", "append")
+_VALID_MEMORY_RECALL_MODES = ("off", "branch_cutoff", "all")
+_VALID_SCENE_TIME_MODES = ("current", "branch_anchor")
 
 # ── 文本协议工具/记忆写入指令拦截正则（测试窗口一律记录并拦截，不执行任何真实副作用） ──
 _INTERCEPT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -553,10 +555,13 @@ def resolve_effective_config(
     overrides: dict[str, Any] | None = None,
     *,
     persona_id: str = "",
+    branch_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """根据正式配置与局部覆盖生成实际生效的配置快照（含被忽略的不支持参数说明）。"""
     formal = sanitize_no_credentials(formal_config or {})
     ov = sanitize_no_credentials(overrides or {})
+    bm = branch_meta if isinstance(branch_meta, dict) else {}
+    tt_meta = bm.get("time_travel") if isinstance(bm.get("time_travel"), dict) else {}
 
     # 1. 模型与接入方式
     model_key = str(ov.get("model_key") or formal.get("model_key") or "").strip()
@@ -662,11 +667,56 @@ def resolve_effective_config(
     elif raw_max_tokens not in (None, ""):
         ignored_unsupported["max_tokens"] = f"当前接入方式（{caps['provider']}）不支持最大输出长度参数"
 
-    # 8. 记忆召回、系统能力与上下文背景设置（默认开启真实长期记忆只读召回，默认关闭系统能力与额外跨窗口聊天背景）
-    include_memory_recall = (
-        bool(ov["include_memory_recall"])
-        if "include_memory_recall" in ov and ov["include_memory_recall"] is not None
-        else True
+    # 8. 场景时间、记忆召回、实时近况、系统能力与跨窗口背景设置（建窗给合理默认值，之后全部允许手动调整）
+    raw_tt_mode = str(ov.get("time_travel_mode") or tt_meta.get("mode") or "").strip().lower()
+    time_travel_mode = raw_tt_mode if raw_tt_mode in ("original", "lookback") else ""
+
+    scene_anchor_ts: float | None = None
+    for raw_anchor in (ov.get("scene_anchor_ts"), tt_meta.get("anchor_ts"), bm.get("source_message_created_at")):
+        if raw_anchor not in (None, ""):
+            try:
+                scene_anchor_ts = float(raw_anchor)
+                break
+            except (TypeError, ValueError):
+                continue
+
+    scene_entered_at: float | None = None
+    for raw_entered in (ov.get("scene_entered_at"), tt_meta.get("entered_at"), bm.get("branched_at")):
+        if raw_entered not in (None, ""):
+            try:
+                scene_entered_at = float(raw_entered)
+                break
+            except (TypeError, ValueError):
+                continue
+
+    has_branch_anchor = scene_anchor_ts is not None
+    default_historical_timeline = has_branch_anchor and time_travel_mode != "lookback"
+
+    raw_scene_time_mode = str(ov.get("scene_time_mode") or "").strip().lower()
+    if raw_scene_time_mode in _VALID_SCENE_TIME_MODES:
+        scene_time_mode = raw_scene_time_mode
+    else:
+        scene_time_mode = "branch_anchor" if default_historical_timeline else "current"
+    if scene_time_mode == "branch_anchor" and not has_branch_anchor:
+        scene_time_mode = "current"
+
+    raw_recall_mode = str(ov.get("memory_recall_mode") or "").strip().lower()
+    if raw_recall_mode in _VALID_MEMORY_RECALL_MODES:
+        memory_recall_mode = raw_recall_mode
+    elif "include_memory_recall" in ov and ov["include_memory_recall"] is not None:
+        memory_recall_mode = "all" if bool(ov["include_memory_recall"]) else "off"
+    else:
+        memory_recall_mode = "branch_cutoff" if default_historical_timeline else "all"
+    if memory_recall_mode == "branch_cutoff" and not has_branch_anchor:
+        memory_recall_mode = "all"
+
+    include_memory_recall = memory_recall_mode != "off"
+    memory_cutoff_ts = scene_anchor_ts if memory_recall_mode == "branch_cutoff" else None
+
+    include_live_context = (
+        bool(ov["include_live_context"])
+        if "include_live_context" in ov and ov["include_live_context"] is not None
+        else (not default_historical_timeline)
     )
     include_cross_messages = (
         bool(ov["include_cross_messages"])
@@ -690,27 +740,8 @@ def resolve_effective_config(
     # 9. 其他额外上下文指令（区分于人设和 Base Instructions）
     extra_instructions = str(ov.get("extra_instructions") or "").strip()
 
-    # 10. 时空旅行窗口级上下文约束（原时空模式强制关闭记忆召回、跨窗口背景与主动搜索）
-    raw_tt_mode = str(ov.get("time_travel_mode") or "").strip().lower()
-    time_travel_mode = raw_tt_mode if raw_tt_mode in ("original", "lookback") else ""
+    # 10. 主动记忆搜索开关（显式关闭时禁用；branch_cutoff 模式下自动按 memory_cutoff_ts 严格截断）
     disable_active_memory_search = bool(ov.get("disable_active_memory_search", False))
-    scene_anchor_ts: float | None = None
-    scene_entered_at: float | None = None
-    if ov.get("scene_anchor_ts") not in (None, ""):
-        try:
-            scene_anchor_ts = float(ov["scene_anchor_ts"])
-        except (TypeError, ValueError):
-            scene_anchor_ts = None
-    if ov.get("scene_entered_at") not in (None, ""):
-        try:
-            scene_entered_at = float(ov["scene_entered_at"])
-        except (TypeError, ValueError):
-            scene_entered_at = None
-    if time_travel_mode == "original":
-        include_memory_recall = False
-        include_cross_messages = False
-        include_system_capabilities = False
-        disable_active_memory_search = True
 
     return {
         "snapshot_version": 1,
@@ -733,11 +764,15 @@ def resolve_effective_config(
         "verbosity": effective_verbosity,
         "temperature": effective_temp,
         "max_tokens": effective_max_tokens,
+        "memory_recall_mode": memory_recall_mode,
+        "memory_cutoff_ts": memory_cutoff_ts,
         "include_memory_recall": include_memory_recall,
+        "include_live_context": include_live_context,
         "include_cross_messages": include_cross_messages,
         "include_system_capabilities": include_system_capabilities,
         "disable_active_memory_search": disable_active_memory_search,
         "time_travel_mode": time_travel_mode,
+        "scene_time_mode": scene_time_mode,
         "scene_anchor_ts": scene_anchor_ts,
         "scene_entered_at": scene_entered_at,
         "context_limit": context_limit,
@@ -857,6 +892,11 @@ def _row_to_window(row: aiosqlite.Row) -> dict[str, Any]:
 
 
 def _row_to_message(row: aiosqlite.Row) -> dict[str, Any]:
+    attachments: list[dict[str, Any]] = []
+    if row["role"] == "system" and row["source"] == "future_letter_sealed" and row["raw_content"]:
+        parsed = _safe_json_loads(row["raw_content"], [])
+        if isinstance(parsed, list):
+            attachments = [item for item in parsed if isinstance(item, dict)]
     return {
         "id": row["id"],
         "window_id": row["window_id"],
@@ -864,6 +904,7 @@ def _row_to_message(row: aiosqlite.Row) -> dict[str, Any]:
         "source": row["source"],
         "content": row["content"],
         "raw_content": row["raw_content"],
+        "attachments": attachments,
         "blocked_tools": _safe_json_loads(row["blocked_tools"], []),
         "recalled_memories": _safe_json_loads(row["recalled_memories"], []),
         "model_key": row["model_key"],
@@ -900,8 +941,13 @@ async def create_lab_window(
     adapter = get_persona_adapter(persona_id)
     formal = adapter.get_formal_config()
     clean_overrides = sanitize_no_credentials(config_overrides or {})
-    snapshot = resolve_effective_config(formal, clean_overrides, persona_id=adapter.persona_id)
     clean_branch_meta = sanitize_no_credentials(branch_meta or {}) if isinstance(branch_meta, dict) else {}
+    snapshot = resolve_effective_config(
+        formal,
+        clean_overrides,
+        persona_id=adapter.persona_id,
+        branch_meta=clean_branch_meta,
+    )
 
     window_id = f"plab_{uuid.uuid4().hex[:12]}"
     now = time.time()
@@ -990,14 +1036,23 @@ async def update_lab_window_config(
     if not window:
         raise KeyError(f"测试窗口不存在: {window_id}")
     adapter = get_persona_adapter(window["persona_id"])
-    # 以窗口已有快照中的正式基线优先，避免外部正式配置变动无提示改变既有实验窗口；
     # 若仅修改部分字段，则合并覆盖项并重新生成实际生效快照。
+    incoming = sanitize_no_credentials(config_overrides or {})
     merged_overrides = {
         **dict(window.get("config_overrides") or {}),
-        **sanitize_no_credentials(config_overrides or {}),
+        **incoming,
     }
+    if "memory_recall_mode" in incoming and incoming["memory_recall_mode"] in _VALID_MEMORY_RECALL_MODES:
+        merged_overrides["include_memory_recall"] = incoming["memory_recall_mode"] != "off"
+    elif "include_memory_recall" in incoming and "memory_recall_mode" not in incoming:
+        merged_overrides.pop("memory_recall_mode", None)
     formal = adapter.get_formal_config()
-    snapshot = resolve_effective_config(formal, merged_overrides, persona_id=window["persona_id"])
+    snapshot = resolve_effective_config(
+        formal,
+        merged_overrides,
+        persona_id=window["persona_id"],
+        branch_meta=window.get("branch_meta") or {},
+    )
     now = time.time()
     async with get_db() as db:
         await db.execute(
@@ -1400,6 +1455,7 @@ def _lab_timeline_for_working_memory(lab_messages: list[dict[str, Any]]) -> list
             "content": m.get("content", ""),
         }
         for m in (lab_messages or ())
+        if m.get("role") in ("user", "assistant")
     ]
 
 
@@ -1496,7 +1552,7 @@ async def _run_readonly_memory_search_followup(
 
     返回 (final_text, search_trace_entries, followup_call_records, was_cancelled)。
     """
-    if snapshot.get("disable_active_memory_search") or snapshot.get("time_travel_mode") == "original":
+    if snapshot.get("disable_active_memory_search"):
         return None, [], [], False
 
     _clean_first, requests = extract_memory_search_requests(first_raw_text, enabled=True)
@@ -1510,11 +1566,26 @@ async def _run_readonly_memory_search_followup(
     if cancel_event.is_set():
         return None, [], [], True
 
+    cutoff_ts: float | None = None
+    if snapshot.get("memory_recall_mode") == "branch_cutoff" and snapshot.get("memory_cutoff_ts") is not None:
+        try:
+            cutoff_ts = float(snapshot["memory_cutoff_ts"])
+        except (TypeError, ValueError):
+            cutoff_ts = None
+    search_now = None
+    if cutoff_ts is not None:
+        from datetime import datetime
+        search_now = datetime.fromtimestamp(cutoff_ts).astimezone()
+
     search_trace_entries: list[dict[str, Any]] = []
     followup_calls: list[dict[str, Any]] = []
     try:
+        search_kwargs: dict[str, Any] = {"study_audience": (actor,)}
+        if cutoff_ts is not None:
+            search_kwargs["max_ts"] = cutoff_ts
+            search_kwargs["now"] = search_now
         results = await _await_with_cancel(
-            search_actor_memories(actor, requests, study_audience=(actor,)),
+            search_actor_memories(actor, requests, **search_kwargs),
             cancel_event=cancel_event,
             timeout=30.0,
         )
@@ -1635,12 +1706,16 @@ async def _run_readonly_memory_search_followup(
         return "".join(parts)
 
     try:
+        cont_kwargs: dict[str, Any] = {"study_audience": (actor,)}
+        if cutoff_ts is not None:
+            cont_kwargs["max_ts"] = cutoff_ts
+            cont_kwargs["now"] = search_now
         final_text = await continue_memory_search(
             actor,
             followup_messages,
             _generate_followup,
             original_question,
-            study_audience=(actor,),
+            **cont_kwargs,
         )
         if cancel_event.is_set():
             return None, search_trace_entries, followup_calls, True
@@ -1911,9 +1986,11 @@ async def regenerate_lab_last_turn_stream(window_id: str) -> AsyncIterator[dict[
     if not msgs:
         raise ValueError("当前测试窗口还没有消息")
 
-    # 删除尾部连续的候选模型回复，保留最后一条用户消息且绝不删除冻结的分支快照消息
+    # 删除尾部连续的候选模型回复，保留最后一条用户消息且绝不删除冻结的分支快照消息或系统轻提示
     to_delete = []
     for m in reversed(msgs):
+        if m.get("role") == "system":
+            continue
         if m["role"] == "assistant" and m.get("source") != "branch_snapshot":
             to_delete.append(m["id"])
         else:
@@ -1947,9 +2024,10 @@ async def reply_pending_lab_turn_stream(window_id: str) -> AsyncIterator[dict[st
     if not window:
         raise KeyError(f"测试窗口不存在: {window_id}")
     msgs = await list_lab_messages(window_id, limit=300)
-    if not msgs or msgs[-1]["role"] != "user":
+    dialogue_msgs = [m for m in msgs if m.get("role") in ("user", "assistant")]
+    if not dialogue_msgs or dialogue_msgs[-1]["role"] != "user":
         raise ValueError("当前测试窗口末尾没有待回答的用户消息")
-    last_user = msgs[-1]
+    last_user = dialogue_msgs[-1]
     async for event in run_lab_turn_stream(
         window_id,
         last_user["content"],

@@ -84,3 +84,20 @@ test('persona-lab.js 提供默认关闭的系统能力开关与状态提示', ()
   assert.match(labSrc, /includeCapabilities\s*=\s*overrides\.include_system_capabilities\s*!==\s*undefined\s*\?\s*!!overrides\.include_system_capabilities\s*:\s*!!snap\.include_system_capabilities/);
   assert.match(labSrc, /snap\.include_system_capabilities\s*\?\s*'含系统能力'\s*:\s*'关闭系统能力'/);
 });
+
+test('persona-lab.js 支持历史分支测试窗、望后模式、分支时间截断记忆配置与寄信轻提示复用', () => {
+  const labSrc = fs.readFileSync(scriptPath, 'utf8');
+  assert.match(labSrc, /历史分支测试窗（独立隔离）/);
+  assert.match(labSrc, /望后模式/);
+  assert.doesNotMatch(labSrc, /回望模式/);
+  assert.match(labSrc, /id="plabCfgRecallMode"/);
+  assert.match(labSrc, /value="branch_cutoff"/);
+  assert.match(labSrc, /id="plabCfgSceneTime"/);
+  assert.match(labSrc, /id="plabCfgLiveContext"/);
+  assert.match(labSrc, /aion:persona-lab-notice/);
+  assert.match(labSrc, /SystemNoticeUI\.renderSystemNoticeContent/);
+  assert.match(labSrc, /plab-system-notice/);
+
+  const flJs = fs.readFileSync(path.join(__dirname, 'static', 'future-letters.js'), 'utf8');
+  assert.match(flJs, /data-fl-tt-mode="lookback">望后<\/button>/);
+});

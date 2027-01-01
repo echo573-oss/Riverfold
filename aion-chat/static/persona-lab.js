@@ -309,16 +309,76 @@
         .join('');
     }
 
+    function resolveRecallMode(snap, overrides) {
+      const ov = overrides || {};
+      const s = snap || {};
+      const raw = ov.memory_recall_mode || s.memory_recall_mode;
+      if (raw === 'off' || raw === 'branch_cutoff' || raw === 'all') return raw;
+      if (ov.include_memory_recall !== undefined) return ov.include_memory_recall ? 'all' : 'off';
+      return s.include_memory_recall === false ? 'off' : 'all';
+    }
+
+    function resolveSceneTimeMode(snap, overrides) {
+      const ov = overrides || {};
+      const s = snap || {};
+      const raw = ov.scene_time_mode || s.scene_time_mode;
+      if (raw === 'current' || raw === 'branch_anchor') return raw;
+      return s.time_travel_mode === 'original' ? 'branch_anchor' : 'current';
+    }
+
+    function parseNoticeAttachments(msg) {
+      if (Array.isArray(msg && msg.attachments) && msg.attachments.length) {
+        return msg.attachments;
+      }
+      if (msg && msg.raw_content) {
+        try {
+          const parsed = JSON.parse(msg.raw_content);
+          if (Array.isArray(parsed)) return parsed;
+        } catch (_) {}
+      }
+      return [];
+    }
+
+    function renderSystemNoticeHtml(msg) {
+      const attachments = parseNoticeAttachments(msg);
+      if (root.SystemNoticeUI && typeof root.SystemNoticeUI.renderSystemNoticeContent === 'function') {
+        return root.SystemNoticeUI.renderSystemNoticeContent(msg.content || '', {
+          attachments,
+          escapeHtml,
+        });
+      }
+      const fl = attachments.find((item) => item && item.type === 'future_letter_sealed');
+      if (fl) {
+        const href = fl.href || '/future-letters';
+        return `<a class="future-letter-sealed-link" href="${escapeHtml(href)}">${escapeHtml(msg.content || '')}</a>`;
+      }
+      return `<span class="system-notice-text">${escapeHtml(msg.content || '')}</span>`;
+    }
+
     function renderHeader() {
       const w = state.activeWindow;
       if (!w) return;
       const snap = w.config_snapshot || {};
+      const hasBranch = !!(w.branch_meta && w.branch_meta.source_message_id);
+      const recallMode = resolveRecallMode(snap);
+      const recallLabel =
+        recallMode === 'off'
+          ? '未开记忆召回'
+          : recallMode === 'branch_cutoff'
+          ? '仅分支前记忆'
+          : '只读真实记忆';
+      const sceneTimeLabel = hasBranch
+        ? resolveSceneTimeMode(snap) === 'branch_anchor'
+          ? '节点历史时间'
+          : '真实当前时间'
+        : '';
       titleEl.textContent = w.title || '测试窗口';
       const bits = [
         state.displayName || w.persona_id,
         snap.model_name || snap.model_key || '',
+        recallLabel,
+        sceneTimeLabel,
         snap.include_system_capabilities ? '含系统能力' : '关闭系统能力',
-        snap.include_memory_recall === false ? '未开记忆召回' : '只读真实记忆',
         snap.include_cross_messages ? '含近期正式背景' : '仅本窗上下文',
       ].filter(Boolean);
       subtitleEl.textContent = bits.join(' · ');
@@ -337,26 +397,32 @@
       const srcTitle = bm.source_window_title || '原私聊';
       const timeStr = formatBranchTime(bm.source_message_created_at);
       const count = Number(bm.snapshot_count || 0);
+      const recallMode = resolveRecallMode(snap);
+      const sceneTimeMode = resolveSceneTimeMode(snap);
+      const isHistoricalTime = sceneTimeMode === 'branch_anchor';
+      const recallNote =
+        recallMode === 'off'
+          ? '已关闭长期记忆召回'
+          : recallMode === 'branch_cutoff'
+          ? '仅召回分支节点前的记忆（不剧透后续）'
+          : '召回全部只读长期记忆';
+      const timeNote = isHistoricalTime ? '节点历史时间' : '真实当前时间';
+      const liveNote = snap.include_live_context === false ? '已屏蔽当下实时近况' : '含当下实时近况';
       const jumpBtn = typeof options.onJumpToFormalSource === 'function'
         ? '<button type="button" class="plab-branch-jump" data-plab-jump-source>查看原聊天</button>'
         : '';
 
       if (tt && tt.mode) {
         const isOriginal = tt.mode === 'original';
-        const modeLabel = isOriginal ? '原时空' : '回望模式';
+        const modeLabel = isOriginal ? '原时空' : '望后模式';
         const anchorDate = tt.anchor_date || (timeStr ? timeStr.slice(0, 10) : '');
         const reflow = tt.reflow || {};
         const isReflowed = reflow.status === 'reflowed' && Array.isArray(reflow.memory_ids) && reflow.memory_ids.length > 0;
         const reflowCount = isReflowed ? reflow.memory_ids.length : 0;
-        const personaNote = snap.persona_mode === 'inherit'
-          ? '当前沿用现有人格配置（可点右上角设置手动覆盖）'
-          : '已使用自定义覆盖人格';
         const noteParts = [
-          isOriginal
-            ? `原时空隔离：已关闭未来记忆召回与当下状态 · ${personaNote}`
-            : `回望模式：保留当前人格与完整只读记忆 · 本窗与正式记忆库隔离`,
+          `${modeLabel}：${recallNote} · ${timeNote} · ${liveNote}（右上角设置可手动调整）`,
         ];
-        if (isOriginal && snap.harness_may_inject_real_date && snap.real_date_warning) {
+        if (isHistoricalTime && snap.harness_may_inject_real_date && snap.real_date_warning) {
           noteParts.push(`注意：${snap.real_date_warning}`);
         }
         const reflowBtns = isReflowed
@@ -381,16 +447,23 @@
       }
 
       const infoBits = [
+        '历史分支测试窗',
         `来自「${srcTitle}」`,
         timeStr,
         count ? `携带 ${count} 条前情` : '',
       ].filter(Boolean);
+      const branchNotes = [
+        `历史前情固定不变；${recallNote} · ${timeNote} · ${liveNote}，本窗口不写入正式记忆。`,
+      ];
+      if (isHistoricalTime && snap.harness_may_inject_real_date && snap.real_date_warning) {
+        branchNotes.push(`注意：${snap.real_date_warning}`);
+      }
       branchBarEl.innerHTML = `
         <div class="plab-branch-bar-main">
           <span class="plab-branch-bar-text">${escapeHtml(infoBits.join(' · '))}</span>
           ${jumpBtn}
         </div>
-        <div class="plab-branch-bar-note">历史前情固定不变；当前长期记忆可能包含分支之后的记忆，本窗口不写入正式记忆。</div>
+        <div class="plab-branch-bar-note">${escapeHtml(branchNotes.join('；'))}</div>
       `;
       branchBarEl.classList.add('is-visible');
     }
@@ -461,6 +534,15 @@
       );
       messagesEl.innerHTML = state.messages
         .map((msg, idx) => {
+          const dividerHtml = idx === lastSnapshotIdx
+            ? '<div class="plab-branch-divider"><span>以上为分支前情快照（固定不变）</span></div>'
+            : '';
+          if (msg.role === 'system') {
+            return `
+              <div class="plab-system-notice" data-plab-msg-id="${escapeHtml(msg.id || '')}">${renderSystemNoticeHtml(msg)}</div>
+              ${dividerHtml}
+            `;
+          }
           const isUser = msg.role !== 'assistant';
           const isSnapshot = msg.source === 'branch_snapshot';
           const sourceLabel = formatSourceLabel(msg.source, state.displayName, msg.role);
@@ -471,9 +553,6 @@
                 ? '<span class="plab-source-badge">历史前情</span>'
                 : '';
           const detailsHtml = buildDetailChipsHtml(msg, idx === lastAssistantIdx && !isSnapshot);
-          const dividerHtml = idx === lastSnapshotIdx
-            ? '<div class="plab-branch-divider"><span>以上为分支前情快照（固定不变）</span></div>'
-            : '';
           return `
             <article class="plab-msg-row ${isUser ? 'is-user' : 'is-assistant'}${isSnapshot ? ' is-snapshot' : ''}" data-plab-msg-id="${escapeHtml(msg.id || '')}">
               <div class="plab-msg-meta">
@@ -574,8 +653,19 @@
 
       const personaMode = overrides.persona_mode || 'inherit';
       const baseMode = overrides.base_instructions_mode || 'inherit';
+      const hasBranchAnchor = !isCreate && !!(
+        (w && w.branch_meta && w.branch_meta.source_message_created_at) ||
+        (snap && snap.scene_anchor_ts != null)
+      );
+      const recallMode = resolveRecallMode(snap, overrides);
+      const sceneTimeMode = resolveSceneTimeMode(snap, overrides);
+      const includeLiveContext =
+        overrides.include_live_context !== undefined
+          ? !!overrides.include_live_context
+          : snap.include_live_context !== undefined
+          ? !!snap.include_live_context
+          : sceneTimeMode !== 'branch_anchor';
       const includeCapabilities = overrides.include_system_capabilities !== undefined ? !!overrides.include_system_capabilities : !!snap.include_system_capabilities;
-      const includeRecall = overrides.include_memory_recall !== undefined ? !!overrides.include_memory_recall : snap.include_memory_recall !== false;
       const includeCross = overrides.include_cross_messages !== undefined ? !!overrides.include_cross_messages : !!snap.include_cross_messages;
       const contextLimit = overrides.context_limit || snap.context_limit || 30;
 
@@ -649,19 +739,38 @@
           <label for="plabCfgExtraRules">额外上下文规则（可选，注入规则通道）</label>
           <textarea id="plabCfgExtraRules" class="plab-textarea" placeholder="区分于人设和 Base Instructions 的临时上下文规则">${escapeHtml(overrides.extra_instructions || '')}</textarea>
         </div>
+        <div class="plab-field">
+          <label for="plabCfgRecallMode">长期记忆召回（只读，绝不回流）</label>
+          <select id="plabCfgRecallMode" class="plab-control">
+            <option value="all"${recallMode === 'all' ? ' selected' : ''}>召回全部长期记忆（只读）</option>
+            ${hasBranchAnchor ? `<option value="branch_cutoff"${recallMode === 'branch_cutoff' ? ' selected' : ''}>仅召回分支节点前的记忆（不剧透后续）</option>` : ''}
+            <option value="off"${recallMode === 'off' ? ' selected' : ''}>不召回长期记忆</option>
+          </select>
+          <div class="plab-field-hint">${hasBranchAnchor ? '选「仅召回分支节点前的记忆」时，只召回结束时间不晚于分支节点的记忆卡，背景记忆的近 3 天同步锚定到分支前 3 天。' : '仅只读检索该人格有权访问的正式记忆，不会写入或修改正式记忆库。'}</div>
+        </div>
+        ${hasBranchAnchor ? `
+        <div class="plab-field">
+          <label for="plabCfgSceneTime">场景时间</label>
+          <select id="plabCfgSceneTime" class="plab-control">
+            <option value="branch_anchor"${sceneTimeMode === 'branch_anchor' ? ' selected' : ''}>节点历史时间（从分支时刻起自然流逝）</option>
+            <option value="current"${sceneTimeMode === 'current' ? ' selected' : ''}>真实当前时间</option>
+          </select>
+          <div class="plab-field-hint">仅影响发给模型的当前时间提示，不影响真实聊天记录与系统时钟。</div>
+        </div>
+        ` : ''}
+        <div class="plab-switch-row">
+          <div class="plab-switch-text">
+            <span>注入当下实时近况与画像</span>
+            <small>包含后置哨兵近期生活与待办、近期想法、微锚点、外部回忆与互动（历史分支与原时空默认关闭，防止时间线穿帮）</small>
+          </div>
+          <input id="plabCfgLiveContext" type="checkbox"${includeLiveContext ? ' checked' : ''}>
+        </div>
         <div class="plab-switch-row">
           <div class="plab-switch-text">
             <span>注入系统能力</span>
             <small>默认关闭：不注入点歌、日程、家居等系统指令及配套状态，减少干扰（开启后仍会被沙盒拦截，不产生真实操作）</small>
           </div>
           <input id="plabCfgCapabilities" type="checkbox"${includeCapabilities ? ' checked' : ''}>
-        </div>
-        <div class="plab-switch-row">
-          <div class="plab-switch-text">
-            <span>只读召回真实长期记忆</span>
-            <small>默认开启：读取该人格有权访问的正式记忆，绝不回流</small>
-          </div>
-          <input id="plabCfgRecall" type="checkbox"${includeRecall ? ' checked' : ''}>
         </div>
         <div class="plab-switch-row">
           <div class="plab-switch-text">
@@ -732,16 +841,23 @@
       submitBtn.addEventListener('click', async () => {
         const caps = findModelCaps(modelSelect.value);
         const supports = (caps && caps.supports) || {};
+        const nextRecallMode = modalBodyEl.querySelector('#plabCfgRecallMode').value || 'all';
+        const sceneTimeEl = modalBodyEl.querySelector('#plabCfgSceneTime');
         const payload = {
           model_key: modelSelect.value,
           persona_mode: personaModeSelect.value,
           persona_text: personaModeSelect.value === 'inherit' ? '' : personaTextArea.value,
           extra_instructions: modalBodyEl.querySelector('#plabCfgExtraRules').value.trim(),
+          memory_recall_mode: nextRecallMode,
+          include_memory_recall: nextRecallMode !== 'off',
+          include_live_context: !!modalBodyEl.querySelector('#plabCfgLiveContext').checked,
           include_system_capabilities: !!modalBodyEl.querySelector('#plabCfgCapabilities').checked,
-          include_memory_recall: !!modalBodyEl.querySelector('#plabCfgRecall').checked,
           include_cross_messages: !!modalBodyEl.querySelector('#plabCfgCross').checked,
           context_limit: Number(modalBodyEl.querySelector('#plabCfgLimit').value) || 30,
         };
+        if (sceneTimeEl) {
+          payload.scene_time_mode = sceneTimeEl.value || 'current';
+        }
         if (supports.reasoning_effort) {
           payload.reasoning_effort = modalBodyEl.querySelector('#plabCfgEffort').value || null;
         }
@@ -1104,7 +1220,7 @@
       } catch (_) {}
       const targetLabels = {
         time_travel: '时空旅行（回到这里）',
-        persona_lab: '人格测试窗口（独立隔离）',
+        persona_lab: '历史分支测试窗（独立隔离）',
         future_letter: '寄往以后 · 待写信机会（重访旧日，不自动调用模型）',
       };
       const preferredTarget = (modalOptions && modalOptions.defaultTarget) || 'persona_lab';
@@ -1154,8 +1270,8 @@
         <div class="plab-field" data-plab-tt-mode-wrap hidden>
           <label for="plabTimeTravelMode">时空模式</label>
           <select id="plabTimeTravelMode" class="plab-control">
-            <option value="original" selected>原时空模式（关闭未来记忆与当下状态，回到那一刻）</option>
-            <option value="lookback">回望模式（保留当前人格与完整记忆，从节点展开新对话）</option>
+            <option value="original" selected>原时空模式（仅召回节点前记忆与节点历史时间，回到那一刻）</option>
+            <option value="lookback">望后模式（保留当前人格与完整记忆，从节点展开新对话）</option>
           </select>
         </div>
         <div class="plab-field-row">
@@ -1173,7 +1289,7 @@
           <input id="plabBranchTitle" class="plab-control" type="text" maxlength="100" placeholder="${escapeHtml(`分支 · ${srcTitle}`)}">
         </div>
         <div class="plab-field-hint" data-plab-branch-hint>${escapeHtml(labBehaviorHint)}</div>
-        <div class="plab-field-hint" data-plab-branch-subhint>默认关闭系统能力与近期正式跨窗口背景、开启只读长期记忆召回；当前记忆库可能包含分支时间点之后的记忆，不等同于完全还原历史记忆状态。</div>
+        <div class="plab-field-hint" data-plab-branch-subhint>默认仅召回分支节点前的记忆、使用节点历史时间、关闭当下实时近况与系统能力（创建后可在实验配置中手动调整）。</div>
       `;
       const footerHtml = `
         <button type="button" class="plab-btn" data-plab-branch-cancel>取消</button>
@@ -1205,7 +1321,7 @@
           titleInputEl.placeholder = isFutureLetter
             ? `重访旧日 · ${srcTitle}`
             : isTimeTravel
-              ? `时空 · ${ttMode === 'original' ? '原时空' : '回望模式'} · ${timeText ? timeText.slice(0, 10) : srcTitle}`
+              ? `时空 · ${ttMode === 'original' ? '原时空' : '望后模式'} · ${timeText ? timeText.slice(0, 10) : srcTitle}`
               : `分支 · ${srcTitle}`;
         }
         if (isTimeTravel && ttMode === 'original' && limitInput && Number(limitInput.value) === defaultLimit) {
@@ -1217,8 +1333,8 @@
             hintEl.textContent = futureLetterBehaviorHint;
           } else if (isTimeTravel) {
             hintEl.textContent = ttMode === 'original'
-              ? '原时空模式：AI 仅可见截至该节点的历史前情与场景时间，关闭未来记忆召回、主动搜索及当下状态；允许在窗内寄「重逢来信」，结束后可按需将重逢摘要回流到正式记忆库。'
-              : '回望模式：从该历史节点开启新对话，保留当前人格与完整只读记忆；聊天原文与正式环境隔离，结束后可按需回流记忆或寄「重逢来信」。';
+              ? '原时空模式：默认仅召回分支节点前的记忆（不剧透后续）、使用节点历史时间并关闭当下实时近况；允许在窗内寄「重逢来信」，结束后可按需回流重逢记忆。'
+              : '望后模式：从该历史节点开启新对话，保留当前人格与完整只读记忆；聊天原文与正式环境隔离，结束后可按需回流记忆或寄「重逢来信」。';
           } else {
             hintEl.textContent = labBehaviorHint;
           }
@@ -1228,13 +1344,16 @@
             const warn = selectedModelObj && selectedModelObj.harness_may_inject_real_date && selectedModelObj.real_date_warning
               ? `；提示：${selectedModelObj.real_date_warning}`
               : '';
-            subhintEl.textContent = `原时空默认沿用当前人格配置（建窗后可在设置中手动覆盖），绝不修改正式记忆库${warn}。`;
+            subhintEl.textContent = `原时空默认沿用当前人格配置，建窗后可在右上角实验配置中手动调整记忆与时间选项，绝不自动写入正式记忆库${warn}。`;
           } else if (isTimeTravel) {
             subhintEl.textContent = '回流记忆使用实际发生时间并标注时空旅行来源，不参与自动日/周/月压缩，支持随时撤销。';
           } else if (isFutureLetter) {
             subhintEl.textContent = '信件封存后进入正式「寄往以后」信箱，不写入正式记忆库。';
           } else {
-            subhintEl.textContent = '默认关闭系统能力与近期正式跨窗口背景、开启只读长期记忆召回；当前记忆库可能包含分支时间点之后的记忆，不等同于完全还原历史记忆状态。';
+            const warn = selectedModelObj && selectedModelObj.harness_may_inject_real_date && selectedModelObj.real_date_warning
+              ? `；提示：${selectedModelObj.real_date_warning}`
+              : '';
+            subhintEl.textContent = `历史分支测试窗默认仅召回分支节点前的记忆、使用节点历史时间并关闭当下实时近况与系统能力，创建后可在实验配置中手动调整${warn}。`;
           }
         }
         if (submitBtn && !submitBtn.disabled) {
@@ -1761,6 +1880,15 @@
           revokeBtn.disabled = false;
         }
       }
+    });
+
+    window.addEventListener('aion:persona-lab-notice', (e) => {
+      const detail = (e && e.detail) || {};
+      if (!detail.window_id || detail.window_id !== state.activeWindowId || !detail.message) return;
+      const incoming = detail.message;
+      if (incoming.id && state.messages.some((m) => m.id === incoming.id)) return;
+      state.messages.push(incoming);
+      renderMessages(true);
     });
 
     const controller = {

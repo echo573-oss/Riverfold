@@ -648,3 +648,94 @@ def topic_applies_to_store(topic: dict, store: str | None) -> bool:
     if scope_mode in ("shared_per_store", "personal"):
         return True
     return scope_mode == checked
+
+
+async def fetch_surfacing_unresolved(
+    db: aiosqlite.Connection,
+    store: str | None,
+    *,
+    opt_cols: Sequence[str] = (),
+    max_ts: float | None = None,
+    excluded_json: str | None = None,
+) -> list[aiosqlite.Row]:
+    """按记忆库作用域读取待跟进（unresolved=1）的活跃记忆，支持可选时间截止点。"""
+    checked = require_store(store)
+    table, scope_sql = store_table_and_scope(checked)
+    opt_sql = (", " + ", ".join(opt_cols)) if opt_cols else ""
+    if checked == "main":
+        select_head = (
+            "id, content, type, created_at, keywords, importance, unresolved, "
+            "source_start_ts, source_end_ts, source_conv, evidence_summary"
+        )
+    else:
+        select_head = (
+            "id, content, scope AS type, created_at, keywords, importance, unresolved, "
+            "source_start_ts, source_end_ts, evidence_summary"
+        )
+    conds = [scope_sql, "unresolved = 1", "COALESCE(archive_state,'active')='active'"]
+    params: list = []
+    if max_ts is not None:
+        conds.append("COALESCE(source_end_ts, source_start_ts, created_at) <= ?")
+        params.append(float(max_ts))
+    if excluded_json is not None:
+        conds.append("id NOT IN (SELECT value FROM json_each(?))")
+        params.append(excluded_json)
+    limit = 10 if max_ts is not None else 2
+    db.row_factory = aiosqlite.Row
+    cur = await db.execute(
+        f"SELECT {select_head}{opt_sql} FROM {table} "
+        f"WHERE {' AND '.join(conds)} "
+        f"ORDER BY created_at DESC LIMIT {limit}",
+        tuple(params),
+    )
+    return list(await cur.fetchall())
+
+
+async def fetch_surfacing_recent(
+    db: aiosqlite.Connection,
+    store: str | None,
+    *,
+    opt_cols: Sequence[str] = (),
+    lower_ts: float,
+    max_ts: float | None = None,
+    excluded_json: str | None = None,
+    limit: int = 16,
+    has_memory_kind: bool = False,
+) -> list[aiosqlite.Row]:
+    """按记忆库作用域读取指定时间窗口内的近期活跃记忆（排除想法卡），支持可选时间截止点。"""
+    checked = require_store(store)
+    table, scope_sql = store_table_and_scope(checked)
+    opt_sql = (", " + ", ".join(opt_cols)) if opt_cols else ""
+    if checked == "main":
+        select_head = (
+            "id, content, type, created_at, source_start_ts, source_end_ts, "
+            "source_conv, evidence_summary"
+        )
+    else:
+        select_head = (
+            "id, content, scope AS type, created_at, source_start_ts, source_end_ts, "
+            "evidence_summary"
+        )
+    conds = [scope_sql, "COALESCE(archive_state,'active')='active'"]
+    params: list = []
+    if checked == "main":
+        conds.append("LOWER(type)!='lan_thought'")
+    elif has_memory_kind:
+        conds.append("COALESCE(memory_kind,'long_term')!='lumi_thought'")
+    conds.append("COALESCE(source_end_ts, source_start_ts, created_at) > ?")
+    params.append(float(lower_ts))
+    if max_ts is not None:
+        conds.append("COALESCE(source_end_ts, source_start_ts, created_at) <= ?")
+        params.append(float(max_ts))
+    if excluded_json is not None:
+        conds.append("id NOT IN (SELECT value FROM json_each(?))")
+        params.append(excluded_json)
+    params.append(max(1, int(limit)))
+    db.row_factory = aiosqlite.Row
+    cur = await db.execute(
+        f"SELECT {select_head}{opt_sql} FROM {table} "
+        f"WHERE {' AND '.join(conds)} "
+        "ORDER BY COALESCE(source_end_ts, source_start_ts, created_at) DESC LIMIT ?",
+        tuple(params),
+    )
+    return list(await cur.fetchall())

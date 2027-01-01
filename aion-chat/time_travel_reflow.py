@@ -354,8 +354,9 @@ async def reflow_time_travel_window(
             raise ValueError(f"不支持的人格类型: {persona_id}")
 
         all_msgs = await list_lab_messages(window_id, limit=500)
-        snapshot_msgs = [m for m in all_msgs if m.get("source") == "branch_snapshot"]
-        new_msgs = [m for m in all_msgs if m.get("source") != "branch_snapshot"]
+        dialogue_msgs = [m for m in all_msgs if m.get("role") in ("user", "assistant")]
+        snapshot_msgs = [m for m in dialogue_msgs if m.get("source") == "branch_snapshot"]
+        new_msgs = [m for m in dialogue_msgs if m.get("source") != "branch_snapshot"]
         if not new_msgs:
             return {
                 "status": "empty",
@@ -399,7 +400,7 @@ async def reflow_time_travel_window(
         ai_name = adapter.get_display_name()
 
         mode = str(tt.get("mode") or "original")
-        mode_label = "原时空" if mode == "original" else "回望"
+        mode_label = "原时空" if mode == "original" else "望后"
         anchor_date = str(tt.get("anchor_date") or "")
         if not anchor_date and tt.get("anchor_ts"):
             anchor_date = datetime.fromtimestamp(float(tt["anchor_ts"])).strftime("%Y-%m-%d")
@@ -483,7 +484,11 @@ async def revoke_time_travel_reflow(window_id: str) -> dict[str, Any]:
         table = "memories" if persona_id == "aion" else "chatroom_memories"
 
         all_msgs = await list_lab_messages(window_id, limit=500)
-        window_msg_ids = [f"lab:{m['id']}" for m in all_msgs if m.get("source") != "branch_snapshot" and m.get("id")]
+        window_msg_ids = [
+            f"lab:{m['id']}"
+            for m in all_msgs
+            if m.get("role") in ("user", "assistant") and m.get("source") != "branch_snapshot" and m.get("id")
+        ]
         existing_reflow = tt.get("reflow") if isinstance(tt.get("reflow"), dict) else {}
         meta_mem_ids = [str(mid).strip() for mid in (existing_reflow.get("memory_ids") or []) if str(mid).strip()]
 

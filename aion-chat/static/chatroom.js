@@ -7923,6 +7923,10 @@ function connectWS() {
         crMessageRevision++;
       }
       if (data.type === 'pong') return;
+      if (data.type === 'persona_lab_notice') {
+        window.dispatchEvent(new CustomEvent('aion:persona-lab-notice', { detail: data }));
+        return;
+      }
 
       if (data.type === 'proactive_companionship_changed') {
         crApplyProactiveCompanionshipStatus(data.data);
