@@ -404,7 +404,7 @@ class TestPersonaLabStage1(unittest.IsolatedAsyncioTestCase):
             [{"role": "system", "content": "人设"}],
             isolated_companion=bool(meta_off.get("_isolated_companion")),
         )
-        self.assertNotIn("所有系统能力", dev_off)
+        self.assertNotIn("持续授权", dev_off)
 
         # 2. 关闭系统能力时，上下文不注入 [系统能力] 块、健康数据与正在播放音乐，但保留人设与准确时间
         aion_adapter = persona_lab_core.get_persona_adapter("aion")
@@ -476,7 +476,7 @@ class TestPersonaLabStage1(unittest.IsolatedAsyncioTestCase):
             [{"role": "system", "content": "人设"}],
             isolated_companion=bool(meta_on.get("_isolated_companion")),
         )
-        self.assertIn("所有系统能力", dev_on)
+        self.assertIn("持续授权你使用【系统能力】中列出的能力", dev_on)
 
         with (
             patch.object(persona_lab_adapters, "build_health_summary", _fake_health),

@@ -131,8 +131,8 @@ class CodexPreExecutionGuardTests(unittest.IsolatedAsyncioTestCase):
         dev_iso, _ = ai_providers._split_codex_chat_messages(
             [{"role": "system", "content": "人设"}], isolated_companion=True,
         )
-        self.assertIn("所有系统能力", dev_full)
-        self.assertNotIn("所有系统能力", dev_iso)
+        self.assertIn("持续授权你使用【系统能力】中列出的能力", dev_full)
+        self.assertNotIn("持续授权", dev_iso)
         self.assertIn("不要调用任何工具", dev_iso)
 
         with tempfile.TemporaryDirectory(dir=r"D:\Temp" if Path(r"D:\Temp").is_dir() else None) as td:
