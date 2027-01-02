@@ -42,7 +42,7 @@ function staticFile(pathname) {
  */
 async function openChat({
   conversations = [], lastConv = null, search = '', models = [{ key: 'test-model', provider: 'openai' }],
-  hold = [], subpage = () => '<main>功能页</main>', labMessages, onSocket = () => {},
+  hold = [], subpage = () => '<main>功能页</main>', labMessages, intercept, onSocket = () => {},
 } = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
@@ -62,6 +62,8 @@ async function openChat({
   await page.routeWebSocket(/\/ws$/, onSocket);
   const isHeld = pathname => hold.some(item => item instanceof RegExp ? item.test(pathname) : item === pathname);
   const respond = (method, pathname, body, params) => {
+    const response = intercept?.(method, pathname, body);
+    if (response != null) return response;
     if (labMessages && pathname.startsWith('/api/persona-lab/')) {
       const win = { id: 'lab1', title: '重逢', persona_id: 'aion', message_count: labMessages.length };
       if (pathname.endsWith('/personas')) return { personas: [], models: [] };
@@ -411,4 +413,47 @@ test('实验窗补读最新页、按 ID 去重，断线期间的普通消息和�
     await link.click();
     assert.ok((await chat.startupFrame()).src.some(url => url.endsWith('/future-letters')));
   } finally { await chat.close(); }
+});
+
+test('正式页面随模型切换档位，保留旧值并区分模型默认和关闭推理', async () => {
+  const models = [
+    {key:'original', provider:'codex_cli', effort_capability:{
+      state:'supported', supported_efforts:['low','max'], configurable_efforts:['low','max'],
+    }},
+    {key:'other', provider:'deepseek', effort_capability:{
+      state:'supported', supported_efforts:['none','high'], configurable_efforts:['none','high'],
+    }},
+  ];
+  const original = {...conv('effort-fixture', 'Test', 'original'), reasoning_effort_explicit:'max'};
+  const chat = await openChat({
+    conversations:[original], lastConv:original.id, models,
+    intercept(method, pathname, body) {
+      if (method === 'PUT' && pathname === '/api/conversations/' + original.id && body.model) original.model = body.model;
+      if (method === 'PUT' && pathname === '/api/settings/siwc_reasoning_effort') {
+        original.reasoning_effort_explicit = body.reasoning_effort;
+        return {ok:true};
+      }
+    },
+  });
+  try {
+    const page = chat.page;
+    const effort = page.locator('#siwcEffortSelect');
+    await page.waitForFunction(() => document.querySelector('#siwcEffortSelect')?.value === 'max');
+    await page.locator('#modelSelect').selectOption('other', {force:true});
+    await page.waitForFunction(() => document.querySelector('#siwcEffortSelect')?.dataset.effortIncompatible === '1');
+    assert.equal(await effort.inputValue(), 'max');
+    assert.equal(await effort.locator('option[value=none]').count(), 1);
+    assert.equal(await effort.locator('option[value=""]').count(), 1);
+    await page.locator('#modelSelect').selectOption('original', {force:true});
+    await page.waitForFunction(() => document.querySelector('#siwcEffortSelect')?.dataset.effortIncompatible === '0');
+    assert.equal(await effort.inputValue(), 'max');
+    await effort.selectOption('', {force:true});
+    await chat.requested('/api/settings/siwc_reasoning_effort');
+    assert.equal(original.reasoning_effort_explicit, '');
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('#siwcEffortSelect option[value=inherit]'));
+    assert.equal(await effort.inputValue(), '');
+  } finally {
+    await chat.close();
+  }
 });

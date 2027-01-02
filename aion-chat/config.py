@@ -145,7 +145,7 @@ def window_effort_explicit(kind, window_id, *, native=False) -> str | None:
     if val is None:
         return None
     clean = str(val).strip().lower()
-    return clean or None
+    return clean
 
 
 def window_effort(kind, window_id, *, native=False):

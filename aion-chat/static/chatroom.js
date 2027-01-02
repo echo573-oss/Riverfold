@@ -6394,6 +6394,13 @@ function crModelEffort(reset = false, room = typeof currentRoom !== 'undefined' 
       const supportedCaps = caps.filter(c => c.state === 'supported');
       if (caps.every(c => c.state === 'unsupported')) {
         combinedCap = caps[0];
+      } else if (caps.some(c => c.state === 'unsupported')) {
+        combinedCap = {
+          state: 'supported',
+          supported_efforts: [],
+          configurable_efforts: [],
+          note: '有模型不支持手动档位，请沿用原有默认或选择模型默认',
+        };
       } else if (supportedCaps.length) {
         let common = [...(supportedCaps[0].supported_efforts || [])];
         for (let i = 1; i < supportedCaps.length; i++) {
@@ -6419,6 +6426,7 @@ function crModelEffort(reset = false, room = typeof currentRoom !== 'undefined' 
       : regularEffortEl.value;
     window.AionEffortUI.renderSelect(regularEffortEl, combinedCap, curVal, {
       allowUnset: true,
+      allowInherit: true,
       unsetLabel: combinedCap.default_effort ? `未设置（默认：${window.AionEffortUI.labelFor(combinedCap.default_effort, combinedCap)}）` : '未设置（上游默认）',
       hintEl: regularHintEl,
     });
@@ -6466,9 +6474,7 @@ function crPopulateSettings(room, cfg = {}) {
   const effortEl = document.getElementById('setReasoningEffort');
   if (effortEl) {
     const hasExplicit = Object.prototype.hasOwnProperty.call(cfg, 'reasoning_effort_explicit');
-    const effort = String(hasExplicit ? (cfg.reasoning_effort_explicit || '') : (cfg.reasoning_effort || room.reasoning_effort || 'medium')).toLowerCase();
-    const validEfforts = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-    const normalizedEffort = validEfforts.includes(effort) ? effort : 'medium';
+    const normalizedEffort = String(hasExplicit ? (cfg.reasoning_effort_explicit ?? 'inherit') : (cfg.reasoning_effort || room.reasoning_effort || 'medium')).toLowerCase();
     if (hasExplicit) {
       effortEl.dataset.windowEffortExplicit = normalizedEffort;
     } else {
@@ -6925,8 +6931,8 @@ async function saveSettings() {
   const nextConnorModel = document.getElementById('setConnorModel')?.value || chatroomConnorModel || 'Codex';
   const effortEl = document.getElementById('setReasoningEffort');
   const initialEffort = effortEl?.dataset.initial;
-  const nextReasoningEffort = document.getElementById('fieldReasoningEffort')?.style.display === 'none'
-    ? '' : effortEl?.value || '';
+  const nextReasoningEffort = effortEl?.disabled || document.getElementById('fieldReasoningEffort')?.style.display === 'none'
+    ? undefined : effortEl?.value;
   const effort = document.getElementById('setAi302Effort');
   const cache = document.getElementById('setFableCache');
   const next302 = {};
@@ -7030,8 +7036,7 @@ async function saveSettings() {
       ['reasoning_effort', nextReasoningEffort, effortEl],
       ['ai302_effort', next302.ai302_effort, effort],
     ]) {
-      const isRegularUnsetChange = field === 'reasoning_effort' && value === '' && initialEffort !== '';
-      if ((!value && !isRegularUnsetChange) || (field === 'reasoning_effort' && value === initialEffort)) continue;
+      if (value === undefined || (field === 'reasoning_effort' && value === initialEffort)) continue;
       const native = field === 'ai302_effort';
       const latestRoom = currentRoom?.id === roomId ? currentRoom : rooms.find(room => room.id === roomId);
       if (latestRoom?.resident_direct) {
@@ -7041,7 +7046,8 @@ async function saveSettings() {
           throw new Error('本窗口线路已变化，请按当前线路重新选择推理强度');
         }
       }
-      const reqBody = { scope: 'room', window_id: roomId, native, reasoning_effort: value };
+      const savedEffort = value === 'inherit' ? null : value;
+      const reqBody = { scope: 'room', window_id: roomId, native, reasoning_effort: savedEffort };
       const response = await fetch('/api/settings/siwc_reasoning_effort', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(reqBody),
@@ -7056,8 +7062,8 @@ async function saveSettings() {
         if (native) input.dataset.windowEffort = value;
         else if (input.dataset.windowEffortExplicit !== undefined) input.dataset.windowEffortExplicit = value;
       }
-      if (result.config) result.config[field] = value;
-      if (result.room) result.room[field] = value;
+      if (result.config) Object.assign(result.config, { [field]: savedEffort, [field + '_explicit']: savedEffort });
+      if (result.room) Object.assign(result.room, { [field]: savedEffort, [field + '_explicit']: savedEffort });
     }
 
     if (!chatOnly) {

@@ -679,6 +679,12 @@ def _apply_openai_usage_meta(meta: dict | None, u: dict | None) -> None:
         cached = u.get("cache_read_input_tokens")
     if cached is not None:
         meta["cached_tokens"] = cached
+    if u.get("prompt_cache_miss_tokens") is not None:
+        meta["uncached_input_tokens"] = u["prompt_cache_miss_tokens"]
+    details = u.get("completion_tokens_details")
+    reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    if reasoning is not None:
+        meta["reasoning_tokens"] = reasoning
     meta["raw"] = u
 
 
@@ -942,8 +948,10 @@ async def _stream_gemini(messages, url, headers, meta, temperature, max_tokens, 
                                             version_recorded = True
                                 if meta is not None and "usageMetadata" in chunk:
                                     u = chunk["usageMetadata"]
-                                    meta["prompt_tokens"] = u.get("promptTokenCount", 0)
-                                    meta["completion_tokens"] = u.get("candidatesTokenCount", 0)
+                                    meta["prompt_tokens"] = u.get("promptTokenCount")
+                                    meta["completion_tokens"] = u.get("candidatesTokenCount")
+                                    meta["cached_tokens"] = u.get("cachedContentTokenCount")
+                                    meta["reasoning_tokens"] = u.get("thoughtsTokenCount")
                                     meta["total_tokens"] = u.get("totalTokenCount", 0)
                                     meta["raw"] = u  # 保留原始 usageMetadata 数据
                                 if diagnostics is not None and isinstance(chunk.get("usageMetadata"), dict):
@@ -1028,10 +1036,7 @@ async def call_aipro(messages: list, model: str, meta: dict | None = None, tempe
                         return
                     if meta is not None and "usage" in chunk and chunk["usage"]:
                         u = chunk["usage"]
-                        meta["prompt_tokens"] = u.get("prompt_tokens", 0)
-                        meta["completion_tokens"] = u.get("completion_tokens", 0)
-                        meta["total_tokens"] = u.get("total_tokens", 0)
-                        meta["raw"] = u
+                        _apply_openai_usage_meta(meta, u)
                     choice = chunk["choices"][0] if chunk.get("choices") else {}
                     normal_stop_seen = normal_stop_seen or choice.get("finish_reason") == "stop"
                     delta = choice.get("delta", {})
@@ -2208,7 +2213,7 @@ def _prepare_acp_images(messages: list, media_roots: tuple[Path, ...]):
 async def call_antigravity_acp(messages: list, model: str, meta: dict | None = None):
     """正文和思考事件分流；原图按现有时间线保留边界随会话续用。"""
     if meta and (meta.get("_effort_validated") or meta.get("_reasoning_effort_unset")):
-        effort = normalize_effort_token(meta.get("reasoning_effort")) or "medium"
+        effort = normalize_effort_token(meta.get("reasoning_effort"))
     else:
         effort = str((meta or {}).get("reasoning_effort") or SETTINGS.get("siwc_reasoning_effort") or "medium").lower()
     media_roots = _cli_media_roots()
@@ -2263,7 +2268,7 @@ async def call_antigravity_acp(messages: list, model: str, meta: dict | None = N
                     if first_text:
                         first_text = False
                         record_generation_params(
-                            actual_sent={"reasoning_effort": effort},
+                            actual_sent={"reasoning_effort": effort} if effort is not None else {},
                             requested={"reasoning_effort": (meta or {}).get("_requested_reasoning_effort", effort)},
                             unsupported=("temperature", "top_p", "max_tokens", "seed"),
                             notes={"reasoning_effort": (meta or {}).get("_effort_note")} if (meta or {}).get("_effort_note") else None,
@@ -2280,9 +2285,11 @@ async def call_antigravity_acp(messages: list, model: str, meta: dict | None = N
                 elif kind == "usage" and isinstance(data, dict) and data:
                     # 实测 AGY ACP 把未命中输入和缓存读取分开回报。日志的输入总数必须包含两者，
                     # 否则缓存命中率会用未命中输入作分母；原始 ACP 字段保留以便排查。
-                    cached_read = _usage_int(data.get("cachedReadTokens"))
+                    cached_read = data.get("cachedReadTokens")
+                    new_input = data.get("inputTokens")
+                    input_total = _usage_int(new_input) + _usage_int(cached_read)
                     _apply_codex_usage_meta(meta, {
-                        **data, "input_tokens": _usage_int(data.get("inputTokens")) + cached_read,
+                        **data, "input_tokens": input_total, "uncached_input_tokens": new_input,
                         "output_tokens": data.get("outputTokens"), "total_tokens": data.get("totalTokens"),
                         "cached_input_tokens": cached_read,
                         "reasoning_output_tokens": data.get("thoughtTokens"),
@@ -2606,7 +2613,7 @@ def _normalize_codex_reasoning_effort(
         cfg={"provider": "codex_cli", "model": model or "gpt-6.3-astra"},
         codex_home=codex_home,
     )
-    if cap["state"] == "supported":
+    if cap["state"] != "unknown":
         supported = cap["supported_efforts"]
         if raw in supported:
             return raw
@@ -2767,15 +2774,15 @@ def _codex_semaphore() -> asyncio.Semaphore:
 def _normalize_codex_app_server_usage(usage: dict | None) -> dict:
     usage = usage or {}
     return {
-        "input_tokens": usage.get("inputTokens", usage.get("input_tokens", 0)),
+        "input_tokens": usage.get("inputTokens", usage.get("input_tokens")),
         "cached_input_tokens": usage.get(
-            "cachedInputTokens", usage.get("cached_input_tokens", 0)
+            "cachedInputTokens", usage.get("cached_input_tokens")
         ),
-        "output_tokens": usage.get("outputTokens", usage.get("output_tokens", 0)),
+        "output_tokens": usage.get("outputTokens", usage.get("output_tokens")),
         "reasoning_output_tokens": usage.get(
-            "reasoningOutputTokens", usage.get("reasoning_output_tokens", 0)
+            "reasoningOutputTokens", usage.get("reasoning_output_tokens")
         ),
-        "total_tokens": usage.get("totalTokens", usage.get("total_tokens", 0)),
+        "total_tokens": usage.get("totalTokens", usage.get("total_tokens")),
     }
 
 
@@ -2796,13 +2803,16 @@ def _apply_codex_usage_meta(meta: dict | None, usage: dict | None) -> None:
     cached_tokens = _usage_int(usage.get("cached_input_tokens"))
     reasoning_tokens = _usage_int(usage.get("reasoning_output_tokens"))
 
-    meta["prompt_tokens"] = input_tokens
-    meta["completion_tokens"] = output_tokens
+    meta["prompt_tokens"] = input_tokens if usage.get("input_tokens") is not None else None
+    meta["completion_tokens"] = output_tokens if usage.get("output_tokens") is not None else None
     meta["total_tokens"] = total_tokens
+    meta["cached_tokens"] = cached_tokens if usage.get("cached_input_tokens") is not None else None
+    meta["reasoning_tokens"] = reasoning_tokens if usage.get("reasoning_output_tokens") is not None else None
+    meta["uncached_input_tokens"] = usage.get("uncached_input_tokens")
 
     raw = dict(usage)
-    raw.setdefault("prompt_tokens", input_tokens)
-    raw.setdefault("completion_tokens", output_tokens)
+    raw.setdefault("prompt_tokens", meta["prompt_tokens"])
+    raw.setdefault("completion_tokens", meta["completion_tokens"])
     raw.setdefault("total_tokens", total_tokens)
 
     if cached_tokens:
@@ -3712,7 +3722,7 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
 
     main_chat = _should_use_persistent_cli_session(meta)
     try:
-        dynamic = main_chat and supports_turn_effort(env.get("CODEX_HOME"), model)
+        dynamic = main_chat and effort_norm is not None and supports_turn_effort(env.get("CODEX_HOME"), model)
         # 支持配置更新的模型固定启动基线，切档只发到本轮，不替换进程或改变线程签名。
         baseline = "low" if dynamic else effort_norm
         cmd = _build_codex_chat_command(
@@ -3755,7 +3765,7 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
             actual_sent_params["reasoning_effort"] = effort_norm
             effort_notes.append("已发送给 Codex App Server（协议未回执上游最终执行档位）")
         else:
-            effort_notes.append("未设置推理档位，未向 Codex 发送覆盖值（按模型默认执行）")
+            effort_notes.append("未向 Codex 发送档位覆盖值（沿用 Codex 自身配置）")
         record_generation_params(
             actual_sent=actual_sent_params,
             requested={"reasoning_effort": requested_effort},
@@ -4336,12 +4346,12 @@ async def call_siwc(messages: list, model: str, meta: dict | None = None,
         raise
 
 
-def _chat_effort_with_source(meta, *, native=False) -> tuple[str | None, bool]:
+def _chat_effort_with_source(meta, *, native=False, cfg=None) -> tuple[str | None, bool]:
     """返回 (effort, is_explicit)，严格区分显式窗口/调用配置与隐式全局默认。"""
     meta = meta or {}
     if meta.get("_reasoning_effort_unset"):
         return None, True
-    if not native and meta.get("reasoning_effort"):
+    if meta.get("reasoning_effort") is not None:
         return normalize_effort_token(meta["reasoning_effort"]), True
     room = meta.get("_room_log") or {}
     room_id = room.get("room_id") or meta.get("_room_id")
@@ -4353,6 +4363,11 @@ def _chat_effort_with_source(meta, *, native=False) -> tuple[str | None, bool]:
         explicit = window_effort_explicit("private", meta["_conv_id"], native=native)
         if explicit is not None:
             return normalize_effort_token(explicit), True
+    if (cfg or {}).get("provider") == "custom_openai":
+        # 自定义线路未覆写时沿用自己的路由设置，而非全局档位。
+        if cfg.get("use_default_reasoning_effort") is False:
+            return normalize_effort_token(cfg.get("reasoning_effort", "high")), True
+        return None, False
     if native:
         return normalize_effort_token(SETTINGS.get("ai302_effort", "high")), False
     return normalize_effort_token(SETTINGS.get("siwc_reasoning_effort")), False
@@ -4397,9 +4412,9 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
         normalized = await _sentinel_describe_images(normalized)
         yield f"{CLI_STATUS_PREFIX}图片处理完成，正在等待模型回复..."
     call_meta = meta if meta is not None else {}
-    if cfg["provider"] in ("codex_cli", "antigravity_cli", "antigravity_acp", "kiro_acp", "vertex", "siwc", "deepseek", "minimax", "302.ai", "custom_openai"):
+    if cfg["provider"] != "codex_sentinel":
         is_native_302 = cfg["provider"] == "302.ai"
-        raw_effort, is_explicit = _chat_effort_with_source(call_meta, native=is_native_302)
+        raw_effort, is_explicit = _chat_effort_with_source(call_meta, native=is_native_302, cfg=cfg)
         effort_check = validate_effort_for_model(model_key, raw_effort, explicit=is_explicit, cfg=cfg)
         if effort_check["error"]:
             yield f"[配置错误] {effort_check['error']}"

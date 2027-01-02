@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
 import ai_providers
 import config
+import database
+from persona_lab_autochat import normalize_auto_chat_config
 import persona_lab_core
 import reasoning_effort
 import system_logs
@@ -195,6 +199,76 @@ class ReasoningEffortGovernanceTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertIsNone(u_missing["reasoning_tokens"])
         self.assertEqual(u_missing["reasoning_tokens_status"], "missing")
+
+    async def test_custom_route_keeps_its_own_effort_and_explicit_unset_is_not_inherited(self):
+        sent = []
+
+        async def transport(**kwargs):
+            sent.append(kwargs["payload"])
+            yield "已回复"
+
+        key = "测试自定义线路"
+        model = {"provider": "custom_openai", "model": "synthetic", "base_url": "http://127.0.0.1:9/v1",
+                 "api_key": "fixture", "use_default_reasoning_effort": False, "reasoning_effort": "max"}
+        with patch.dict(config.MODELS, {key: model}), patch.dict(config.SETTINGS, {
+            "siwc_reasoning_effort": "medium",
+            "window_reasoning_efforts": {"private:fixture": ""},
+        }), patch.object(ai_providers, "_stream_openai_chat_completions", transport):
+            messages = [{"role": "user", "content": "测试"}]
+            for meta in ({}, {"_conv_id": "fixture"}):
+                self.assertEqual(
+                    [c async for c in ai_providers.stream_ai(messages, key, meta, include_device_context=False)],
+                    ["已回复"],
+                )
+        self.assertEqual(sent[0]["reasoning_effort"], "max")
+        self.assertNotIn("reasoning_effort", sent[1])
+
+    def test_autochat_uses_capabilities_for_none_and_rejects_incompatible_effort(self):
+        with patch.object(config, "get_key", return_value="fixture"):
+            options = {"agent_model_key": "DeepSeek V4.1 Flash", "reasoning_effort": "none"}
+            self.assertEqual(normalize_auto_chat_config(options)["reasoning_effort"], "none")
+            with self.assertRaisesRegex(ValueError, "medium"):
+                normalize_auto_chat_config({**options, "reasoning_effort": "medium"})
+
+    async def test_historical_usage_reads_call_log_without_recomputing_total(self):
+        await database.init_db()
+        window = "usage-governance-fixture"
+        async with database.get_db() as db:
+            await db.execute(
+                "INSERT INTO persona_lab_windows (id, persona_id, title, created_at, updated_at) VALUES (?, 'aion', '测试', 1, 1)",
+                (window,),
+            )
+            await db.commit()
+        msg = await persona_lab_core.save_lab_message(
+            window, role="assistant", source="candidate_model", content="回复", reasoning_content="有思考",
+            usage={"total_tokens": 110},
+        )
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            system_logs, "LOG_DB_PATH", Path(folder) / "system_logs.db",
+        ):
+            with closing(sqlite3.connect(Path(folder) / "system_logs.db")) as db, db:
+                db.execute("CREATE TABLE logs (id TEXT PRIMARY KEY, payload TEXT)")
+                db.execute("INSERT INTO logs VALUES (?, ?)", ("real-shape", json.dumps({
+                    "usage": {
+                        "prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 999,
+                        "raw": {"cachedReadTokens": 0, "thoughtTokens": 0},
+                    },
+                })))
+            await persona_lab_core.record_lab_call_log(
+                window, message_id=msg["id"], caller_role="candidate_model", provider="antigravity_acp",
+                model_key="测试", system_log_id="real-shape", usage={"total_tokens": 110}, duration_ms=1,
+                status="ok", error=None,
+            )
+            details = (await persona_lab_core.list_lab_messages(window))[0]["usage"]
+            log = (await persona_lab_core.list_lab_logs(window))[0]["usage"]
+            summary = (await persona_lab_core.get_window_usage_summary(window))["candidate_model"]
+        for usage in (details, log):
+            self.assertEqual(usage["total_tokens"], 110)
+            self.assertEqual((usage["input_tokens"], usage["cached_tokens"], usage["uncached_input_tokens"]), (100, 0, 100))
+            self.assertEqual(usage["reasoning_tokens_status"], "unreliable_merged")
+            self.assertEqual(usage["visible_reply_chars"], 2)
+        self.assertEqual((summary["cache_hit_calls"], summary["cache_hit_rate"]), (0, 0))
+        self.assertEqual(summary["reasoning_tokens_unreliable_calls"], 1)
 
     async def test_settings_effort_endpoint_rejects_invalid_and_supports_unset(self):
         before = dict(config.SETTINGS)

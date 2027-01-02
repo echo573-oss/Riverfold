@@ -1,7 +1,13 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const test = require('node:test');
+const vm = require('node:vm');
 const { chromium } = require(process.env.PLAYWRIGHT_PATH || 'playwright');
+
+test('Android 打包的公共脚本可以解析', () => {
+  const asset = __dirname + '/../AionApp/app/src/main/assets/static/common.js';
+  assert.doesNotThrow(() => new vm.Script(fs.readFileSync(asset, 'utf8'), {filename: asset}));
+});
 
 test('聊天选模时显示 302 五档，切回 SIWC 不覆盖原强度', async () => {
   const browser = await chromium.launch({channel: 'chrome', headless: true});

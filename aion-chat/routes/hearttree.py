@@ -824,6 +824,10 @@ def _source_block(item: dict, tree_owner: str) -> str:
     )
 
 
+class _HeartTreeEffortError(ValueError):
+    pass
+
+
 async def reply_once(owner_id: str, thread_id: str, prompt: list[dict]) -> str:
     """让心树回一句（流式收集）。"""
     config = await get_config(owner_id)
@@ -831,6 +835,8 @@ async def reply_once(owner_id: str, thread_id: str, prompt: list[dict]) -> str:
     usage: dict = {"reasoning_effort": config.get("effort") or DEFAULT_EFFORT}
     with private_model_call():
         async for chunk in stream_ai(prompt, config["model"], usage):
+            if isinstance(chunk, str) and chunk.startswith("[配置错误]"):
+                raise _HeartTreeEffortError(chunk.removeprefix("[配置错误]").strip())
             if isinstance(chunk, str) and not chunk.startswith(CLI_STATUS_PREFIX):
                 full += chunk
     return full.strip()
@@ -1129,6 +1135,8 @@ async def send_endpoint(body: HeartTreeSendRequest):
                     if chunk.startswith(CLI_STATUS_PREFIX):
                         await queue.put({"type": "status", "text": chunk[len(CLI_STATUS_PREFIX):]})
                         continue
+                    if chunk.startswith("[配置错误]"):
+                        raise _HeartTreeEffortError(chunk.removeprefix("[配置错误]").strip())
                     full_text += chunk
                     await queue.put({"type": "chunk", "content": chunk})
             clean_text = full_text.strip()
@@ -1137,6 +1145,10 @@ async def send_endpoint(body: HeartTreeSendRequest):
                 await queue.put({"type": "chunk", "content": clean_text})
             message = await save_message(owner, thread_id, "assistant", clean_text, message_id=assistant_id)
             event = {"type": "assistant_done", "message": message}
+            await queue.put(event)
+            return event
+        except _HeartTreeEffortError as exc:
+            event = {"type": "error", "content": str(exc)}
             await queue.put(event)
             return event
         except Exception:
@@ -1246,6 +1258,8 @@ async def summary_draft_endpoint(body: HeartTreeSummaryDraftRequest):
     draft = ""
     with private_model_call():
         async for chunk in stream_ai(prompt, config["model"], usage):
+            if isinstance(chunk, str) and chunk.startswith("[配置错误]"):
+                raise HTTPException(400, chunk.removeprefix("[配置错误]").strip())
             if isinstance(chunk, str) and not chunk.startswith(CLI_STATUS_PREFIX):
                 draft += chunk
     draft = draft.strip()

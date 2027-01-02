@@ -14,6 +14,24 @@
       .replace(/'/g, '&#39;');
   }
 
+  function usageMetricLines(usage) {
+    const value = key => formatUnknownMetric(usage[key]);
+    const reasoning = usage.reasoning_tokens_status === 'unreliable_merged' || usage.reasoning_tokens_unreliable_calls
+      ? '无法可靠拆分' : '未提供';
+    const measured = usage.reasoning_tokens != null
+      ? String(usage.reasoning_tokens) +
+        ((usage.reasoning_tokens_unreliable_calls || usage.reasoning_tokens_missing_calls) ? '（仅已知调用）' : '')
+      : reasoning;
+    return [
+      '总输入 Token：' + value('input_tokens'),
+      '缓存命中输入 Token：' + value('cached_tokens'),
+      '未命中输入 Token：' + value('uncached_input_tokens'),
+      '总输出 Token：' + value('output_tokens'),
+      '推理 Token：' + measured,
+      '可见回复：' + formatUnknownMetric(usage.visible_reply_chars, ' 字'),
+    ];
+  }
+
   function formatUnknownMetric(value, suffix) {
     if (value === null || value === undefined || Number.isNaN(Number(value))) {
       return '未知';
@@ -501,17 +519,9 @@
         const pid = `usage_${msg.id}`;
         const dur = formatUnknownMetric(usage.duration_ms, 'ms');
         chips.push(`<button type="button" class="plab-detail-chip" data-plab-toggle-panel="${escapeHtml(pid)}">耗时 ${escapeHtml(dur)}</button>`);
-        const cacheLabel = usage.cache_hit === true ? '命中' : usage.cache_hit === false ? '未命中' : '未知';
-        const rStatus = usage.reasoning_tokens_status;
-        const reasoningLabel = rStatus === 'unreliable_merged'
-          ? '无法可靠拆分（上游报 0 但含思考链）'
-          : (usage.reasoning_tokens != null ? String(usage.reasoning_tokens) : '上游未返回');
         const info = [
           `模型：${msg.model_key || '未知'}`,
-          `输入 Token：${formatUnknownMetric(usage.input_tokens)}`,
-          `输出 Token：${formatUnknownMetric(usage.output_tokens)}`,
-          `推理 Token：${reasoningLabel}`,
-          `缓存命中：${cacheLabel}（缓存 Token：${formatUnknownMetric(usage.cached_tokens)}）`,
+          ...usageMetricLines(usage),
           `响应耗时：${dur}`,
         ].join('\n');
         panels.push(`<div class="plab-detail-panel" data-plab-panel="${escapeHtml(pid)}">${escapeHtml(info)}</div>`);
@@ -867,11 +877,12 @@
         const effortSelect = modalBodyEl.querySelector('#plabCfgEffort');
         const effortHint = modalBodyEl.querySelector('[data-cap-hint="reasoning_effort"]');
         if (effortSelect && caps && caps.effort_capability && window.AionEffortUI) {
-          const prevVal = effortSelect.dataset.initialized ? effortSelect.value : (overrides.reasoning_effort || '');
+          const prevVal = effortSelect.dataset.initialized ? effortSelect.value : (overrides.reasoning_effort ?? null);
           effortSelect.dataset.initialized = '1';
           window.AionEffortUI.renderSelect(effortSelect, caps.effort_capability, prevVal, {
             allowUnset: true,
-            unsetLabel: '跟随正式配置 / 模型默认',
+            allowInherit: true,
+            unsetLabel: '模型默认',
             hintEl: effortHint,
           });
         }
@@ -904,7 +915,8 @@
           payload.scene_time_mode = sceneTimeEl.value || 'current';
         }
         if (supports.reasoning_effort) {
-          payload.reasoning_effort = modalBodyEl.querySelector('#plabCfgEffort').value || null;
+          const effortValue = modalBodyEl.querySelector('#plabCfgEffort').value;
+          payload.reasoning_effort = effortValue === 'inherit' ? null : effortValue;
         }
         if (supports.verbosity) {
           payload.verbosity = modalBodyEl.querySelector('#plabCfgVerbosity').value || null;
@@ -981,14 +993,6 @@
         const data = await apiJson(`/windows/${encodeURIComponent(state.activeWindowId)}/logs`);
         const summary = data.usage_summary || {};
         const logs = Array.isArray(data.logs) ? data.logs : [];
-        const formatReasoningSummary = (x) => {
-          if (x.reasoning_tokens != null) {
-            const extra = x.reasoning_tokens_unreliable_calls ? `（另有 ${x.reasoning_tokens_unreliable_calls} 次无法可靠拆分）` : '';
-            return `${x.reasoning_tokens}${extra}`;
-          }
-          if (x.reasoning_tokens_unreliable_calls) return `无法可靠拆分（${x.reasoning_tokens_unreliable_calls} 次）`;
-          return '上游未返回';
-        };
         const formatBucket = (label, b) => {
           const x = b || {};
           return `
@@ -997,7 +1001,8 @@
                 <span>${escapeHtml(label)}</span>
                 <span>共 ${escapeHtml(x.calls || 0)} 次（失败 ${escapeHtml(x.error_calls || 0)}）</span>
               </div>
-              <div>输入 Token：${escapeHtml(formatUnknownMetric(x.input_tokens))} · 输出 Token：${escapeHtml(formatUnknownMetric(x.output_tokens))} · 缓存 Token：${escapeHtml(formatUnknownMetric(x.cached_tokens))} · 推理 Token：${escapeHtml(formatReasoningSummary(x))}</div>
+              <div>${usageMetricLines(x).map(escapeHtml).join(' · ')}</div>
+              <div>缓存 Token 命中率：${escapeHtml(formatUnknownMetric(x.cache_hit_rate, '%'))} · 命中调用：${x.cache_hit_calls == null ? '未提供' : escapeHtml(x.cache_hit_calls + ' / ' + x.cache_known_calls)}</div>
               <div>累计耗时：${escapeHtml(formatUnknownMetric(x.total_duration_ms, 'ms'))}</div>
             </div>
           `;
@@ -1007,16 +1012,13 @@
               .map((entry) => {
                 const roleName = entry.caller_role === 'auto_agent' ? '代聊 Agent' : '候选模型';
                 const u = entry.usage || {};
-                const rText = u.reasoning_tokens_status === 'unreliable_merged'
-                  ? '无法可靠拆分'
-                  : (u.reasoning_tokens != null ? String(u.reasoning_tokens) : '未返回');
                 return `
                   <div class="plab-log-card">
                     <div class="plab-log-head">
                       <span>${escapeHtml(roleName)} · ${escapeHtml(entry.model_key || '未知')}</span>
                       <span>${escapeHtml(entry.status)} · ${escapeHtml(formatUnknownMetric(entry.duration_ms, 'ms'))}</span>
                     </div>
-                    <div>输入 ${escapeHtml(formatUnknownMetric(u.input_tokens))} / 输出 ${escapeHtml(formatUnknownMetric(u.output_tokens))} / 缓存 ${escapeHtml(formatUnknownMetric(u.cached_tokens))} / 推理 ${escapeHtml(rText)}</div>
+                    <div>${usageMetricLines(u).map(escapeHtml).join(' · ')}</div>
                     ${entry.error ? `<div style="color:var(--danger)">${escapeHtml(entry.error)}</div>` : ''}
                   </div>
                 `;

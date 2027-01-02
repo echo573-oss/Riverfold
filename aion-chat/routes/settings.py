@@ -301,7 +301,7 @@ async def get_settings():
         "model_transport_modes": normalize_model_transport_modes(SETTINGS.get("model_transport_modes")),
         "siwc_base_url": get_siwc_base_url(),
         "siwc_usage_url": "https://chatgpt.com/settings/usage",
-        "siwc_reasoning_effort": (SETTINGS.get("siwc_reasoning_effort") or "medium"),
+        "siwc_reasoning_effort": SETTINGS.get("siwc_reasoning_effort", "medium"),
         "codex_verbosity": normalize_codex_verbosity(SETTINGS.get("codex_verbosity")),
         "gemini_key_masked": mask(SETTINGS.get("gemini_key", "")),
         "vertex_key_masked": mask(SETTINGS.get("vertex_key", "")),
@@ -510,7 +510,7 @@ class SiwcEffortUpdate(BaseModel):
     native: bool = False
     scope: Literal["private", "room"] | None = None
     window_id: str | None = Field(None, min_length=1, max_length=200)
-    reasoning_effort: str | None = ""
+    reasoning_effort: str | None = None
     model_key: str | None = None
 
 class CodexVerbosityUpdate(BaseModel):
@@ -552,10 +552,10 @@ async def update_siwc_reasoning_effort(body: SiwcEffortUpdate):
         saved = dict(SETTINGS.get("window_reasoning_efforts") or {})
         prefix = "302:" if body.native else ""
         key = f"{prefix}{body.scope}:{body.window_id}"
-        if effort is None:
+        if body.reasoning_effort is None:
             saved.pop(key, None)
         else:
-            saved[key] = effort
+            saved[key] = effort or ""
         changes = {"window_reasoning_efforts": saved}
     save_settings({**SETTINGS, **changes})
     SETTINGS.update(changes)

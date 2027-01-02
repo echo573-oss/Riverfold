@@ -14,7 +14,7 @@ import time
 import urllib.parse
 import uuid
 from functools import wraps
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 
 from fastapi import APIRouter, HTTPException
@@ -981,6 +981,87 @@ def _normalize_scope(scope: str | None) -> str | None:
     if value not in ("private", "chatroom"):
         raise HTTPException(400, "scope 仅支持 private 或 chatroom")
     return value
+
+
+def read_usage_metrics(meta: dict, *, legacy_provider: str | None = None) -> dict:
+    """读取供应商归一化用量；旧日志仅以原始字段补齐，不把缺失换算成零。"""
+    raw = meta.get("raw")
+    raw = raw if isinstance(raw, dict) else {}
+    prompt_details = raw.get("prompt_tokens_details")
+    completion_details = raw.get("completion_tokens_details")
+
+    def count(*values):
+        return next((n for n in values if type(n) is int and n >= 0), None)
+
+    hit = count(meta.get("cached_tokens"), meta.get("cached_input_tokens"),
+                meta.get("cache_read_input_tokens"), meta.get("prompt_cache_hit_tokens"),
+                prompt_details.get("cached_tokens") if isinstance(prompt_details, dict) else None,
+                raw.get("cached_input_tokens"), raw.get("cachedReadTokens"),
+                raw.get("cache_read_tokens"), raw.get("cachedContentTokenCount"),
+                raw.get("cache_read_input_tokens"), raw.get("prompt_cache_hit_tokens"))
+    total_input = count(meta.get("prompt_tokens"), raw.get("prompt_tokens"), raw.get("promptTokenCount"))
+    if total_input is None and "cache_creation_input_tokens" not in meta:
+        total_input = count(meta.get("input_tokens"), raw.get("input_tokens"))
+    legacy_agy_split = legacy_provider == "antigravity_acp" and "inputTokens" in raw
+    if legacy_agy_split and "cachedReadTokens" not in raw:
+        hit = None  # 历史 AGY 适配会在未返回缓存字段时填 0。
+    if hit is None and (legacy_agy_split or raw.get("uncached_input_tokens") is not None):
+        # 旧总 Token 口径照旧；缺少缓存读取时不能把未命中输入当成总输入。
+        total_input = None
+    total_output = count(meta.get("completion_tokens"), meta.get("output_tokens"),
+                         raw.get("completion_tokens"), raw.get("output_tokens"), raw.get("candidatesTokenCount"))
+    miss = count(meta.get("uncached_input_tokens"), raw.get("prompt_cache_miss_tokens"),
+                 raw.get("inputTokens") if legacy_agy_split else None)
+    if miss is None and hit is not None and total_input is not None and hit <= total_input:
+        miss = total_input - hit
+
+    # 旧版 Codex 归一化会在原字段缺失时补 0；只有细分字段或新归一化字段能证明历史零值。
+    old_codex_reasoning = raw.get("reasoning_output_tokens")
+    if legacy_provider == "codex_cli" and old_codex_reasoning == 0:
+        old_codex_reasoning = None
+    reasoning = count(meta.get("reasoning_tokens"), meta.get("reasoning_output_tokens"),
+                      completion_details.get("reasoning_tokens") if isinstance(completion_details, dict) else None,
+                      raw.get("thoughtTokens"), raw.get("thoughtsTokenCount"), raw.get("thinking_tokens"),
+                      raw.get("reasoningOutputTokens"), old_codex_reasoning)
+    reasoning_status = "missing" if reasoning is None else "measured"
+    if reasoning == 0 and str(meta.get("reasoning_content") or "").strip():
+        reasoning, reasoning_status = None, "unreliable_merged"
+    return {
+        "input_tokens": total_input,
+        "output_tokens": total_output,
+        "total_tokens": count(meta.get("total_tokens"), raw.get("total_tokens"), raw.get("totalTokenCount")),
+        "cached_tokens": hit,
+        "uncached_input_tokens": miss,
+        "cache_hit": hit > 0 if hit is not None else meta.get("cache_hit"),
+        "reasoning_tokens": reasoning,
+        "reasoning_tokens_status": reasoning_status,
+    }
+
+
+def read_logged_usage(log_ids: set[str]) -> dict[str, dict]:
+    """按既有调用 ID 批量读取用量。只读，不为打开历史实验触发日志迁移。"""
+    result = {}
+    pending = set(log_ids)
+    for path, table in ((LOG_DB_PATH, "logs"), (resolve_archive_db_path(log_db_path=LOG_DB_PATH), "log_archive")):
+        if not pending or not path.is_file():
+            continue
+        ids = list(pending)
+        try:
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+                for start in range(0, len(ids), 500):
+                    batch = ids[start:start + 500]
+                    placeholders = ",".join("?" for _ in batch)
+                    for log_id, usage in db.execute(
+                        f"SELECT id, json_extract(payload, '$.usage') FROM {table} WHERE id IN ({placeholders})",
+                        batch,
+                    ):
+                        if usage:
+                            result[log_id] = json.loads(usage)
+                            pending.discard(log_id)
+        except sqlite3.OperationalError:
+            # 日志可能尚未初始化或正在被归档；历史缺数不影响实验窗读取。
+            continue
+    return result
 
 
 def _safe_nonneg_int(value) -> int:

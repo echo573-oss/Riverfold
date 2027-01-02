@@ -293,6 +293,8 @@ class _Session:
             raise _ColdStartModelCatalogError(_COLD_START_CATALOG_ERROR)
         options = result["configOptions"]
         for key, desired in (("model", model), ("thought_level", effort)):
+            if desired is None:
+                continue
             option = next((option for option in options if option["id"] == key), {})
             if option.get("currentValue") != desired:
                 choices = {item.get("value") for item in option.get("options", ()) if isinstance(item, dict)}
@@ -309,7 +311,7 @@ class _Session:
                     raise
                 options = reply["configOptions"]
         selected = {option["id"]: option.get("currentValue") for option in options}
-        if selected.get("model") != model or selected.get("thought_level") != effort:
+        if selected.get("model") != model or (effort is not None and selected.get("thought_level") != effort):
             raise agy.AntigravityError("ACP 未确认所选模型或思考档位")
         while self.session_id not in self.commands:
             await self._read()

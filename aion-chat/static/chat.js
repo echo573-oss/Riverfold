@@ -526,7 +526,7 @@ function renderModelEffort() {
     const explicitKey = native ? 'ai302_effort_explicit' : 'reasoning_effort_explicit';
     const hasExplicitField = !!(conv && Object.prototype.hasOwnProperty.call(conv, explicitKey));
     let targetVal = hasExplicitField
-      ? (conv[explicitKey] || '')
+      ? conv[explicitKey]
       : (native
         ? (conv?.ai302_effort || row.ai302_effort || 'high')
         : (conv?.reasoning_effort || localStorage.getItem('aion_siwc_reasoning_effort') || ''));
@@ -535,7 +535,8 @@ function renderModelEffort() {
       targetVal = '';
     }
     window.AionEffortUI.renderSelect(el, cap, targetVal, {
-      allowUnset: true,
+      allowUnset: !!conv || !native,
+      allowInherit: !!conv,
       unsetLabel: cap.default_effort ? `未设置（默认：${window.AionEffortUI.labelFor(cap.default_effort, cap)}）` : '未设置（上游默认）',
       hintEl: $('siwcEffortHint'),
     });
@@ -571,13 +572,14 @@ async function syncSiwcEffort(el = document.getElementById("siwcEffortSelect")) 
   if (!id) { renderModelEffort(); return; }
   el.disabled = true;
   try {
-    const body = { scope: "private", window_id: id, native, reasoning_effort: v };
+    const savedEffort = v === "inherit" ? null : v;
+    const body = { scope: "private", window_id: id, native, reasoning_effort: savedEffort };
     if (hasCap && row?.key) body.model_key = row.key;
     await api("PUT", "/api/settings/siwc_reasoning_effort", body);
     const conv = conversations.find(c => c.id === id);
     if (conv) {
       conv[native ? 'ai302_effort' : 'reasoning_effort'] = v;
-      if (hasCap) conv[native ? 'ai302_effort_explicit' : 'reasoning_effort_explicit'] = v || null;
+      if (hasCap) conv[native ? 'ai302_effort_explicit' : 'reasoning_effort_explicit'] = savedEffort;
     }
   } catch (err) {
     showToast(err?.message || "推理强度保存失败");

@@ -69,6 +69,25 @@ class HeartTreeTests(unittest.IsolatedAsyncioTestCase):
         rows = await ht.thread_messages("user", tree["id"])
         self.assertEqual([(r["role"], r["content"]) for r in rows], [("user", "只存一次"), ("assistant", "同一个回复")])
 
+    async def test_configuration_error_is_not_saved_as_hearttree_reply(self):
+        tree = await ht.create_thread("user", "配置错误回归")
+        request = ht.HeartTreeSendRequest(
+            thread_id=tree["id"], content="保留这条用户消息", request_id=uuid.uuid4(),
+            include_history=False, include_summary=False,
+        )
+
+        async def invalid_config(*_args):
+            yield "[配置错误] 请重选推理档位"
+
+        with patch.object(ht, "stream_ai", invalid_config):
+            response = await ht.send_endpoint(request)
+            chunks = [piece async for piece in response.body_iterator]
+        events = [json.loads(piece.removeprefix("data: ")) for piece in chunks]
+        self.assertIn({"type": "error", "content": "请重选推理档位"}, events)
+        self.assertFalse(any(event["type"] in ("chunk", "assistant_done") for event in events))
+        messages = await ht.thread_messages("user", tree["id"])
+        self.assertEqual([(m["role"], m["content"]) for m in messages], [("user", "保留这条用户消息")])
+
     async def test_private_visit_stays_out_of_api_events_logs_and_memories(self):
         secret = "PRIVATE_HEARTTREE_TEST_" + uuid.uuid4().hex
         @system_logs.logged_ai_call("test-private-hearttree")

@@ -649,7 +649,8 @@ def resolve_effective_config(
             eff_res = validate_effort_for_model(model_key, inherited, explicit=False)
             effective_effort = eff_res["effective_effort"]
     elif has_explicit_override:
-        ignored_unsupported["reasoning_effort"] = f"当前接入方式（{caps['provider']}）不支持推理强度设置"
+        effort_warning = validate_effort_for_model(model_key, raw_effort)["error"] or ""
+        ignored_unsupported["reasoning_effort"] = effort_warning
 
     # 5. Verbosity（仅 Codex）
     raw_verbosity = ov.get("verbosity")
@@ -845,94 +846,19 @@ def intercept_lab_tool_commands(
 
 
 # ── Usage 标准化（绝不用 0 替代未知数据） ──
-def _opt_int(value: Any) -> int | None:
-    if value is None or value == "":
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
+def extract_lab_usage(
+    meta: dict[str, Any] | None, *, duration_ms: int | None = None,
+    visible_reply_chars: int | None = None,
+) -> dict[str, Any]:
+    from system_logs import read_usage_metrics
 
-
-def extract_lab_usage(meta: dict[str, Any] | None, *, duration_ms: int | None = None) -> dict[str, Any]:
-    """从 ai_providers 回填的 meta 提取标准化用量；区分真实零值、字段缺失与无法可靠拆分。"""
     m = meta or {}
-    raw = m.get("raw") if isinstance(m.get("raw"), dict) else {}
-    prompt_details = raw.get("prompt_tokens_details") if isinstance(raw.get("prompt_tokens_details"), dict) else {}
-    completion_details = raw.get("completion_tokens_details") if isinstance(raw.get("completion_tokens_details"), dict) else {}
-
-    prompt_tokens = _opt_int(
-        m.get("prompt_tokens")
-        if m.get("prompt_tokens") is not None
-        else m.get("input_tokens")
-    )
-    completion_tokens = _opt_int(
-        m.get("completion_tokens")
-        if m.get("completion_tokens") is not None
-        else m.get("output_tokens")
-    )
-    total_tokens = _opt_int(m.get("total_tokens"))
-    if total_tokens is None and prompt_tokens is not None and completion_tokens is not None:
-        total_tokens = prompt_tokens + completion_tokens
-
-    cached_tokens = None
-    for candidate in (
-        m.get("cached_tokens"),
-        m.get("cached_input_tokens"),
-        m.get("cache_read_input_tokens"),
-        m.get("prompt_cache_hit_tokens"),
-        raw.get("cached_input_tokens"),
-        raw.get("cachedReadTokens"),
-        raw.get("cache_read_tokens"),
-        prompt_details.get("cached_tokens"),
-    ):
-        val = _opt_int(candidate)
-        if val is not None:
-            cached_tokens = val
-            break
-    cache_hit: bool | None = None
-    if cached_tokens is not None:
-        cache_hit = cached_tokens > 0
-    elif isinstance(m.get("cache_hit"), bool):
-        cache_hit = m["cache_hit"]
-
-    # 推理 Token 三态：measured（实测值，含真实零值）、unreliable_merged（报 0 但存在非空思考文本，无法可靠拆分）、missing（字段缺失）
-    raw_reasoning_val = None
-    for candidate in (
-        m.get("reasoning_tokens"),
-        m.get("reasoning_output_tokens"),
-        raw.get("reasoning_output_tokens"),
-        raw.get("reasoningOutputTokens"),
-        raw.get("thinking_tokens"),
-        raw.get("thoughtTokens"),
-        completion_details.get("reasoning_tokens"),
-    ):
-        val = _opt_int(candidate)
-        if val is not None:
-            raw_reasoning_val = val
-            break
-
-    has_reasoning_text = bool(str(m.get("reasoning_content") or "").strip())
-    if raw_reasoning_val is None:
-        reasoning_tokens = None
-        reasoning_tokens_status = "missing"
-    elif raw_reasoning_val == 0 and has_reasoning_text:
-        reasoning_tokens = None
-        reasoning_tokens_status = "unreliable_merged"
-    else:
-        reasoning_tokens = raw_reasoning_val
-        reasoning_tokens_status = "measured"
-
+    usage = read_usage_metrics(m)
+    if usage["total_tokens"] is None and usage["input_tokens"] is not None and usage["output_tokens"] is not None:
+        usage["total_tokens"] = usage["input_tokens"] + usage["output_tokens"]
     return {
-        "input_tokens": prompt_tokens,
-        "output_tokens": completion_tokens,
-        "total_tokens": total_tokens,
-        "cached_tokens": cached_tokens,
-        "cache_hit": cache_hit,
-        "reasoning_tokens": reasoning_tokens,
-        "reasoning_tokens_status": reasoning_tokens_status,
-        "duration_ms": duration_ms,
-        "system_log_id": m.get("system_log_id"),
+        **usage, "duration_ms": duration_ms, "system_log_id": m.get("system_log_id"),
+        "visible_reply_chars": visible_reply_chars,
     }
 
 
@@ -1222,9 +1148,35 @@ async def list_lab_messages(window_id: str, *, offset: int | None = None, limit:
             (window_id, limit, max(0, int(offset or 0))),
         )
         rows = await cur.fetchall()
-    if offset is None:
-        rows.reverse()
-    return [_row_to_message(r) for r in rows]
+        if offset is None:
+            rows.reverse()
+        # 在窗口消息的权限范围内，按消息 ID 一次取齐对应调用。
+        messages = [_row_to_message(r) for r in rows]
+        older = [m for m in messages if m["role"] == "assistant" and
+                 "visible_reply_chars" not in (m.get("usage") or {})]
+        if older:
+            placeholders = ",".join("?" for _ in older)
+            cur = await db.execute(
+                f"SELECT * FROM persona_lab_logs WHERE window_id = ? AND message_id IN ({placeholders})",
+                (window_id, *(m["id"] for m in older)),
+            )
+            call_rows = await cur.fetchall()
+    if older:
+        calls = [_row_to_log(row) for row in call_rows]
+        await _hydrate_lab_log_usage(calls, {m["id"]: m for m in older})
+        by_message: dict[str, list[dict]] = {}
+        for call in calls:
+            by_message.setdefault(call["message_id"], []).append(call["usage"])
+        for msg in older:
+            use = dict(msg["usage"] or {})
+            if usages := by_message.get(msg["id"]):
+                historic_total = use.get("total_tokens")
+                use.update(_merge_lab_usages(usages))
+                if historic_total is not None:
+                    use["total_tokens"] = historic_total
+            use["visible_reply_chars"] = _lab_visible_chars(msg["content"])
+            msg["usage"] = use
+    return messages
 
 
 async def save_lab_message(
@@ -1392,64 +1344,108 @@ async def record_lab_call_log(
     }
 
 
+def _lab_visible_chars(text: str) -> int:
+    return 0 if text == "（模型仅输出了被拦截的工具请求，已阻止执行）" else len(text)
+
+
+async def _hydrate_lab_log_usage(logs: list[dict], messages: dict[str, dict]) -> None:
+    from system_logs import read_logged_usage, read_usage_metrics
+
+    older = [entry for entry in logs if "visible_reply_chars" not in (entry.get("usage") or {})]
+    raw = await asyncio.to_thread(read_logged_usage, {
+        entry["system_log_id"] for entry in older if entry["system_log_id"]
+    }) if older else {}
+    for entry in older:
+        usage = dict(entry.get("usage") or {})
+        historic = raw.get(entry["system_log_id"])
+        message = messages.get(entry["message_id"]) or {}
+        if historic:
+            normalized = read_usage_metrics(
+                {**historic, "reasoning_content": message.get("reasoning_content")},
+                legacy_provider=entry["provider"],
+            )
+            # 不改写既有总 Token 口径，也不拿其他回合补这个回合的空值。
+            for key, value in normalized.items():
+                if usage.get(key) is None:
+                    usage[key] = value
+            if entry["provider"] == "antigravity_acp" and normalized["input_tokens"] is None and normalized["uncached_input_tokens"] is not None:
+                usage.update(input_tokens=None, cached_tokens=None, cache_hit=None)
+            if normalized["reasoning_tokens_status"] != "missing":
+                usage.update(reasoning_tokens=normalized["reasoning_tokens"],
+                             reasoning_tokens_status=normalized["reasoning_tokens_status"])
+            elif entry["provider"] == "codex_cli" and usage.get("reasoning_tokens") == 0:
+                usage.update(reasoning_tokens=None, reasoning_tokens_status="missing")
+        if "reasoning_tokens_status" not in usage:
+            usage["reasoning_tokens_status"] = "measured" if usage.get("reasoning_tokens") is not None else "missing"
+        if usage.get("uncached_input_tokens") is None:
+            usage["uncached_input_tokens"] = read_usage_metrics(usage)["uncached_input_tokens"]
+        entry["usage"] = usage
+
+
 async def list_lab_logs(window_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
     limit = max(1, min(300, int(limit)))
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
             """
-            SELECT * FROM persona_lab_logs
-            WHERE window_id = ?
-            ORDER BY created_at DESC, rowid DESC
+            SELECT l.*, m.reasoning_content AS message_reasoning_content,
+                CASE WHEN l.id = (
+                    SELECT terminal.id FROM persona_lab_logs terminal
+                    WHERE terminal.window_id = l.window_id AND terminal.message_id = l.message_id
+                        AND terminal.status = 'ok'
+                    ORDER BY terminal.created_at DESC, terminal.rowid DESC LIMIT 1
+                ) THEN length(m.content) END AS visible_chars,
+                m.content = '（模型仅输出了被拦截的工具请求，已阻止执行）' AS only_tool_notice
+            FROM persona_lab_logs l LEFT JOIN persona_lab_messages m
+                ON m.id = l.message_id AND m.window_id = l.window_id
+            WHERE l.window_id = ?
+            ORDER BY l.created_at DESC, l.rowid DESC
             LIMIT ?
             """,
             (window_id, limit),
         )
         rows = await cur.fetchall()
-    return [_row_to_log(r) for r in rows]
+    logs = [_row_to_log(r) for r in rows]
+    await _hydrate_lab_log_usage(logs, {
+        r["message_id"]: {"reasoning_content": r["message_reasoning_content"]} for r in rows if r["message_id"]
+    })
+    for entry, row in zip(logs, rows, strict=True):
+        if "visible_reply_chars" not in entry["usage"] and row["visible_chars"] is not None:
+            entry["usage"]["visible_reply_chars"] = 0 if row["only_tool_notice"] else row["visible_chars"]
+    return logs
 
 
 async def get_window_usage_summary(window_id: str) -> dict[str, Any]:
-    """按 caller_role（candidate_model / auto_agent）分别汇总用量；无数据时为 None 而非 0。"""
+    """沿用最近 300 条调用口径；只在可配对的样本上计算缓存命中率。"""
     logs = await list_lab_logs(window_id, limit=300)
     buckets: dict[str, dict[str, Any]] = {}
     for role in ("candidate_model", "auto_agent"):
         role_logs = [entry for entry in logs if entry["caller_role"] == role]
-        in_vals = [entry["usage"]["input_tokens"] for entry in role_logs if isinstance(entry.get("usage"), dict) and entry["usage"].get("input_tokens") is not None]
-        out_vals = [entry["usage"]["output_tokens"] for entry in role_logs if isinstance(entry.get("usage"), dict) and entry["usage"].get("output_tokens") is not None]
-        cache_vals = [entry["usage"]["cached_tokens"] for entry in role_logs if isinstance(entry.get("usage"), dict) and entry["usage"].get("cached_tokens") is not None]
-        measured_reasoning_vals = [
-            entry["usage"]["reasoning_tokens"]
-            for entry in role_logs
-            if isinstance(entry.get("usage"), dict)
-            and entry["usage"].get("reasoning_tokens") is not None
-            and entry["usage"].get("reasoning_tokens_status", "measured") == "measured"
+        usages = [entry["usage"] or {} for entry in role_logs]
+        measurable_cache = [
+            u for u in usages if u.get("input_tokens") is not None
+            and u.get("cached_tokens") is not None and u["cached_tokens"] <= u["input_tokens"]
         ]
-        reasoning_unreliable_calls = sum(
-            1
-            for entry in role_logs
-            if isinstance(entry.get("usage"), dict)
-            and entry["usage"].get("reasoning_tokens_status") == "unreliable_merged"
-        )
-        reasoning_missing_calls = sum(
-            1
-            for entry in role_logs
-            if isinstance(entry.get("usage"), dict)
-            and entry["usage"].get("reasoning_tokens_status") == "missing"
-        )
-        dur_vals = [entry["duration_ms"] for entry in role_logs if entry.get("duration_ms") is not None]
+        cache_input = sum(u["input_tokens"] for u in measurable_cache)
+        count_hits = sum(u.get("cache_hit") is True for u in usages)
+        count_known = sum(type(u.get("cache_hit")) is bool for u in usages)
+        measured = [u for u in usages if u.get("reasoning_tokens_status") == "measured"]
         buckets[role] = {
             "calls": len(role_logs),
             "error_calls": sum(1 for entry in role_logs if entry["status"] == "error"),
             "cancelled_calls": sum(1 for entry in role_logs if entry["status"] == "cancelled"),
-            "input_tokens": sum(in_vals) if in_vals else None,
-            "output_tokens": sum(out_vals) if out_vals else None,
-            "cached_tokens": sum(cache_vals) if cache_vals else None,
-            "reasoning_tokens": sum(measured_reasoning_vals) if measured_reasoning_vals else None,
-            "reasoning_tokens_measured_calls": len(measured_reasoning_vals),
-            "reasoning_tokens_unreliable_calls": reasoning_unreliable_calls,
-            "reasoning_tokens_missing_calls": reasoning_missing_calls,
-            "total_duration_ms": sum(dur_vals) if dur_vals else None,
+            **{key: _sum_known(usages, key) for key in (
+                "input_tokens", "output_tokens", "cached_tokens", "uncached_input_tokens", "visible_reply_chars"
+            )},
+            "cache_hit_calls": count_hits if count_known else None,
+            "cache_known_calls": count_known,
+            "cache_hit_rate": round(100 * sum(u["cached_tokens"] for u in measurable_cache) / cache_input, 2)
+                if cache_input else None,
+            "reasoning_tokens": _sum_known(measured, "reasoning_tokens"),
+            "reasoning_tokens_measured_calls": len(measured),
+            "reasoning_tokens_unreliable_calls": sum(u.get("reasoning_tokens_status") == "unreliable_merged" for u in usages),
+            "reasoning_tokens_missing_calls": sum(u.get("reasoning_tokens_status", "missing") == "missing" for u in usages),
+            "total_duration_ms": _sum_known(role_logs, "duration_ms"),
         }
     return buckets
 
@@ -1515,9 +1511,9 @@ def _build_provider_call_args(
     if not snapshot.get("include_system_capabilities", False):
         # 关闭系统能力时切换为隔离陪伴开发指令，避免 Codex 提示模型已授权使用【系统能力】块
         meta["_isolated_companion"] = True
+    if snapshot.get("effort_warning"):
+        raise ValueError(str(snapshot["effort_warning"]))
     if supports["reasoning_effort"]:
-        if snapshot.get("effort_warning"):
-            raise ValueError(str(snapshot["effort_warning"]))
         if snapshot.get("reasoning_effort"):
             meta["reasoning_effort"] = snapshot["reasoning_effort"]
         else:
@@ -1553,40 +1549,38 @@ def _lab_timeline_for_working_memory(lab_messages: list[dict[str, Any]]) -> list
     ]
 
 
+def _sum_known(entries: list[dict], key: str) -> int | None:
+    vals = [item[key] for item in entries if item.get(key) is not None]
+    return sum(vals) if vals else None
+
+
 def _merge_lab_usages(usages: list[dict[str, Any]]) -> dict[str, Any]:
-    """合并同一对话回合内（首轮 + 主动搜索补充回复）的用量用于消息展示；未提供的指标保持 None。"""
+    """合并同一对话回合内的用量；无法得到完整推理数时不伪造合计。"""
     valid = [u for u in usages if isinstance(u, dict)]
     if not valid:
-        return extract_lab_usage(None, duration_ms=None)
+        return extract_lab_usage(None)
     if len(valid) == 1:
         return dict(valid[0])
 
-    def _sum_opt(key: str) -> int | None:
-        vals = [u[key] for u in valid if u.get(key) is not None]
-        return sum(vals) if vals else None
-
-    in_tok = _sum_opt("input_tokens")
-    out_tok = _sum_opt("output_tokens")
-    tot_tok = _sum_opt("total_tokens")
-    if tot_tok is None and in_tok is not None and out_tok is not None:
-        tot_tok = in_tok + out_tok
-    cached_tok = _sum_opt("cached_tokens")
-    cache_hit: bool | None = None
-    if cached_tok is not None:
-        cache_hit = cached_tok > 0
-    elif any(u.get("cache_hit") is True for u in valid):
-        cache_hit = True
-    elif any(u.get("cache_hit") is False for u in valid):
-        cache_hit = False
-    dur_ms = _sum_opt("duration_ms")
-    log_ids = [str(u["system_log_id"]) for u in valid if u.get("system_log_id")]
+    totals = {k: _sum_known(valid, k) for k in (
+        "input_tokens", "output_tokens", "total_tokens", "cached_tokens", "duration_ms"
+    )}
+    if totals["total_tokens"] is None and totals["input_tokens"] is not None and totals["output_tokens"] is not None:
+        totals["total_tokens"] = totals["input_tokens"] + totals["output_tokens"]
+    hits = [u.get("cache_hit") for u in valid if u.get("cache_hit") is not None]
+    statuses = [u.get("reasoning_tokens_status") for u in valid]
+    reasoning_status = "measured" if all(s == "measured" for s in statuses) else (
+        "unreliable_merged" if "unreliable_merged" in statuses else "missing"
+    )
+    log_ids = [u["system_log_id"] for u in valid if u.get("system_log_id")]
     return {
-        "input_tokens": in_tok,
-        "output_tokens": out_tok,
-        "total_tokens": tot_tok,
-        "cached_tokens": cached_tok,
-        "cache_hit": cache_hit,
-        "duration_ms": dur_ms,
+        **totals,
+        "cache_hit": any(hits) if hits else None,
+        "uncached_input_tokens": _sum_known(valid, "uncached_input_tokens")
+            if all(u.get("uncached_input_tokens") is not None for u in valid) else None,
+        "reasoning_tokens": _sum_known(valid, "reasoning_tokens") if reasoning_status == "measured" else None,
+        "reasoning_tokens_status": reasoning_status,
+        "visible_reply_chars": _sum_known(valid, "visible_reply_chars"),
         "system_log_id": log_ids[-1] if log_ids else None,
         "call_count": len(valid),
     }
@@ -1755,6 +1749,9 @@ async def _run_readonly_memory_search_followup(
                 "output_tokens",
                 "total_tokens",
                 "cached_tokens",
+                "cached_input_tokens",
+                "uncached_input_tokens",
+                "reasoning_tokens",
                 "cache_read_input_tokens",
                 "prompt_cache_hit_tokens",
                 "cache_hit",
@@ -2002,6 +1999,16 @@ async def run_lab_turn_stream(
         visible_text, blocked_tools = intercept_lab_tool_commands(
             raw_full, allow_future_letter=is_time_travel
         )
+        chars = len(visible_text) if status == "ok" else None
+        combined_usage["visible_reply_chars"] = chars
+        # 二次回复取代首轮可见正文；调用行只给实际呈现的回复计字符。
+        for call in followup_calls:
+            call["usage"]["visible_reply_chars"] = 0 if call["status"] == "ok" else None
+        if followup_calls and status == "ok" and followup_text is not None:
+            first_usage["visible_reply_chars"] = 0
+            followup_calls[-1]["usage"]["visible_reply_chars"] = chars
+        else:
+            first_usage["visible_reply_chars"] = chars
         # 时空旅行窗口放行 AI 主动发起的「重逢来信」（后台独立写信，不写入正式记忆库）
         if status == "ok" and is_time_travel:
             letter_req = next(

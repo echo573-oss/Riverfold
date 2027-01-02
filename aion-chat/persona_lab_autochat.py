@@ -109,11 +109,12 @@ def normalize_auto_chat_config(
     max_rounds = max(1, min(50, max_rounds))
 
     supports = caps["supports"]
-    reasoning_effort = None
-    if supports["reasoning_effort"] and cfg.get("reasoning_effort"):
-        val = str(cfg["reasoning_effort"]).strip().lower()
-        if val in ("low", "medium", "high", "xhigh", "max"):
-            reasoning_effort = val
+    from reasoning_effort import validate_effort_for_model
+
+    effort = validate_effort_for_model(caps["model_key"], cfg.get("reasoning_effort"))
+    if effort["error"]:
+        raise ValueError(effort["error"])
+    reasoning_effort = effort["effective_effort"]
 
     temperature = None
     if supports["temperature"] and cfg.get("temperature") not in (None, ""):
@@ -263,6 +264,8 @@ async def _generate_agent_utterance(
         call_meta["_ephemeral_session"] = True
     if auto_config.get("reasoning_effort"):
         call_meta["reasoning_effort"] = auto_config["reasoning_effort"]
+    elif "reasoning_effort" in auto_config:
+        call_meta["_reasoning_effort_unset"] = True
 
     started = time.monotonic()
     parts: list[str] = []
@@ -306,7 +309,7 @@ async def _generate_agent_utterance(
         status = "error"
         error_text = "代聊 Agent 未返回有效内容"
 
-    usage = extract_lab_usage(call_meta, duration_ms=duration_ms)
+    usage = extract_lab_usage(call_meta, duration_ms=duration_ms, visible_reply_chars=len(text) if status == "ok" else None)
     await record_lab_call_log(
         window["id"],
         message_id=None,

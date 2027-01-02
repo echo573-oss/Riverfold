@@ -433,11 +433,12 @@ def validate_effort_for_model(
         }
 
     if state == "unsupported":
+        note = cap.get("note") or "当前模型不支持推理强度设置"
         return {
             "requested_effort": requested,
             "effective_effort": None,
-            "error": None,
-            "note": cap.get("note") or "当前模型不支持推理强度设置，未发送该参数",
+            "error": f"{note}（已保留原档位「{requested}」，可切回原模型或清除设置）" if explicit else None,
+            "note": None if explicit else note,
             "capability": cap,
         }
 
