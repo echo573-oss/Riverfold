@@ -6384,6 +6384,45 @@ function crModelEffort(reset = false, room = typeof currentRoom !== 'undefined' 
     if (effort?.dataset.initial) effort.value = effort.dataset.initial;
   }
   regular.style.display = native && !mixed ? 'none' : '';
+  const regularEffortEl = document.getElementById('setReasoningEffort');
+  const regularHintEl = document.getElementById('hintReasoningEffort');
+  const nonNativeRows = rows.filter(m => m && m.provider !== '302.ai' && m.effort_capability);
+  if (regularEffortEl && nonNativeRows.length && typeof window !== 'undefined' && window.AionEffortUI && regular.style.display !== 'none') {
+    const caps = nonNativeRows.map(m => m.effort_capability);
+    let combinedCap = caps[0];
+    if (caps.length > 1) {
+      const supportedCaps = caps.filter(c => c.state === 'supported');
+      if (caps.every(c => c.state === 'unsupported')) {
+        combinedCap = caps[0];
+      } else if (supportedCaps.length) {
+        let common = [...(supportedCaps[0].supported_efforts || [])];
+        for (let i = 1; i < supportedCaps.length; i++) {
+          const set = new Set(supportedCaps[i].supported_efforts || []);
+          common = common.filter(v => set.has(v));
+        }
+        const hasUnknown = caps.some(c => c.state === 'unknown');
+        combinedCap = {
+          state: 'supported',
+          supported_efforts: common,
+          configurable_efforts: common,
+          default_effort: supportedCaps[0].default_effort,
+          allow_unset: true,
+          labels: supportedCaps[0].labels || {},
+          note: hasUnknown ? '多模型共用档位，仅展示已知模型的交集档位（能力未知线路以上游为准）' : (common.length ? '多模型共用档位，已取各模型支持交集' : '当前所选多个模型无共同支持的推理档位，建议选择「未设置」'),
+        };
+      } else {
+        combinedCap = caps.find(c => c.state === 'unknown') || caps[0];
+      }
+    }
+    const curVal = regularEffortEl.dataset.windowEffortExplicit !== undefined
+      ? regularEffortEl.dataset.windowEffortExplicit
+      : regularEffortEl.value;
+    window.AionEffortUI.renderSelect(regularEffortEl, combinedCap, curVal, {
+      allowUnset: true,
+      unsetLabel: combinedCap.default_effort ? `未设置（默认：${window.AionEffortUI.labelFor(combinedCap.default_effort, combinedCap)}）` : '未设置（上游默认）',
+      hintEl: regularHintEl,
+    });
+  }
   const wasNative = field.style.display !== 'none';
   field.style.display = native ? '' : 'none';
   const cache = document.getElementById('setFableCache');
@@ -6426,8 +6465,16 @@ function crPopulateSettings(room, cfg = {}) {
   document.getElementById('setConnorModel').innerHTML = renderModelOptions(chatroomConnorModel);
   const effortEl = document.getElementById('setReasoningEffort');
   if (effortEl) {
-    const effort = String(cfg.reasoning_effort || room.reasoning_effort || 'medium').toLowerCase();
-    effortEl.value = effortEl.dataset.initial = ['low', 'medium', 'high', 'xhigh'].includes(effort) ? effort : 'medium';
+    const hasExplicit = Object.prototype.hasOwnProperty.call(cfg, 'reasoning_effort_explicit');
+    const effort = String(hasExplicit ? (cfg.reasoning_effort_explicit || '') : (cfg.reasoning_effort || room.reasoning_effort || 'medium')).toLowerCase();
+    const validEfforts = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+    const normalizedEffort = validEfforts.includes(effort) ? effort : 'medium';
+    if (hasExplicit) {
+      effortEl.dataset.windowEffortExplicit = normalizedEffort;
+    } else {
+      delete effortEl.dataset.windowEffortExplicit;
+    }
+    effortEl.value = effortEl.dataset.initial = normalizedEffort;
   }
   const verbosityEl = document.getElementById('setCodexVerbosity');
   if (verbosityEl) {
@@ -6983,7 +7030,8 @@ async function saveSettings() {
       ['reasoning_effort', nextReasoningEffort, effortEl],
       ['ai302_effort', next302.ai302_effort, effort],
     ]) {
-      if (!value || (field === 'reasoning_effort' && value === initialEffort)) continue;
+      const isRegularUnsetChange = field === 'reasoning_effort' && value === '' && initialEffort !== '';
+      if ((!value && !isRegularUnsetChange) || (field === 'reasoning_effort' && value === initialEffort)) continue;
       const native = field === 'ai302_effort';
       const latestRoom = currentRoom?.id === roomId ? currentRoom : rooms.find(room => room.id === roomId);
       if (latestRoom?.resident_direct) {
@@ -6993,14 +7041,20 @@ async function saveSettings() {
           throw new Error('本窗口线路已变化，请按当前线路重新选择推理强度');
         }
       }
+      const reqBody = { scope: 'room', window_id: roomId, native, reasoning_effort: value };
       const response = await fetch('/api/settings/siwc_reasoning_effort', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scope: 'room', window_id: roomId, native, reasoning_effort: value }),
+        body: JSON.stringify(reqBody),
       });
-      if (!response.ok) throw new Error('推理强度未保存');
+      if (!response.ok) {
+        let errDetail = '推理强度未保存';
+        try { const errJson = await response.json(); if (errJson?.detail) errDetail = errJson.detail; } catch (_) {}
+        throw new Error(errDetail);
+      }
       if (currentRoom?.id === roomId && input?.dataset) {
         input.dataset.initial = value;
         if (native) input.dataset.windowEffort = value;
+        else if (input.dataset.windowEffortExplicit !== undefined) input.dataset.windowEffortExplicit = value;
       }
       if (result.config) result.config[field] = value;
       if (result.room) result.room[field] = value;

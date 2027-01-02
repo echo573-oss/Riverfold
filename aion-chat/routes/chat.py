@@ -20,7 +20,7 @@ from database import get_db
 from private_messages import insert_private_message, update_private_message, delete_private_message
 from private_reply import prepare_private_reply
 from sync_events import attach_sync_seq
-from config import window_effort
+from config import window_effort, window_effort_explicit
 from ws import manager
 from memory_observability import RecallTrace
 import native_working_memory
@@ -873,7 +873,9 @@ def _conversation_dict(row) -> dict:
     data = dict(row)
     data["model"] = resolve_model_key(data.get("model"))
     data["reasoning_effort"] = window_effort("private", data["id"])
+    data["reasoning_effort_explicit"] = window_effort_explicit("private", data["id"])
     data["ai302_effort"] = window_effort("private", data["id"], native=True)
+    data["ai302_effort_explicit"] = window_effort_explicit("private", data["id"], native=True)
     raw_group = data.get("include_group_messages")
     include_group = True if raw_group is None else bool(raw_group)
     data["include_group_messages"] = include_group
@@ -1502,6 +1504,7 @@ async def create_conversation(body: ConvCreate):
     conv = {
         "id": conv_id,
         "reasoning_effort": window_effort("private", conv_id),
+        "reasoning_effort_explicit": window_effort_explicit("private", conv_id),
         "title": body.title,
         "model": model,
         "include_group_messages": include_group_messages,

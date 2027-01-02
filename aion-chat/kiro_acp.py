@@ -230,14 +230,16 @@ class _Session:
         if effort is None:
             return None
         option = _configuration(self.configuration, "effortLevel")
-        effective_effort = effort
-        if model == "kimi-k3" and not _choice_available(option, effort):
-            # 共用选择器有四档；Kimi 只有低、高、最大三档。
-            effective_effort = {"medium": "high", "xhigh": "max"}.get(effort, effort)
-        if not _choice_available(option, effective_effort):
-            raise AcpProtocolError(f"Kiro 的 {model} 不支持推理强度 {effort}，未发送聊天内容")
-        await self._set_choice("effortLevel", effective_effort, "推理强度")
-        return effective_effort
+        if not _choice_available(option, effort):
+            choices = [
+                str(item.get("value") or "").strip()
+                for item in (option.get("options") or ())
+                if isinstance(item, dict) and item.get("value")
+            ]
+            avail = f"，当前可用：{'、'.join(choices)}" if choices else ""
+            raise AcpProtocolError(f"Kiro 的 {model} 不支持推理强度 {effort}{avail}，未发送聊天内容")
+        await self._set_choice("effortLevel", effort, "推理强度")
+        return effort
 
     async def reply(self, prompt, image_paths=()):
         blocks = [{"type": "text", "text": prompt}]

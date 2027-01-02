@@ -4083,13 +4083,15 @@ def _apply_config_update(cfg: dict, body: ConfigUpdate, *, include_models: bool 
 # ══════════════════════════════════════════════════
 
 def _public_chatroom_config(cfg: dict, room_id: str = "") -> dict:
-    from config import window_effort
+    from config import window_effort, window_effort_explicit
     from config import load_worldbook, SETTINGS, normalize_codex_verbosity
     wb = load_worldbook()
     return {
         **cfg,
         "reasoning_effort": window_effort("room", room_id),
+        "reasoning_effort_explicit": window_effort_explicit("room", room_id),
         "ai302_effort": window_effort("room", room_id, native=True),
+        "ai302_effort_explicit": window_effort_explicit("room", room_id, native=True),
         "codex_verbosity": normalize_codex_verbosity(SETTINGS.get("codex_verbosity")),
         "connor_online": None,
         "ai_name": wb.get("ai_name", "AI"),

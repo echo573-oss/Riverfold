@@ -90,7 +90,7 @@ _PROVIDER_LAB_POLICY: dict[str, dict[str, Any]] = {
         "supports": {
             "base_instructions": False,
             "verbosity": False,
-            "reasoning_effort": False,
+            "reasoning_effort": True,
             "temperature": False,
             "max_tokens": False,
         },
@@ -518,8 +518,9 @@ def get_model_lab_capabilities(model_key: str) -> dict[str, Any]:
             },
         }
     supports = dict(policy["supports"])
-    if provider == "custom_openai" and cfg.get("use_default_reasoning_effort") is True:
-        supports["reasoning_effort"] = False
+    from reasoning_effort import get_model_effort_capability
+    effort_capability = get_model_effort_capability(resolved, cfg=cfg)
+    supports["reasoning_effort"] = effort_capability["state"] != "unsupported"
     harness_may_inject_real_date = provider in _HARNESS_REAL_DATE_PROVIDERS
     return {
         "model_key": resolved,
@@ -537,6 +538,7 @@ def get_model_lab_capabilities(model_key: str) -> dict[str, Any]:
             else ""
         ),
         "supports": supports,
+        "effort_capability": effort_capability,
     }
 
 
@@ -622,13 +624,31 @@ def resolve_effective_config(
         base_instructions_mode = "unsupported"
         effective_base_instructions = None
 
-    # 4. 推理强度
+    # 4. 推理强度（区分未设置 / 关闭推理 none / 具体档位；绝不对显式不兼容值静默改写）
+    from reasoning_effort import normalize_effort_token, validate_effort_for_model
+
     raw_effort = ov.get("reasoning_effort")
+    has_explicit_override = raw_effort is not None and str(raw_effort).strip() != ""
     effective_effort: str | None = None
+    effort_warning: str = ""
     if supports["reasoning_effort"]:
-        candidate_effort = str(raw_effort or formal.get("reasoning_effort") or SETTINGS.get("siwc_reasoning_effort") or "medium").strip().lower()
-        effective_effort = candidate_effort if candidate_effort in _VALID_REASONING_EFFORTS else "medium"
-    elif raw_effort not in (None, ""):
+        if has_explicit_override:
+            eff_res = validate_effort_for_model(model_key, raw_effort, explicit=True)
+            if eff_res["error"]:
+                # 保留历史/显式配置原值，记录不兼容提示，在发送时显式拦截而非静默改写
+                effective_effort = normalize_effort_token(raw_effort)
+                effort_warning = eff_res["error"]
+            else:
+                effective_effort = eff_res["effective_effort"]
+        elif raw_effort == "":
+            # 显式清空：表示未设置（走模型/上游默认）
+            effective_effort = None
+        else:
+            # 未覆写时继承正式配置或全局默认（隐式来源：若不适用于目标模型则按模型默认处理，不强行塞入不兼容值）
+            inherited = formal.get("reasoning_effort") or SETTINGS.get("siwc_reasoning_effort")
+            eff_res = validate_effort_for_model(model_key, inherited, explicit=False)
+            effective_effort = eff_res["effective_effort"]
+    elif has_explicit_override:
         ignored_unsupported["reasoning_effort"] = f"当前接入方式（{caps['provider']}）不支持推理强度设置"
 
     # 5. Verbosity（仅 Codex）
@@ -757,6 +777,8 @@ def resolve_effective_config(
         "harness_may_inject_real_date": bool(caps.get("harness_may_inject_real_date", False)),
         "real_date_warning": str(caps.get("real_date_warning") or ""),
         "supports": supports,
+        "effort_capability": caps.get("effort_capability"),
+        "effort_warning": effort_warning,
         "persona_mode": persona_mode,
         "persona_text": effective_persona,
         "base_instructions_mode": base_instructions_mode,
@@ -833,8 +855,12 @@ def _opt_int(value: Any) -> int | None:
 
 
 def extract_lab_usage(meta: dict[str, Any] | None, *, duration_ms: int | None = None) -> dict[str, Any]:
-    """从 ai_providers 回填的 meta 提取标准化用量；Provider 未提供时严格保留 None。"""
+    """从 ai_providers 回填的 meta 提取标准化用量；区分真实零值、字段缺失与无法可靠拆分。"""
     m = meta or {}
+    raw = m.get("raw") if isinstance(m.get("raw"), dict) else {}
+    prompt_details = raw.get("prompt_tokens_details") if isinstance(raw.get("prompt_tokens_details"), dict) else {}
+    completion_details = raw.get("completion_tokens_details") if isinstance(raw.get("completion_tokens_details"), dict) else {}
+
     prompt_tokens = _opt_int(
         m.get("prompt_tokens")
         if m.get("prompt_tokens") is not None
@@ -849,20 +875,53 @@ def extract_lab_usage(meta: dict[str, Any] | None, *, duration_ms: int | None = 
     if total_tokens is None and prompt_tokens is not None and completion_tokens is not None:
         total_tokens = prompt_tokens + completion_tokens
 
-    cached_tokens = _opt_int(
-        m.get("cached_tokens")
-        if m.get("cached_tokens") is not None
-        else (
-            m.get("cache_read_input_tokens")
-            if m.get("cache_read_input_tokens") is not None
-            else m.get("prompt_cache_hit_tokens")
-        )
-    )
+    cached_tokens = None
+    for candidate in (
+        m.get("cached_tokens"),
+        m.get("cached_input_tokens"),
+        m.get("cache_read_input_tokens"),
+        m.get("prompt_cache_hit_tokens"),
+        raw.get("cached_input_tokens"),
+        raw.get("cachedReadTokens"),
+        raw.get("cache_read_tokens"),
+        prompt_details.get("cached_tokens"),
+    ):
+        val = _opt_int(candidate)
+        if val is not None:
+            cached_tokens = val
+            break
     cache_hit: bool | None = None
     if cached_tokens is not None:
         cache_hit = cached_tokens > 0
     elif isinstance(m.get("cache_hit"), bool):
         cache_hit = m["cache_hit"]
+
+    # 推理 Token 三态：measured（实测值，含真实零值）、unreliable_merged（报 0 但存在非空思考文本，无法可靠拆分）、missing（字段缺失）
+    raw_reasoning_val = None
+    for candidate in (
+        m.get("reasoning_tokens"),
+        m.get("reasoning_output_tokens"),
+        raw.get("reasoning_output_tokens"),
+        raw.get("reasoningOutputTokens"),
+        raw.get("thinking_tokens"),
+        raw.get("thoughtTokens"),
+        completion_details.get("reasoning_tokens"),
+    ):
+        val = _opt_int(candidate)
+        if val is not None:
+            raw_reasoning_val = val
+            break
+
+    has_reasoning_text = bool(str(m.get("reasoning_content") or "").strip())
+    if raw_reasoning_val is None:
+        reasoning_tokens = None
+        reasoning_tokens_status = "missing"
+    elif raw_reasoning_val == 0 and has_reasoning_text:
+        reasoning_tokens = None
+        reasoning_tokens_status = "unreliable_merged"
+    else:
+        reasoning_tokens = raw_reasoning_val
+        reasoning_tokens_status = "measured"
 
     return {
         "input_tokens": prompt_tokens,
@@ -870,6 +929,8 @@ def extract_lab_usage(meta: dict[str, Any] | None, *, duration_ms: int | None = 
         "total_tokens": total_tokens,
         "cached_tokens": cached_tokens,
         "cache_hit": cache_hit,
+        "reasoning_tokens": reasoning_tokens,
+        "reasoning_tokens_status": reasoning_tokens_status,
         "duration_ms": duration_ms,
         "system_log_id": m.get("system_log_id"),
     }
@@ -1357,6 +1418,25 @@ async def get_window_usage_summary(window_id: str) -> dict[str, Any]:
         in_vals = [entry["usage"]["input_tokens"] for entry in role_logs if isinstance(entry.get("usage"), dict) and entry["usage"].get("input_tokens") is not None]
         out_vals = [entry["usage"]["output_tokens"] for entry in role_logs if isinstance(entry.get("usage"), dict) and entry["usage"].get("output_tokens") is not None]
         cache_vals = [entry["usage"]["cached_tokens"] for entry in role_logs if isinstance(entry.get("usage"), dict) and entry["usage"].get("cached_tokens") is not None]
+        measured_reasoning_vals = [
+            entry["usage"]["reasoning_tokens"]
+            for entry in role_logs
+            if isinstance(entry.get("usage"), dict)
+            and entry["usage"].get("reasoning_tokens") is not None
+            and entry["usage"].get("reasoning_tokens_status", "measured") == "measured"
+        ]
+        reasoning_unreliable_calls = sum(
+            1
+            for entry in role_logs
+            if isinstance(entry.get("usage"), dict)
+            and entry["usage"].get("reasoning_tokens_status") == "unreliable_merged"
+        )
+        reasoning_missing_calls = sum(
+            1
+            for entry in role_logs
+            if isinstance(entry.get("usage"), dict)
+            and entry["usage"].get("reasoning_tokens_status") == "missing"
+        )
         dur_vals = [entry["duration_ms"] for entry in role_logs if entry.get("duration_ms") is not None]
         buckets[role] = {
             "calls": len(role_logs),
@@ -1365,6 +1445,10 @@ async def get_window_usage_summary(window_id: str) -> dict[str, Any]:
             "input_tokens": sum(in_vals) if in_vals else None,
             "output_tokens": sum(out_vals) if out_vals else None,
             "cached_tokens": sum(cache_vals) if cache_vals else None,
+            "reasoning_tokens": sum(measured_reasoning_vals) if measured_reasoning_vals else None,
+            "reasoning_tokens_measured_calls": len(measured_reasoning_vals),
+            "reasoning_tokens_unreliable_calls": reasoning_unreliable_calls,
+            "reasoning_tokens_missing_calls": reasoning_missing_calls,
             "total_duration_ms": sum(dur_vals) if dur_vals else None,
         }
     return buckets
@@ -1431,8 +1515,14 @@ def _build_provider_call_args(
     if not snapshot.get("include_system_capabilities", False):
         # 关闭系统能力时切换为隔离陪伴开发指令，避免 Codex 提示模型已授权使用【系统能力】块
         meta["_isolated_companion"] = True
-    if supports["reasoning_effort"] and snapshot.get("reasoning_effort"):
-        meta["reasoning_effort"] = snapshot["reasoning_effort"]
+    if supports["reasoning_effort"]:
+        if snapshot.get("effort_warning"):
+            raise ValueError(str(snapshot["effort_warning"]))
+        if snapshot.get("reasoning_effort"):
+            meta["reasoning_effort"] = snapshot["reasoning_effort"]
+        else:
+            # 显式留空表示未设置（走上游默认），不让下游回退读取全局 siwc_reasoning_effort
+            meta["_reasoning_effort_unset"] = True
     if supports["verbosity"] and snapshot.get("verbosity"):
         meta["model_verbosity"] = snapshot["verbosity"]
     if (

@@ -520,16 +520,38 @@ function renderModelEffort() {
   const native = row?.provider === '302.ai';
   $('fableCacheField').hidden = !row?.fable_cache;
   if (row?.fable_cache) $('fableCache').value = row.fable_cache;
-  el.querySelector('[value="max"]').hidden = !native;
   const conv = currentConvId && conversations.find(c => c.id === currentConvId);
-  el.value = native ? conv?.ai302_effort || row.ai302_effort || 'high' : conv?.reasoning_effort || localStorage.getItem('aion_siwc_reasoning_effort') || 'medium';
+  const cap = row?.effort_capability;
+  if (cap && typeof window !== 'undefined' && window.AionEffortUI) {
+    const explicitKey = native ? 'ai302_effort_explicit' : 'reasoning_effort_explicit';
+    const hasExplicitField = !!(conv && Object.prototype.hasOwnProperty.call(conv, explicitKey));
+    let targetVal = hasExplicitField
+      ? (conv[explicitKey] || '')
+      : (native
+        ? (conv?.ai302_effort || row.ai302_effort || 'high')
+        : (conv?.reasoning_effort || localStorage.getItem('aion_siwc_reasoning_effort') || ''));
+    // 未单独配置窗口档位时，不把全局旧默认值误判成窗口不兼容，改展示“未设置（默认）”
+    if (!hasExplicitField && !conv && cap.state === 'supported' && targetVal && !cap.supported_efforts?.includes(targetVal)) {
+      targetVal = '';
+    }
+    window.AionEffortUI.renderSelect(el, cap, targetVal, {
+      allowUnset: true,
+      unsetLabel: cap.default_effort ? `未设置（默认：${window.AionEffortUI.labelFor(cap.default_effort, cap)}）` : '未设置（上游默认）',
+      hintEl: $('siwcEffortHint'),
+    });
+    return;
+  }
+  const maxOpt = el.querySelector('[value="max"]');
+  if (maxOpt) maxOpt.hidden = !native;
+  el.value = native ? conv?.ai302_effort || row?.ai302_effort || 'high' : conv?.reasoning_effort || localStorage.getItem('aion_siwc_reasoning_effort') || 'medium';
   if (!el.value || (!native && el.value === 'max')) el.value = 'medium';
 }
 
 async function syncSiwcEffort(el = document.getElementById("siwcEffortSelect")) {
   if (!el) return;
-  const v = el.value || "medium";
   const row = models.find(m => m.key === $("modelSelect").value);
+  const hasCap = !!row?.effort_capability;
+  const v = el.id === 'fableCache' ? (el.value || "5m") : (hasCap ? String(el.value || "") : (el.value || "medium"));
   const native = row?.provider === '302.ai';
   if (native && (el.id === 'fableCache' || !currentConvId)) {
     el.disabled = true;
@@ -537,8 +559,8 @@ async function syncSiwcEffort(el = document.getElementById("siwcEffortSelect")) 
       const key = el.id === 'fableCache' ? 'fable_cache' : 'ai302_effort';
       await api("PUT", "/api/settings", { [key]: v });
       row[key] = v;
-    } catch {
-      showToast("模型选项保存失败");
+    } catch (err) {
+      showToast(err?.message || "模型选项保存失败");
     } finally {
       el.disabled = false;
       renderModelEffort();
@@ -549,11 +571,16 @@ async function syncSiwcEffort(el = document.getElementById("siwcEffortSelect")) 
   if (!id) { renderModelEffort(); return; }
   el.disabled = true;
   try {
-    await api("PUT", "/api/settings/siwc_reasoning_effort", { scope: "private", window_id: id, native, reasoning_effort: v });
+    const body = { scope: "private", window_id: id, native, reasoning_effort: v };
+    if (hasCap && row?.key) body.model_key = row.key;
+    await api("PUT", "/api/settings/siwc_reasoning_effort", body);
     const conv = conversations.find(c => c.id === id);
-    if (conv) conv[native ? 'ai302_effort' : 'reasoning_effort'] = v;
-  } catch {
-    showToast("推理强度保存失败");
+    if (conv) {
+      conv[native ? 'ai302_effort' : 'reasoning_effort'] = v;
+      if (hasCap) conv[native ? 'ai302_effort_explicit' : 'reasoning_effort_explicit'] = v || null;
+    }
+  } catch (err) {
+    showToast(err?.message || "推理强度保存失败");
   } finally {
     el.disabled = false;
     renderModelEffort();

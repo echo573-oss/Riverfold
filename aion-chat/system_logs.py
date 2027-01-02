@@ -266,13 +266,15 @@ def emit_turn_tool_record(record: dict, *, log_id: str | None = None) -> dict:
 def build_generation_params(
     *,
     actual_sent: dict | None = None,
+    requested: dict | None = None,
     unsupported: set[str] | tuple[str, ...] = (),
     unavailable: set[str] | tuple[str, ...] = (),
     field_aliases: dict[str, str] | None = None,
     notes: dict[str, str] | None = None,
 ) -> dict:
-    """构造实际发送给模型的生成参数记录，严格区分已发送/未发送/不支持/无法获取。"""
+    """构造实际发送给模型的生成参数记录，严格区分请求值、实际发送值与不支持/未发送。"""
     sent_clean = sanitize_log_value(dict(actual_sent or {}))
+    requested_clean = sanitize_log_value(dict(requested or {})) if requested else {}
     unsupported_set = set(unsupported or ())
     unavailable_set = set(unavailable or ())
     aliases = dict(field_aliases or {})
@@ -296,6 +298,8 @@ def build_generation_params(
             used_wire_keys.add(std_key)
         else:
             item = {"status": "not_sent", "value": None}
+        if std_key in requested_clean:
+            item["requested"] = requested_clean[std_key]
         if std_key in notes_map and notes_map[std_key]:
             item["note"] = str(notes_map[std_key])
         fields[std_key] = item
@@ -303,14 +307,21 @@ def build_generation_params(
     for extra_key, extra_val in sent_clean.items():
         if extra_key in used_wire_keys or extra_key in fields:
             continue
-        fields[extra_key] = {"status": "sent", "value": extra_val}
+        extra_item = {"status": "sent", "value": extra_val}
+        if extra_key in requested_clean:
+            extra_item["requested"] = requested_clean[extra_key]
+        fields[extra_key] = extra_item
 
-    return {"fields": fields, "actual_sent": sent_clean}
+    result = {"fields": fields, "actual_sent": sent_clean}
+    if requested_clean:
+        result["requested"] = requested_clean
+    return result
 
 
 def record_generation_params(
     *,
     actual_sent: dict | None = None,
+    requested: dict | None = None,
     unsupported: set[str] | tuple[str, ...] = (),
     unavailable: set[str] | tuple[str, ...] = (),
     field_aliases: dict[str, str] | None = None,
@@ -319,6 +330,7 @@ def record_generation_params(
 ) -> dict:
     params = build_generation_params(
         actual_sent=actual_sent,
+        requested=requested,
         unsupported=unsupported,
         unavailable=unavailable,
         field_aliases=field_aliases,

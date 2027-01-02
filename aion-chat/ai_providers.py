@@ -64,7 +64,12 @@ import antigravity_cli
 import antigravity_acp
 import kiro_acp
 from acp_stdio import AcpProtocolError, image_label
-from config import antigravity_model_supports_audio, window_effort
+from config import antigravity_model_supports_audio, window_effort, window_effort_explicit
+from reasoning_effort import (
+    get_model_effort_capability,
+    normalize_effort_token,
+    validate_effort_for_model,
+)
 from memory_observability import note_session_recall
 from session_cache_helpers import (
     RECALLED_MEMORY_DEDUP_WINDOW_TURNS,
@@ -620,6 +625,7 @@ def _record_openai_request_log(
     api_interface: str = "openai_chat_completions",
     unsupported: tuple[str, ...] = ("top_p", "seed", "reasoning_effort"),
     notes: dict[str, str] | None = None,
+    requested: dict | None = None,
     environment: dict | None = None,
 ) -> None:
     record_runtime_info(
@@ -633,7 +639,7 @@ def _record_openai_request_log(
     for k in ("temperature", "top_p", "max_tokens", "reasoning_effort", "seed", "stream", "stream_options"):
         if k in payload and payload[k] is not None:
             sent[k] = payload[k]
-    record_generation_params(actual_sent=sent, unsupported=unsupported, notes=notes)
+    record_generation_params(actual_sent=sent, requested=requested, unsupported=unsupported, notes=notes)
 
 
 def _capture_openai_chunk_runtime(chunk: dict, state: dict, meta: dict | None = None) -> None:
@@ -774,15 +780,18 @@ _VERTEX_THINKING_LEVELS = {
     "low": "LOW",
     "medium": "MEDIUM",
     "high": "HIGH",
-    "xhigh": "HIGH",
 }
 
 
 def _normalize_vertex_thinking_level(effort: str | None) -> tuple[str | None, str | None]:
-    raw = str(effort or "").strip().lower()
+    """合法协议格式转换：Vertex thinkingLevel 仅支持 low/medium/high（转为大写），绝不静默降级。"""
+    raw = normalize_effort_token(effort)
+    if raw is None:
+        return None, None
     level = _VERTEX_THINKING_LEVELS.get(raw)
-    note = "Vertex 最高支持 high，已由 xhigh 映射为 HIGH" if raw == "xhigh" else None
-    return level, note
+    if level is None:
+        raise ValueError(f"Vertex Gemini 不支持推理档位「{raw}」，实际支持：low、medium、high")
+    return level, "Vertex 协议格式转换（大写发送，未改动推理档位）"
 
 
 def _vertex_endpoint(model: str):
@@ -832,8 +841,17 @@ async def _stream_gemini(messages, url, headers, meta, temperature, max_tokens, 
         gen_config["maxOutputTokens"] = max_tokens
     thinking_level = None
     thinking_note = None
+    requested_effort = (
+        meta.get("_requested_reasoning_effort")
+        if (meta and "_requested_reasoning_effort" in meta)
+        else normalize_effort_token(reasoning_effort)
+    )
     if provider_name == "vertex":
-        thinking_level, thinking_note = _normalize_vertex_thinking_level(reasoning_effort)
+        try:
+            thinking_level, thinking_note = _normalize_vertex_thinking_level(reasoning_effort)
+        except ValueError as exc:
+            yield f"[配置错误] {exc}"
+            return
         if thinking_level:
             gen_config["thinkingConfig"] = {
                 "thinkingLevel": thinking_level,
@@ -854,13 +872,19 @@ async def _stream_gemini(messages, url, headers, meta, temperature, max_tokens, 
     unsupported = ("reasoning_effort",)
     notes = {}
     if thinking_level:
-        actual_sent["reasoning_effort"] = thinking_level.lower()
+        actual_sent["reasoning_effort"] = thinking_level
         field_aliases["reasoning_effort"] = "thinkingConfig.thinkingLevel"
         unsupported = ()
-        if thinking_note:
-            notes["reasoning_effort"] = thinking_note
+        note_parts = [p for p in (thinking_note, (meta or {}).get("_effort_note")) if p]
+        if note_parts:
+            notes["reasoning_effort"] = "；".join(note_parts)
+    elif provider_name == "vertex":
+        unsupported = ()
+        if (meta or {}).get("_effort_note"):
+            notes["reasoning_effort"] = str(meta["_effort_note"])
     record_generation_params(
         actual_sent=actual_sent,
+        requested={"reasoning_effort": requested_effort} if provider_name == "vertex" else None,
         field_aliases=field_aliases,
         unsupported=unsupported,
         notes=notes or None,
@@ -1057,6 +1081,11 @@ async def _stream_openai_chat_completions(
 ):
     """通用 OpenAI 兼容 SSE 流发送与解析器（复用于 custom_openai / deepseek / minimax / dtmaas）。"""
     normal_stop_seen = False
+    _req_effort = (
+        {"reasoning_effort": meta.get("_requested_reasoning_effort")}
+        if isinstance(meta, dict) and "_requested_reasoning_effort" in meta
+        else None
+    )
     _record_openai_request_log(
         provider_name,
         model,
@@ -1064,6 +1093,7 @@ async def _stream_openai_chat_completions(
         payload,
         unsupported=unsupported,
         notes=notes,
+        requested=_req_effort,
         environment={
             **(environment or {}),
             **((meta or {}).get("_working_memory_env") or {}),
@@ -1125,27 +1155,25 @@ async def _stream_openai_chat_completions(
 
 
 def _normalize_deepseek_reasoning(effort: str | None) -> tuple[dict, str | None, str | None]:
-    """按 DeepSeek V4.1 Flash 官方文档映射 thinking 与 reasoning_effort。"""
-    raw = str(effort or "").strip().lower()
+    """按 DeepSeek V4.1 Flash 官方协议转换 thinking 与 reasoning_effort，绝不静默降档或升档。"""
+    raw = normalize_effort_token(effort)
+    if raw is None:
+        return {"type": "enabled"}, None, None
     if raw == "none":
-        return {"type": "disabled"}, None, "reasoning_effort=none 时关闭思考模式"
-    if raw in ("low", "minimal"):
-        return {"type": "enabled"}, "low", ("minimal 映射为 low" if raw == "minimal" else None)
-    if raw == "max":
-        return {"type": "enabled"}, "max", None
-    if raw in ("medium", "xhigh"):
-        return {"type": "enabled"}, "high", f"{raw} 按官方文档映射为 high"
-    return {"type": "enabled"}, "high", None
+        return {"type": "disabled"}, None, "已明确关闭思考模式（reasoning_effort=none）"
+    if raw in ("low", "high", "max"):
+        return {"type": "enabled"}, raw, None
+    raise ValueError(f"DeepSeek V4.1 Flash 不支持推理档位「{raw}」，实际支持：none、low、high、max")
 
 
-def _normalize_minimax_reasoning_effort(effort: str | None) -> tuple[str, str | None]:
-    """按 MiniMax M4 官方文档规范化 reasoning_effort（M4 始终开启自适应思考，拒绝 none）。"""
-    raw = str(effort or "").strip().lower()
+def _normalize_minimax_reasoning_effort(effort: str | None) -> tuple[str | None, str | None]:
+    """按 MiniMax M4 官方协议校验 reasoning_effort（支持 low/medium/high/xhigh/max，不支持 none），绝不静默回退。"""
+    raw = normalize_effort_token(effort)
+    if raw is None:
+        return None, None
     if raw in ("low", "medium", "high", "xhigh", "max"):
         return raw, None
-    if raw == "none":
-        return "low", "MiniMax M4 不支持关闭思考（none 会报错），已映射为 low"
-    return "medium", None
+    raise ValueError(f"MiniMax M4 不支持推理档位「{raw}」，实际支持：low、medium、high、xhigh、max")
 
 
 # ── DeepSeek 线路（DeepSeek V4.1 Flash：支持独立 Key 直连官方，或默认复用 MiniMax Token Plan 额度） ──
@@ -1171,19 +1199,28 @@ async def call_deepseek(
         url = _openai_chat_completions_url(base_url)
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {minimax_key}"}
         api_messages = await asyncio.to_thread(build_multimodal_messages, messages)
-        effort_raw = (meta.get("reasoning_effort") if meta else None) or SETTINGS.get("siwc_reasoning_effort") or "medium"
-        mm_effort, effort_note = _normalize_minimax_reasoning_effort(effort_raw)
+        if meta and (meta.get("_effort_validated") or meta.get("_reasoning_effort_unset")):
+            effort_raw = meta.get("reasoning_effort")
+        else:
+            effort_raw = (meta.get("reasoning_effort") if meta else None) or SETTINGS.get("siwc_reasoning_effort")
+        try:
+            mm_effort, effort_note = _normalize_minimax_reasoning_effort(effort_raw)
+        except ValueError as exc:
+            yield f"[配置错误] {exc}"
+            return
         payload: dict = {
             "model": mm_model,
             "messages": api_messages,
             "stream": True,
             "stream_options": {"include_usage": True},
             "reasoning_split": True,
-            "reasoning_effort": mm_effort,
         }
+        if mm_effort:
+            payload["reasoning_effort"] = mm_effort
         notes: dict[str, str] = {"route": "复用 MiniMax Token Plan 订阅额度"}
-        if effort_note:
-            notes["reasoning_effort"] = effort_note
+        note_parts = [p for p in (effort_note, (meta or {}).get("_effort_note")) if p]
+        if note_parts:
+            notes["reasoning_effort"] = "；".join(note_parts)
         if temperature is not None:
             clamped = max(0.01, min(1.0, float(temperature)))
             payload["temperature"] = clamped
@@ -1212,8 +1249,15 @@ async def call_deepseek(
     url = _openai_chat_completions_url(base_url)
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {direct_key}"}
     api_messages = await asyncio.to_thread(build_multimodal_messages, messages)
-    effort_raw = (meta.get("reasoning_effort") if meta else None) or SETTINGS.get("siwc_reasoning_effort") or "high"
-    thinking_obj, ds_effort, effort_note = _normalize_deepseek_reasoning(effort_raw)
+    if meta and (meta.get("_effort_validated") or meta.get("_reasoning_effort_unset")):
+        effort_raw = meta.get("reasoning_effort")
+    else:
+        effort_raw = (meta.get("reasoning_effort") if meta else None) or SETTINGS.get("siwc_reasoning_effort")
+    try:
+        thinking_obj, ds_effort, effort_note = _normalize_deepseek_reasoning(effort_raw)
+    except ValueError as exc:
+        yield f"[配置错误] {exc}"
+        return
     payload = {
         "model": model,
         "messages": api_messages,
@@ -1224,8 +1268,9 @@ async def call_deepseek(
     if ds_effort:
         payload["reasoning_effort"] = ds_effort
     notes = {}
-    if effort_note:
-        notes["reasoning_effort"] = effort_note
+    note_parts = [p for p in (effort_note, (meta or {}).get("_effort_note")) if p]
+    if note_parts:
+        notes["reasoning_effort"] = "；".join(note_parts)
     if temperature is not None:
         if thinking_obj.get("type") == "disabled":
             payload["temperature"] = temperature
@@ -1267,19 +1312,28 @@ async def call_minimax(
     url = _openai_chat_completions_url(base_url)
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
     api_messages = await asyncio.to_thread(build_multimodal_messages, messages)
-    effort_raw = (meta.get("reasoning_effort") if meta else None) or SETTINGS.get("siwc_reasoning_effort") or "medium"
-    mm_effort, effort_note = _normalize_minimax_reasoning_effort(effort_raw)
+    if meta and (meta.get("_effort_validated") or meta.get("_reasoning_effort_unset")):
+        effort_raw = meta.get("reasoning_effort")
+    else:
+        effort_raw = (meta.get("reasoning_effort") if meta else None) or SETTINGS.get("siwc_reasoning_effort")
+    try:
+        mm_effort, effort_note = _normalize_minimax_reasoning_effort(effort_raw)
+    except ValueError as exc:
+        yield f"[配置错误] {exc}"
+        return
     payload: dict = {
         "model": model,
         "messages": api_messages,
         "stream": True,
         "stream_options": {"include_usage": True},
         "reasoning_split": True,
-        "reasoning_effort": mm_effort,
     }
+    if mm_effort:
+        payload["reasoning_effort"] = mm_effort
     notes: dict[str, str] = {}
-    if effort_note:
-        notes["reasoning_effort"] = effort_note
+    note_parts = [p for p in (effort_note, (meta or {}).get("_effort_note")) if p]
+    if note_parts:
+        notes["reasoning_effort"] = "；".join(note_parts)
     if temperature is not None:
         # MiniMax 官方要求 temperature 在 (0.0, 1.0] 范围内
         clamped = max(0.01, min(1.0, float(temperature)))
@@ -1376,7 +1430,12 @@ async def call_custom_openai(messages: list, cfg: dict, meta: dict | None = None
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
     if cfg.get("use_default_reasoning_effort") is False:
-        payload["reasoning_effort"] = (meta.get("reasoning_effort") if meta else None) or cfg.get("reasoning_effort", "high")
+        if meta and (meta.get("_effort_validated") or meta.get("_reasoning_effort_unset")):
+            eff_custom = meta.get("reasoning_effort")
+        else:
+            eff_custom = (meta.get("reasoning_effort") if meta else None) or cfg.get("reasoning_effort", "high")
+        if eff_custom:
+            payload["reasoning_effort"] = eff_custom
     elif meta and meta.get("reasoning_effort") and cfg.get("use_default_reasoning_effort") is None:
         payload["reasoning_effort"] = meta["reasoning_effort"]
     async for chunk in _stream_openai_chat_completions(
@@ -1966,17 +2025,7 @@ def _resolve_antigravity_cli_target(
     if exact in slug_set:
         return exact, None
 
-    fallback_order = {
-        "max": ("xhigh", "high", "medium", "low"),
-        "xhigh": ("high", "medium", "low", "max"),
-        "high": ("xhigh", "medium", "low", "max"),
-        "medium": ("low", "high", "xhigh", "max"),
-        "low": ("medium", "high", "xhigh", "max"),
-    }.get(effort_norm, ("medium", "high", "low"))
-    for candidate_effort in fallback_order:
-        candidate = f"{model_str}-{candidate_effort}"
-        if candidate in slug_set:
-            return candidate, None
+    # 不做静默邻近档位替换，原样透传交由上游校验或报错
     return model_str, effort
 
 
@@ -2158,7 +2207,10 @@ def _prepare_acp_images(messages: list, media_roots: tuple[Path, ...]):
 @logged_ai_call("antigravity_acp")
 async def call_antigravity_acp(messages: list, model: str, meta: dict | None = None):
     """正文和思考事件分流；原图按现有时间线保留边界随会话续用。"""
-    effort = str((meta or {}).get("reasoning_effort") or SETTINGS.get("siwc_reasoning_effort") or "medium").lower()
+    if meta and (meta.get("_effort_validated") or meta.get("_reasoning_effort_unset")):
+        effort = normalize_effort_token(meta.get("reasoning_effort")) or "medium"
+    else:
+        effort = str((meta or {}).get("reasoning_effort") or SETTINGS.get("siwc_reasoning_effort") or "medium").lower()
     media_roots = _cli_media_roots()
     prompt_messages, image_paths = _prepare_acp_images(messages, media_roots)
     video_paths = _collect_cli_media_paths(prompt_messages, "video/", allowed_roots=media_roots)
@@ -2210,8 +2262,12 @@ async def call_antigravity_acp(messages: list, model: str, meta: dict | None = N
                 if kind == "text":
                     if first_text:
                         first_text = False
-                        record_generation_params(actual_sent={"reasoning_effort": effort},
-                                                 unsupported=("temperature", "top_p", "max_tokens", "seed"))
+                        record_generation_params(
+                            actual_sent={"reasoning_effort": effort},
+                            requested={"reasoning_effort": (meta or {}).get("_requested_reasoning_effort", effort)},
+                            unsupported=("temperature", "top_p", "max_tokens", "seed"),
+                            notes={"reasoning_effort": (meta or {}).get("_effort_note")} if (meta or {}).get("_effort_note") else None,
+                        )
                         update_runtime_info({"environment": {"acp_first_text_ms": round((time.monotonic() - started) * 1000)}})
                     yield data
                     continue
@@ -2254,7 +2310,10 @@ async def call_kiro_acp(messages: list, model: str, meta: dict | None = None, *,
 
 async def _stream_kiro_acp(messages, image_paths, model, meta, *, timeout, sentinel=False):
     prompt = _build_cli_prompt(messages, include_image_refs=False, include_audio_refs=False)
-    effort = str((meta or {}).get("reasoning_effort") or SETTINGS.get("siwc_reasoning_effort") or "medium").strip().lower()
+    if meta and (meta.get("_effort_validated") or meta.get("_reasoning_effort_unset")):
+        effort = normalize_effort_token(meta.get("reasoning_effort"))
+    else:
+        effort = normalize_effort_token((meta or {}).get("reasoning_effort") or SETTINGS.get("siwc_reasoning_effort"))
     scope = None
     resolver = None
     if not sentinel and _should_use_persistent_cli_session(meta):
@@ -2532,14 +2591,30 @@ def _build_codex_chat_environment(base_env: dict | None = None) -> dict:
     }
 
 
-def _normalize_codex_reasoning_effort(effort: str | None) -> str:
-    effort_map = {
-        "low": "low",
-        "medium": "medium",
-        "high": "high",
-        "xhigh": "high",
-    }
-    return effort_map.get(str(effort or "").strip().lower(), "medium")
+def _normalize_codex_reasoning_effort(
+    effort: str | None,
+    *,
+    model: str | None = None,
+    codex_home: Path | None = None,
+) -> str | None:
+    """按 Codex 实际支持的对话推理档位校验，移除过时的 xhigh→high / max→medium 静默降级。"""
+    raw = normalize_effort_token(effort)
+    if raw is None:
+        return None
+    cap = get_model_effort_capability(
+        None,
+        cfg={"provider": "codex_cli", "model": model or "gpt-6.3-astra"},
+        codex_home=codex_home,
+    )
+    if cap["state"] == "supported":
+        supported = cap["supported_efforts"]
+        if raw in supported:
+            return raw
+        raise ValueError(
+            f"Codex 模型「{model or 'default'}」不支持聊天推理档位「{raw}」，"
+            f"实际支持：{'、'.join(supported)}"
+        )
+    return raw
 
 
 def _resolve_codex_instructions_file(meta: dict | None = None) -> Path:
@@ -2598,7 +2673,8 @@ def _build_codex_chat_command(
     allow_view_image: bool = True,
 ) -> list[str]:
     effort_val = _normalize_codex_reasoning_effort(
-        reasoning_effort if reasoning_effort is not None else SETTINGS.get("siwc_reasoning_effort")
+        reasoning_effort if reasoning_effort is not None else SETTINGS.get("siwc_reasoning_effort"),
+        model=model,
     )
     verbosity_val = normalize_codex_verbosity(
         verbosity if verbosity is not None else SETTINGS.get("codex_verbosity")
@@ -2609,7 +2685,7 @@ def _build_codex_chat_command(
     resolved_instructions_file = instructions_file or _CODEX_COMPANION_INSTRUCTIONS_FILE
     overrides = [
         f'model_verbosity="{verbosity_val}"',
-        f'model_reasoning_effort="{effort_val}"',
+        *([f'model_reasoning_effort="{effort_val}"'] if effort_val else []),
         f'model_reasoning_summary="{summary_val}"',
         f"model_instructions_file={json.dumps(str(resolved_instructions_file), ensure_ascii=False)}",
         f"model_catalog_json={json.dumps(str(Path(_CODEX_CHAT_HOME) / 'companion-models.json'), ensure_ascii=False)}",
@@ -3606,8 +3682,25 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
         yield "[CodexCLI错误] 陪伴模式基础指令文件缺失，已停止启动 Codex CLI"
         return
 
-    effort = reasoning_effort or _chat_effort(meta)
-    effort_norm = _normalize_codex_reasoning_effort(effort)
+    if meta and (meta.get("_effort_validated") or meta.get("_reasoning_effort_unset")):
+        effort = reasoning_effort if reasoning_effort is not None else meta.get("reasoning_effort")
+    else:
+        effort = reasoning_effort if reasoning_effort is not None else _chat_effort(meta)
+    requested_effort = (
+        meta.get("_requested_reasoning_effort")
+        if (meta and "_requested_reasoning_effort" in meta)
+        else normalize_effort_token(effort)
+    )
+    env = _build_codex_chat_environment()
+    try:
+        effort_norm = _normalize_codex_reasoning_effort(
+            effort,
+            model=model,
+            codex_home=Path(env["CODEX_HOME"]) if env.get("CODEX_HOME") else None,
+        )
+    except ValueError as exc:
+        yield f"[配置错误] {exc}"
+        return
     verbosity_norm = normalize_codex_verbosity(
         verbosity
         or (meta.get("model_verbosity") if meta else None)
@@ -3619,7 +3712,6 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
 
     main_chat = _should_use_persistent_cli_session(meta)
     try:
-        env = _build_codex_chat_environment()
         dynamic = main_chat and supports_turn_effort(env.get("CODEX_HOME"), model)
         # 支持配置更新的模型固定启动基线，切档只发到本轮，不替换进程或改变线程签名。
         baseline = "low" if dynamic else effort_norm
@@ -3652,14 +3744,24 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                 "audio_count": len(audio_paths),
             },
         )
+        actual_sent_params = {
+            "model_verbosity": verbosity_norm,
+            "reasoning_summary": reasoning_summary_val,
+        }
+        effort_notes: list[str] = []
+        if (meta or {}).get("_effort_note"):
+            effort_notes.append(str(meta["_effort_note"]))
+        if effort_norm is not None:
+            actual_sent_params["reasoning_effort"] = effort_norm
+            effort_notes.append("已发送给 Codex App Server（协议未回执上游最终执行档位）")
+        else:
+            effort_notes.append("未设置推理档位，未向 Codex 发送覆盖值（按模型默认执行）")
         record_generation_params(
-            actual_sent={
-                "reasoning_effort": effort_norm,
-                "model_verbosity": verbosity_norm,
-                "reasoning_summary": reasoning_summary_val,
-            },
+            actual_sent=actual_sent_params,
+            requested={"reasoning_effort": requested_effort},
             unsupported=("temperature", "top_p", "max_tokens", "seed"),
             field_aliases={"reasoning_effort": "turn/start.effort" if dynamic else "model_reasoning_effort"},
+            notes={"reasoning_effort": "；".join(effort_notes)} if effort_notes else None,
         )
 
         async with _codex_semaphore():
@@ -3696,7 +3798,7 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                 "allow_image_view": not isolated_companion,
                 "runtime_meta": meta,
             }
-            if dynamic:
+            if dynamic and effort_norm is not None:
                 stream_kwargs["effort"] = effort_norm
             prompt_logged = False
             if resolve_turn is not None:
@@ -4160,8 +4262,11 @@ async def call_siwc(messages: list, model: str, meta: dict | None = None,
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
     # SIWC Responses reasoning.effort (optional; sidecar validates allowed values)
-    effort = str((meta and meta.get("reasoning_effort")) or SETTINGS.get("siwc_reasoning_effort") or "").strip().lower()
-    if effort and effort not in ("default", "auto", ""):
+    if meta and (meta.get("_effort_validated") or meta.get("_reasoning_effort_unset")):
+        effort = normalize_effort_token(meta.get("reasoning_effort")) or ""
+    else:
+        effort = normalize_effort_token((meta and meta.get("reasoning_effort")) or SETTINGS.get("siwc_reasoning_effort")) or ""
+    if effort:
         payload["reasoning_effort"] = effort
     if not payload["model"]:
         yield "[SIWC错误] 缺少模型名"
@@ -4174,8 +4279,9 @@ async def call_siwc(messages: list, model: str, meta: dict | None = None,
         payload,
         api_interface="siwc_openai_chat_completions",
         unsupported=("top_p", "seed"),
-        notes={"reasoning_effort": "配置为 auto/default 时未向 sidecar 发送 reasoning_effort"}
-        if "reasoning_effort" not in payload
+        requested={"reasoning_effort": (meta or {}).get("_requested_reasoning_effort", effort or None)},
+        notes={"reasoning_effort": (meta or {}).get("_effort_note") or "未设置推理档位，未向 sidecar 发送 reasoning_effort"}
+        if ("reasoning_effort" not in payload or (meta or {}).get("_effort_note"))
         else None,
     )
     runtime_state = {}
@@ -4230,18 +4336,33 @@ async def call_siwc(messages: list, model: str, meta: dict | None = None,
         raise
 
 
-def _chat_effort(meta, *, native=False):
+def _chat_effort_with_source(meta, *, native=False) -> tuple[str | None, bool]:
+    """返回 (effort, is_explicit)，严格区分显式窗口/调用配置与隐式全局默认。"""
     meta = meta or {}
+    if meta.get("_reasoning_effort_unset"):
+        return None, True
     if not native and meta.get("reasoning_effort"):
-        return meta["reasoning_effort"]
+        return normalize_effort_token(meta["reasoning_effort"]), True
     room = meta.get("_room_log") or {}
-    if room.get("room_id") or meta.get("_room_id"):
-        return window_effort("room", room.get("room_id") or meta["_room_id"], native=native)
-    if meta.get("_conv_id") and "_round_index" not in meta:
-        return window_effort("private", meta["_conv_id"], native=native)
+    room_id = room.get("room_id") or meta.get("_room_id")
+    if room_id:
+        explicit = window_effort_explicit("room", room_id, native=native)
+        if explicit is not None:
+            return normalize_effort_token(explicit), True
+    elif meta.get("_conv_id") and "_round_index" not in meta:
+        explicit = window_effort_explicit("private", meta["_conv_id"], native=native)
+        if explicit is not None:
+            return normalize_effort_token(explicit), True
     if native:
-        return SETTINGS.get("ai302_effort", "high")
-    return SETTINGS.get("siwc_reasoning_effort") or "medium"
+        return normalize_effort_token(SETTINGS.get("ai302_effort", "high")), False
+    return normalize_effort_token(SETTINGS.get("siwc_reasoning_effort")), False
+
+
+def _chat_effort(meta, *, native=False):
+    val, _ = _chat_effort_with_source(meta, native=native)
+    if val is not None:
+        return val
+    return "high" if native else "medium"
 
 
 async def stream_ai(messages: list, model_key: str, meta: dict | None = None, temperature: float | None = None, max_tokens: int | None = None, cancel_event=None, *, include_device_context: bool = True, request_timeout: float = 120):
@@ -4276,8 +4397,21 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
         normalized = await _sentinel_describe_images(normalized)
         yield f"{CLI_STATUS_PREFIX}图片处理完成，正在等待模型回复..."
     call_meta = meta if meta is not None else {}
-    if cfg["provider"] in ("codex_cli", "antigravity_cli", "antigravity_acp", "kiro_acp", "vertex", "siwc", "deepseek", "minimax"):
-        call_meta["reasoning_effort"] = _chat_effort(call_meta)
+    if cfg["provider"] in ("codex_cli", "antigravity_cli", "antigravity_acp", "kiro_acp", "vertex", "siwc", "deepseek", "minimax", "302.ai", "custom_openai"):
+        is_native_302 = cfg["provider"] == "302.ai"
+        raw_effort, is_explicit = _chat_effort_with_source(call_meta, native=is_native_302)
+        effort_check = validate_effort_for_model(model_key, raw_effort, explicit=is_explicit, cfg=cfg)
+        if effort_check["error"]:
+            yield f"[配置错误] {effort_check['error']}"
+            return
+        call_meta["_requested_reasoning_effort"] = effort_check["requested_effort"]
+        call_meta["_effort_note"] = effort_check["note"]
+        call_meta["_effort_validated"] = True
+        if effort_check["effective_effort"] is not None:
+            call_meta["reasoning_effort"] = effort_check["effective_effort"]
+        else:
+            call_meta.pop("reasoning_effort", None)
+            call_meta["_reasoning_effort_unset"] = True
     call_meta["_model_key"] = model_key
     call_meta["_model_cfg_meta"] = {
         k: v
@@ -4296,7 +4430,11 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
                 yield chunk
         elif cfg["provider"] in ("gemini", "vertex"):
             if cfg["provider"] == "vertex":
-                vertex_effort = (call_meta and call_meta.get("reasoning_effort")) or SETTINGS.get("siwc_reasoning_effort")
+                vertex_effort = (
+                    call_meta.get("reasoning_effort")
+                    if (call_meta and (call_meta.get("_effort_validated") or call_meta.get("_reasoning_effort_unset")))
+                    else ((call_meta and call_meta.get("reasoning_effort")) or SETTINGS.get("siwc_reasoning_effort"))
+                )
                 async for chunk in call_vertex(
                     normalized, cfg["model"], call_meta, temperature, max_tokens,
                     include_audio=bool(cfg.get("audio", False)),
@@ -4333,7 +4471,11 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
             async for chunk in call_gemini_cli(normalized, cfg["model"], call_meta, temperature, max_tokens):
                 yield chunk
         elif cfg["provider"] == "antigravity_cli":
-            agy_effort = (call_meta and call_meta.get("reasoning_effort")) or SETTINGS.get("siwc_reasoning_effort")
+            agy_effort = (
+                call_meta.get("reasoning_effort")
+                if (call_meta and (call_meta.get("_effort_validated") or call_meta.get("_reasoning_effort_unset")))
+                else ((call_meta and call_meta.get("reasoning_effort")) or SETTINGS.get("siwc_reasoning_effort"))
+            )
             async for chunk in call_antigravity_cli(normalized, cfg["model"], call_meta, temperature, max_tokens, effort=agy_effort):
                 yield chunk
         elif cfg["provider"] == "antigravity_acp":
@@ -4345,7 +4487,11 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
                 async for chunk in source:
                     yield chunk
         elif cfg["provider"] == "codex_cli":
-            codex_effort = (call_meta and call_meta.get("reasoning_effort")) or SETTINGS.get("siwc_reasoning_effort")
+            codex_effort = (
+                call_meta.get("reasoning_effort")
+                if (call_meta and (call_meta.get("_effort_validated") or call_meta.get("_reasoning_effort_unset")))
+                else ((call_meta and call_meta.get("reasoning_effort")) or SETTINGS.get("siwc_reasoning_effort"))
+            )
             codex_verbosity = (
                 (call_meta and (call_meta.get("model_verbosity") or call_meta.get("codex_verbosity")))
                 or SETTINGS.get("codex_verbosity")

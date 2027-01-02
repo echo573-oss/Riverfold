@@ -20,7 +20,12 @@ def build_request(messages, cfg, meta, max_tokens):
     body = dict(model=cfg["model"], stream=True, max_tokens=max_tokens or cfg["max_tokens"])
     if cfg.get("adaptive"):
         body["thinking"] = {"type": "adaptive", "display": "summarized"}
-        body["output_config"] = {"effort": _chat_effort(meta, native=True)}
+        if meta and (meta.get("_effort_validated") or meta.get("_reasoning_effort_unset")):
+            eff_302 = meta.get("reasoning_effort")
+        else:
+            eff_302 = _chat_effort(meta, native=True)
+        if eff_302:
+            body["output_config"] = {"effort": eff_302}
     if max_tokens == 0:
         raise ValueError("302.AI 的零输出请求仍会生成正文，未发送")
     mode = SETTINGS.get("fable_cache", "5m") if cfg.get("cache_modes") else None

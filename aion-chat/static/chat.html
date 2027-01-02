@@ -250,13 +250,14 @@
         <span class="slider-val" id="contextValue">30条</span>
       </div>
       <label id="siwcEffortLabel">推理强度</label>
-      <select id="siwcEffortSelect" onchange="syncSiwcEffort()" style="width:100%;margin-bottom:10px">
+      <select id="siwcEffortSelect" onchange="syncSiwcEffort()" style="width:100%;margin-bottom:6px">
         <option value="low">低</option>
         <option value="medium" selected>中</option>
         <option value="high">高</option>
         <option value="xhigh">更高</option>
         <option value="max" hidden>最高</option>
       </select>
+      <p class="config-setting-hint" id="siwcEffortHint" hidden></p>
       <div id="fableCacheField" hidden>
         <label for="fableCache">提示缓存</label>
         <select id="fableCache" onchange="syncSiwcEffort(this)" style="width:100%;margin-bottom:10px">
@@ -644,7 +645,7 @@ window.AionSubPageNavigation = (() => {
 <link rel="stylesheet" href="/static/chat-web-cards.css?v=20261218-4630b0">
 <script src="/static/chat-web-cards.js?v=20261218-112b9d"></script>
 <script src="/static/chat-sidebar-search.js?v=20261229-fa3fe2"></script>
-<script src="/static/chat.js?v=20270101-7a7306"></script>
+<script src="/static/chat.js?v=20270102-18c30f"></script>
 <link rel="stylesheet" href="/static/mcp-approval.css?v=20261108-15602e">
 <script src="/static/mcp-approval.js?v=20261108-e40ead"></script>
 <script>window.McpApprovalUI.start(() => ({scope_type:'private', scope_id:window.getCurrentConversationId?.() || ''}));</script>
@@ -685,7 +686,7 @@ window.AionSubPageNavigation = (() => {
 <link rel="stylesheet" href="/static/letter.css?v=20261206-d00742">
 <script src="/static/letter.js?v=20261206-fd20ae"></script>
 <link rel="stylesheet" href="/static/persona-lab.css?v=20270101-1e5d07">
-<script src="/static/persona-lab.js?v=20270101-00e716"></script>
+<script src="/static/persona-lab.js?v=20270102-6452c2"></script>
 <script>window.PersonaLabController = window.PersonaLabUI && window.PersonaLabUI.init({personaId:'aion', sidebarPaneId:'privateLabPane', chatAreaSelector:'main.chat-area', regularListSelector:'#convList', toggleSidebarFn:()=>typeof toggleSidebar==='function'&&toggleSidebar(), closeSidebarFn:()=>typeof closeSidebar==='function'&&closeSidebar(), onJumpToFormalSource:(bm)=>typeof jumpToPrivateBranchSource==='function'&&jumpToPrivateBranchSource(bm)});</script>
 </body>
 </html>

@@ -168,7 +168,6 @@ class VertexExpressTests(unittest.IsolatedAsyncioTestCase):
             ("low", "LOW"),
             ("medium", "MEDIUM"),
             ("high", "HIGH"),
-            ("xhigh", "HIGH"),
         ):
             client = _FakeAsyncClient(_FakeStreamResponse(lines))
             meta = {}
@@ -197,6 +196,20 @@ class VertexExpressTests(unittest.IsolatedAsyncioTestCase):
                 kwargs["json"]["generationConfig"]["thinkingConfig"],
                 {"thinkingLevel": expected_level, "includeThoughts": True},
             )
+        # xhigh 不再静默降级为 HIGH，直接返回配置错误且不发送请求
+        client_bad = _FakeAsyncClient(_FakeStreamResponse(lines))
+        with patch("ai_providers.httpx.AsyncClient", side_effect=lambda *a, **kw: client_bad):
+            bad_chunks = [
+                c async for c in call_vertex.__wrapped__(
+                    [{"role": "user", "content": "hi"}],
+                    "gemini-4-argon",
+                    {},
+                    reasoning_effort="xhigh",
+                )
+                if isinstance(c, str) and not isinstance(c, StreamActivity)
+            ]
+        self.assertEqual(len(client_bad.calls), 0)
+        self.assertTrue(any("[配置错误]" in c and "xhigh" in c for c in bad_chunks))
 
     async def test_call_ai_forwards_reasoning_effort_to_vertex(self):
         missing_path = Path("D:/Temp/__nonexistent_vertex_credentials__.json")

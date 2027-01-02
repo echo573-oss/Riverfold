@@ -178,13 +178,20 @@ class KiroAcpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wire.requests[3]["params"], {"sessionId": "aion", "configId": "effortLevel", "value": "xhigh"})
         self.assertEqual(wire.requests[4]["method"], "session/prompt")
 
-    async def test_kimi_uses_confirmed_supported_effort_for_shared_selector(self):
-        for requested, applied in (("low", "low"), ("medium", "high"), ("high", "high"), ("xhigh", "max")):
+    async def test_kimi_supports_exact_levels_and_rejects_unsupported(self):
+        for requested in ("low", "high", "max"):
             with self.subTest(requested=requested):
                 wire = self.fake("ok")
                 events = [item async for item in _stream("测试", model=KIMI, effort=requested, timeout=2)]
-                self.assertEqual(events[1:3], [("model", KIMI), ("effort", applied)])
-                self.assertEqual(wire.requests[3]["params"]["value"], applied)
+                self.assertEqual(events[1:3], [("model", KIMI), ("effort", requested)])
+                self.assertEqual(wire.requests[3]["params"]["value"], requested)
+        # 不再静默把 medium→high 或 xhigh→max，应直接报错拦截
+        for unsupported in ("medium", "xhigh"):
+            with self.subTest(unsupported=unsupported):
+                wire = self.fake("ok")
+                with self.assertRaisesRegex(AcpProtocolError, "不支持推理强度"):
+                    [item async for item in _stream("测试", model=KIMI, effort=unsupported, timeout=2)]
+                self.assertFalse(any(item.get("method") == "session/prompt" for item in wire.requests))
 
     async def test_unsupported_effort_does_not_send_prompt(self):
         wire = self.fake("ok")
@@ -321,7 +328,7 @@ class KiroAcpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(config.MODELS[model_key]["provider"], "kiro_acp")
         self.assertNotEqual(config.resolve_model_key(None), model_key)
         with (patch.object(ai_providers, "record_cli_prompt", new_callable=AsyncMock),
-              patch.object(ai_providers, "SETTINGS", {"siwc_reasoning_effort": "xhigh"}),
+              patch.object(ai_providers, "SETTINGS", {"siwc_reasoning_effort": "max"}),
               patch.object(ai_providers, "record_generation_params") as params):
             chunks = [chunk async for chunk in ai_providers.stream_ai(
                 [{"role": "user", "content": "测试"}], model_key, meta, include_device_context=False,

@@ -98,14 +98,25 @@ class CodexCliMinimalModeTests(unittest.TestCase):
             ("low", "low"),
             ("medium", "medium"),
             ("high", "high"),
-            ("xhigh", "high"),
-            ("invalid", "medium"),
+            ("xhigh", "xhigh"),
+            ("max", "max"),
         ]:
             with self.subTest(effort_in=effort_in):
                 cmd = ai_providers._build_codex_chat_command(
                     "node", "codex.js", "workspace", "gpt-5.6-sol", reasoning_effort=effort_in
                 )
                 self.assertIn(f'model_reasoning_effort="{expected}"', cmd)
+        # 未设置时不强行注入 model_reasoning_effort
+        cmd_unset = ai_providers._build_codex_chat_command(
+            "node", "codex.js", "workspace", "gpt-5.6-sol", reasoning_effort=""
+        )
+        self.assertFalse(any(part.startswith("model_reasoning_effort=") for part in cmd_unset))
+        # 非法或非对话档位拒绝静默回退
+        for bad in ("invalid", "ultra", "persistent"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                ai_providers._build_codex_chat_command(
+                    "node", "codex.js", "workspace", "gpt-5.6-sol", reasoning_effort=bad
+                )
 
     def test_chat_command_grants_companion_capabilities_at_developer_priority(self):
         command = ai_providers._build_codex_chat_command(

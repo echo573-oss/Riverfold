@@ -73,6 +73,63 @@ def _chat_catalog_text(
     return json.dumps(build_chat_model_catalog(source), ensure_ascii=False)
 
 
+def _load_codex_catalog_models(
+    chat_home: Path | None = None,
+    source_cache: Path | None = None,
+) -> list[dict]:
+    """按优先级只读加载 Codex 模型目录（不触发子进程调用）。"""
+    candidates: list[Path] = []
+    if chat_home is not None:
+        candidates.append(Path(chat_home) / "companion-models.json")
+        candidates.append(Path(chat_home) / "models_cache.json")
+    if source_cache is not None:
+        candidates.append(Path(source_cache))
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        models = data.get("models") if isinstance(data, dict) else None
+        if isinstance(models, list) and models:
+            return [m for m in models if isinstance(m, dict)]
+    return []
+
+
+def read_codex_model_effort_spec(
+    model: str,
+    *,
+    chat_home: Path | None = None,
+    source_cache: Path | None = None,
+) -> dict | None:
+    """从 Codex 本地模型目录读取指定模型的动态推理档位声明。"""
+    slug = str(model or "").strip()
+    if not slug:
+        return None
+    for row in _load_codex_catalog_models(chat_home=chat_home, source_cache=source_cache):
+        if row.get("slug") != slug:
+            continue
+        raw_levels = row.get("supported_reasoning_levels")
+        levels: list[dict[str, str]] = []
+        if isinstance(raw_levels, list):
+            for item in raw_levels:
+                if isinstance(item, dict) and item.get("effort"):
+                    levels.append({
+                        "effort": str(item["effort"]).strip().lower(),
+                        "description": str(item.get("description") or "").strip(),
+                    })
+                elif isinstance(item, str) and item.strip():
+                    levels.append({"effort": item.strip().lower(), "description": ""})
+        default_level = str(row.get("default_reasoning_level") or "").strip().lower() or None
+        return {
+            "levels": levels,
+            "default_level": default_level,
+            "supports_turn_effort": row.get("supports_reasoning_effort_updates") is True,
+        }
+    return None
+
+
 def supports_turn_effort(home, model):
     """只信任陪伴进程实际加载的模型目录，旧版或未知模型沿用启动档位。"""
     if not home:

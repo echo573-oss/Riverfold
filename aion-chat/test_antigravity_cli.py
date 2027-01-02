@@ -489,9 +489,10 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
                 ai_providers._resolve_antigravity_cli_target('gemini-4-neon', 'xhigh', catalog),
                 ('gemini-4-neon-xhigh', None),
             )
+            # 目录无 gemini-4-carbon-xhigh 时不再静默替换为 high，原样透传交由上游校验
             self.assertEqual(
                 ai_providers._resolve_antigravity_cli_target('gemini-4-carbon', 'xhigh', catalog),
-                ('gemini-4-carbon-high', None),
+                ('gemini-4-carbon', 'xhigh'),
             )
         finally:
             config.replace_antigravity_models(before)

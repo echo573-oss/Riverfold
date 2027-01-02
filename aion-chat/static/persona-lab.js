@@ -502,10 +502,15 @@
         const dur = formatUnknownMetric(usage.duration_ms, 'ms');
         chips.push(`<button type="button" class="plab-detail-chip" data-plab-toggle-panel="${escapeHtml(pid)}">耗时 ${escapeHtml(dur)}</button>`);
         const cacheLabel = usage.cache_hit === true ? '命中' : usage.cache_hit === false ? '未命中' : '未知';
+        const rStatus = usage.reasoning_tokens_status;
+        const reasoningLabel = rStatus === 'unreliable_merged'
+          ? '无法可靠拆分（上游报 0 但含思考链）'
+          : (usage.reasoning_tokens != null ? String(usage.reasoning_tokens) : '上游未返回');
         const info = [
           `模型：${msg.model_key || '未知'}`,
           `输入 Token：${formatUnknownMetric(usage.input_tokens)}`,
           `输出 Token：${formatUnknownMetric(usage.output_tokens)}`,
+          `推理 Token：${reasoningLabel}`,
           `缓存命中：${cacheLabel}（缓存 Token：${formatUnknownMetric(usage.cached_tokens)}）`,
           `响应耗时：${dur}`,
         ].join('\n');
@@ -859,6 +864,17 @@
         if (supports.base_instructions) {
           baseTextArea.disabled = baseModeSelect.value === 'inherit';
         }
+        const effortSelect = modalBodyEl.querySelector('#plabCfgEffort');
+        const effortHint = modalBodyEl.querySelector('[data-cap-hint="reasoning_effort"]');
+        if (effortSelect && caps && caps.effort_capability && window.AionEffortUI) {
+          const prevVal = effortSelect.dataset.initialized ? effortSelect.value : (overrides.reasoning_effort || '');
+          effortSelect.dataset.initialized = '1';
+          window.AionEffortUI.renderSelect(effortSelect, caps.effort_capability, prevVal, {
+            allowUnset: true,
+            unsetLabel: '跟随正式配置 / 模型默认',
+            hintEl: effortHint,
+          });
+        }
       }
 
       modelSelect.addEventListener('change', syncCapabilityFields);
@@ -965,6 +981,14 @@
         const data = await apiJson(`/windows/${encodeURIComponent(state.activeWindowId)}/logs`);
         const summary = data.usage_summary || {};
         const logs = Array.isArray(data.logs) ? data.logs : [];
+        const formatReasoningSummary = (x) => {
+          if (x.reasoning_tokens != null) {
+            const extra = x.reasoning_tokens_unreliable_calls ? `（另有 ${x.reasoning_tokens_unreliable_calls} 次无法可靠拆分）` : '';
+            return `${x.reasoning_tokens}${extra}`;
+          }
+          if (x.reasoning_tokens_unreliable_calls) return `无法可靠拆分（${x.reasoning_tokens_unreliable_calls} 次）`;
+          return '上游未返回';
+        };
         const formatBucket = (label, b) => {
           const x = b || {};
           return `
@@ -973,7 +997,7 @@
                 <span>${escapeHtml(label)}</span>
                 <span>共 ${escapeHtml(x.calls || 0)} 次（失败 ${escapeHtml(x.error_calls || 0)}）</span>
               </div>
-              <div>输入 Token：${escapeHtml(formatUnknownMetric(x.input_tokens))} · 输出 Token：${escapeHtml(formatUnknownMetric(x.output_tokens))} · 缓存 Token：${escapeHtml(formatUnknownMetric(x.cached_tokens))}</div>
+              <div>输入 Token：${escapeHtml(formatUnknownMetric(x.input_tokens))} · 输出 Token：${escapeHtml(formatUnknownMetric(x.output_tokens))} · 缓存 Token：${escapeHtml(formatUnknownMetric(x.cached_tokens))} · 推理 Token：${escapeHtml(formatReasoningSummary(x))}</div>
               <div>累计耗时：${escapeHtml(formatUnknownMetric(x.total_duration_ms, 'ms'))}</div>
             </div>
           `;
@@ -983,13 +1007,16 @@
               .map((entry) => {
                 const roleName = entry.caller_role === 'auto_agent' ? '代聊 Agent' : '候选模型';
                 const u = entry.usage || {};
+                const rText = u.reasoning_tokens_status === 'unreliable_merged'
+                  ? '无法可靠拆分'
+                  : (u.reasoning_tokens != null ? String(u.reasoning_tokens) : '未返回');
                 return `
                   <div class="plab-log-card">
                     <div class="plab-log-head">
                       <span>${escapeHtml(roleName)} · ${escapeHtml(entry.model_key || '未知')}</span>
                       <span>${escapeHtml(entry.status)} · ${escapeHtml(formatUnknownMetric(entry.duration_ms, 'ms'))}</span>
                     </div>
-                    <div>输入 ${escapeHtml(formatUnknownMetric(u.input_tokens))} / 输出 ${escapeHtml(formatUnknownMetric(u.output_tokens))} / 缓存 ${escapeHtml(formatUnknownMetric(u.cached_tokens))}</div>
+                    <div>输入 ${escapeHtml(formatUnknownMetric(u.input_tokens))} / 输出 ${escapeHtml(formatUnknownMetric(u.output_tokens))} / 缓存 ${escapeHtml(formatUnknownMetric(u.cached_tokens))} / 推理 ${escapeHtml(rText)}</div>
                     ${entry.error ? `<div style="color:var(--danger)">${escapeHtml(entry.error)}</div>` : ''}
                   </div>
                 `;
@@ -1731,8 +1758,10 @@
               <option value="low"${ac.reasoning_effort === 'low' ? ' selected' : ''}>low</option>
               <option value="medium"${ac.reasoning_effort === 'medium' ? ' selected' : ''}>medium</option>
               <option value="high"${ac.reasoning_effort === 'high' ? ' selected' : ''}>high</option>
+              <option value="xhigh"${ac.reasoning_effort === 'xhigh' ? ' selected' : ''}>xhigh</option>
               <option value="max"${ac.reasoning_effort === 'max' ? ' selected' : ''}>max</option>
             </select>
+            <div class="plab-field-hint" id="plabAutoEffortHint"></div>
           </div>
         </div>
         <div class="plab-field">
@@ -1758,11 +1787,21 @@
       const modelSelect = modalBodyEl.querySelector('#plabAutoModel');
       const effortField = modalBodyEl.querySelector('[data-auto-cap="reasoning_effort"]');
       const effortSelect = modalBodyEl.querySelector('#plabAutoEffort');
+      const effortHint = modalBodyEl.querySelector('#plabAutoEffortHint');
       function syncAutoCaps() {
         const caps = findModelCaps(modelSelect.value);
         const ok = !!(caps && caps.supports && caps.supports.reasoning_effort);
         effortField.classList.toggle('is-disabled', !ok);
         effortSelect.disabled = !ok;
+        if (caps && caps.effort_capability && window.AionEffortUI) {
+          const prevVal = effortSelect.dataset.initialized ? effortSelect.value : (ac.reasoning_effort || '');
+          effortSelect.dataset.initialized = '1';
+          window.AionEffortUI.renderSelect(effortSelect, caps.effort_capability, prevVal, {
+            allowUnset: true,
+            unsetLabel: '默认',
+            hintEl: effortHint,
+          });
+        }
       }
       modelSelect.addEventListener('change', syncAutoCaps);
       syncAutoCaps();

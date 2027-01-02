@@ -345,3 +345,5 @@ async function _receiveGift(giftId) {
     _presentNextGift();
   }, 800);
 }
+
+/* ── 推理档位能力统一渲染工具

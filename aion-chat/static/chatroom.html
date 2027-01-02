@@ -334,7 +334,9 @@
               <option value="medium" selected>中</option>
               <option value="high">高</option>
               <option value="xhigh">更高</option>
+              <option value="max">最高</option>
             </select>
+            <div class="field-hint" id="hintReasoningEffort" hidden></div>
           </div>
           <div class="field" id="fieldAi302Effort" style="display:none">
             <label for="setAi302Effort">302.AI 推理强度</label>
@@ -802,7 +804,7 @@
 
   <script src="/static/group-chat-upgrade.js?v=20261227-41fe15"></script>
   <script src="/static/chat-sidebar-search.js?v=20261229-fa3fe2"></script>
-  <script src="/static/chatroom.js?v=20270101-2d38f6"></script>
+  <script src="/static/chatroom.js?v=20270102-5f2632"></script>
 <link rel="stylesheet" href="/static/mcp-approval.css?v=20261108-15602e">
 <script src="/static/mcp-approval.js?v=20261108-e40ead"></script>
 <script>window.McpApprovalUI.start(() => ({scope_type:'chatroom', scope_id:currentRoom?.id || ''}));</script>
@@ -810,7 +812,7 @@
   <script src="/static/voice-call-vad.js?v=20261202-579416"></script>
   <script src="/static/voice-call.js?v=20261203-69d21c"></script>
   <link rel="stylesheet" href="/static/persona-lab.css?v=20270101-1e5d07">
-  <script src="/static/persona-lab.js?v=20270101-00e716"></script>
+  <script src="/static/persona-lab.js?v=20270102-6452c2"></script>
   <script>window.PersonaLabController = window.PersonaLabUI && window.PersonaLabUI.init({personaId:'connor', sidebarPaneId:'chatroomLabPane', chatAreaSelector:'#chatArea', regularListSelector:'#roomList', toggleSidebarFn:()=>typeof toggleSidebar==='function'&&toggleSidebar(), closeSidebarFn:()=>typeof closeSidebar==='function'&&closeSidebar(), onJumpToFormalSource:(bm)=>typeof jumpToChatroomBranchSource==='function'&&jumpToChatroomBranchSource(bm)});</script>
 </body>
 </html>

@@ -137,12 +137,23 @@ def save_settings(data: dict):
 SETTINGS = load_settings()
 
 
-def window_effort(kind, window_id, *, native=False):
-    """未设置的窗口继承原全局默认值，私聊和聊天室的同名 ID 不互通。"""
+def window_effort_explicit(kind, window_id, *, native=False) -> str | None:
+    """仅返回该窗口显式保存过的推理档位；未单独设置时返回 None。"""
     saved = SETTINGS.get("window_reasoning_efforts") or {}
     prefix = "302:" if native else ""
-    default = SETTINGS.get("ai302_effort", "high") if native else SETTINGS.get("siwc_reasoning_effort", "medium")
-    return saved.get(f"{prefix}{kind}:{window_id}") or default
+    val = saved.get(f"{prefix}{kind}:{window_id}")
+    if val is None:
+        return None
+    clean = str(val).strip().lower()
+    return clean or None
+
+
+def window_effort(kind, window_id, *, native=False):
+    """未设置的窗口继承原全局默认值，私聊和聊天室的同名 ID 不互通。"""
+    explicit = window_effort_explicit(kind, window_id, native=native)
+    if explicit is not None:
+        return explicit
+    return SETTINGS.get("ai302_effort", "high") if native else SETTINGS.get("siwc_reasoning_effort", "medium")
 
 
 def qq_social_autostart_enabled() -> bool:

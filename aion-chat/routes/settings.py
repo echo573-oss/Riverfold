@@ -79,6 +79,7 @@ async def list_models(refresh: bool = False):
     elif antigravity_cli.catalog_needs_refresh():
         _schedule_antigravity_refresh()
     from resident_runtime import COMPANION_PROVIDERS
+    from reasoning_effort import get_model_effort_capability
 
     rows = [
         {
@@ -91,6 +92,7 @@ async def list_models(refresh: bool = False):
             "route_name": v.get("route_name", ""),
             "transport_mode": resolve_model_transport_mode(k),
             "supports_safe_live": model_supports_safe_live(k),
+            "effort_capability": get_model_effort_capability(k, cfg=v),
         }
         for k, v in iter_visible_models()
     ]
@@ -508,7 +510,8 @@ class SiwcEffortUpdate(BaseModel):
     native: bool = False
     scope: Literal["private", "room"] | None = None
     window_id: str | None = Field(None, min_length=1, max_length=200)
-    reasoning_effort: str = "medium"
+    reasoning_effort: str | None = ""
+    model_key: str | None = None
 
 class CodexVerbosityUpdate(BaseModel):
     codex_verbosity: str = "high"
@@ -523,14 +526,21 @@ async def update_temperature(body: TempUpdate):
 
 @router.put("/api/settings/siwc_reasoning_effort")
 async def update_siwc_reasoning_effort(body: SiwcEffortUpdate):
-    allowed = {"low", "medium", "high", "xhigh"}
-    if body.native:
-        allowed.add("max")
-    effort = (body.reasoning_effort or "").strip().lower()
-    if effort not in allowed:
-        effort = "medium"
+    from reasoning_effort import KNOWN_EFFORT_TOKENS, normalize_effort_token, validate_effort_for_model
+
+    effort = normalize_effort_token(body.reasoning_effort)
+    if effort is not None:
+        if body.model_key:
+            check = validate_effort_for_model(body.model_key, effort, explicit=True)
+            if check["error"]:
+                raise HTTPException(400, check["error"])
+            if check["capability"]["state"] == "unsupported":
+                raise HTTPException(400, check["capability"].get("note") or f"模型「{body.model_key}」不支持推理强度设置")
+        elif effort not in KNOWN_EFFORT_TOKENS:
+            raise HTTPException(400, f"不支持的推理档位：{effort}")
+
     if body.scope is None and body.window_id is None and not body.native:
-        changes = {"siwc_reasoning_effort": effort}
+        changes = {"siwc_reasoning_effort": effort or ""}
     else:
         if not body.scope or not body.window_id:
             raise HTTPException(400, "缺少聊天窗口")
@@ -541,11 +551,15 @@ async def update_siwc_reasoning_effort(body: SiwcEffortUpdate):
                 raise HTTPException(404, "聊天窗口不存在")
         saved = dict(SETTINGS.get("window_reasoning_efforts") or {})
         prefix = "302:" if body.native else ""
-        saved[f"{prefix}{body.scope}:{body.window_id}"] = effort
+        key = f"{prefix}{body.scope}:{body.window_id}"
+        if effort is None:
+            saved.pop(key, None)
+        else:
+            saved[key] = effort
         changes = {"window_reasoning_efforts": saved}
     save_settings({**SETTINGS, **changes})
     SETTINGS.update(changes)
-    return {"ok": True, "siwc_reasoning_effort": effort}
+    return {"ok": True, "siwc_reasoning_effort": effort or ""}
 
 
 @router.put("/api/settings/codex_verbosity")
