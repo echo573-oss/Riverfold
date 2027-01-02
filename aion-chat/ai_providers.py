@@ -3303,15 +3303,19 @@ def _note_cli_session_turn(meta: dict, state: dict, reused: bool):
     note_session_recall(meta, state)
     if is_private_model_call() and meta.get("_private_cli_scope"):
         # 仅交给当前调用，供整卡冷恢复及隔离验收；不会进入共享诊断。
-        meta["_private_cli_turn"] = {
+        turn = {
             "reused": reused,
-            "miss_reason": state["cache_miss_reason"],
+            "miss_reason": state.get("cache_miss_reason", ""),
             "sent_chars": state["sent_prompt_chars"],
             "full_chars": state["full_prompt_chars"],
             "deduped": state.get("deduped_recalled_count", 0),
             "backfilled": state.get("backfilled_recalled_count", 0),
-            "sent_memory_fps": set(state.get("_recall_sent_flags") or ()),
         }
+        # 一次性调用没有去重发送记录：留空字段，由调用方以完整提示中的当前记忆为准。
+        sent_flags = state.get("_recall_sent_flags")
+        if sent_flags is not None:
+            turn["sent_memory_fps"] = set(sent_flags)
+        meta["_private_cli_turn"] = turn
 
 
 def _room_roster_signature(meta: dict | None):

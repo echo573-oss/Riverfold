@@ -275,6 +275,63 @@ class AcpExperimentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(meta["raw"]["inputTokens"], wire_usage["inputTokens"])
                 self.assertEqual(meta["total_tokens"], expected[0] + wire_usage["outputTokens"])
 
+    async def test_peer_dm_cold_acp_keeps_only_the_memories_actually_sent(self):
+        import peer_dm
+
+        model = "fixture_peer_acp"
+        card = "旧线索：纸灯。\n- 这是同一张记忆卡的下一行。"
+        backup = "一次性发送未使用的备选卡"
+        replies = iter((
+            {"mode": "closed", "sign": "纸灯", "message": "先说一件事。"},
+            {"message": "接着刚才的话。", "end": True},
+        ))
+        update = _Wire._update
+
+        def reply_json(wire, **event):
+            if event["sessionUpdate"] == "agent_message_chunk":
+                event["content"]["text"] = json.dumps(next(replies), ensure_ascii=False)
+            update(wire, **event)
+
+        async def recall(query, *, top_k, extra_matches):
+            if query == "开场线索":
+                extra_matches.append({"content": backup})
+                return [{"content": card}]
+            return []
+
+        names = {"aion": "岚", "connor": "Lumi"}
+        room = {"aion_model": model}
+        remembered = {}
+        with (
+            patch.object(_Wire, "_update", reply_json),
+            patch.dict(config.MODELS, {model: {"provider": "antigravity_acp", "model": "gemini-4-hydrogen"}}),
+            patch("capabilities.is_capability_enabled", side_effect=lambda name: name != "agy_session_cache"),
+            patch("autonomy._actor_context", new=AsyncMock(side_effect=lambda *args, **kwargs: [])),
+            patch("context_builder.fetch_merged_timeline", new=AsyncMock(return_value=[])),
+            patch("cellar.build_peer_dm_cellar_prompt", new=AsyncMock(return_value="")),
+            patch("chatroom.recall_main_chat_memories", side_effect=recall),
+        ):
+            first = await peer_dm._turn(
+                "aion", room, names, [], id_="peer_cold_fixture", mode="pending",
+                opener_context="开场线索", remembered=remembered,
+            )
+            self.assertEqual(first.get("mode"), "closed")
+            self.assertEqual(list(remembered.values()), [f"- 记忆：{card}"])
+            transcript = [
+                {"sender": "aion", "content": first["message"]},
+                {"sender": "connor", "content": "换个话题。"},
+            ]
+            second = await peer_dm._turn(
+                "aion", room, names, transcript, id_="peer_cold_fixture", mode="closed", remembered=remembered,
+            )
+
+        self.assertIs(second.get("end"), True)
+        self.assertEqual(len(self.wires), 2)
+        self.assertTrue(all(wire.returncode == 0 for wire in self.wires))
+        for wire in self.wires:
+            prompt, = [r["params"]["prompt"][0]["text"] for r in wire.requests if r.get("method") == "session/prompt"]
+            self.assertIn(card, prompt)
+            self.assertNotIn(backup, prompt)
+
     async def test_native_image_keeps_hot_followup_and_expires_without_sentinel(self):
         uploads = self.box / "uploads"
         uploads.mkdir()
