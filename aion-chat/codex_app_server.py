@@ -952,7 +952,9 @@ class _CodexSessionWorker:
                     break
                 except (EOFError, BrokenPipeError, OSError, CodexAppServerError) as error:
                     if attempt == 0 and reused and not emitted_output and _is_recoverable_thread_error(error):
-                        log.warning("Codex 热会话复用前连接中断，准备重建线程：%s", str(error)[:200])
+                        from system_logs import model_error_log_detail
+
+                        log.warning("Codex 热会话复用前连接中断，准备重建线程：%s", model_error_log_detail(error))
                         should_retry = True
                         was_reused_retry = True
                         continue
@@ -1040,7 +1042,7 @@ class _CodexSessionPool:
 
         worker._begin_turn()
         try:
-            async for event in worker.stream_turn(
+            async with contextlib.aclosing(worker.stream_turn(
                 env=env,
                 model=model,
                 prompt=prompt,
@@ -1056,8 +1058,9 @@ class _CodexSessionPool:
                 resolve_turn=resolve_turn,
                 on_turn_resolved=on_turn_resolved,
                 idle_ttl_seconds=idle_ttl_seconds,
-            ):
-                yield event
+            )) as source:
+                async for event in source:
+                    yield event
         finally:
             worker._end_turn()
             if worker in self._draining_workers and not worker.is_busy():
@@ -1077,9 +1080,12 @@ class _CodexSessionPool:
 _SESSION_POOL = _CodexSessionPool()
 
 
-async def close_codex_sessions() -> None:
-    """Close all persistent Codex App Server workers on shutdown or in tests."""
-    await _SESSION_POOL.close_all()
+async def close_codex_sessions(session_key: str | None = None) -> None:
+    """关闭指定会话；服务退出时才关闭全池。"""
+    if session_key is None:
+        await _SESSION_POOL.close_all()
+    elif worker := _SESSION_POOL._workers.pop(session_key, None):
+        await worker.close()
 
 
 async def stream_codex_app_server(
@@ -1107,7 +1113,7 @@ async def stream_codex_app_server(
     """Start one App Server turn (ephemeral one-shot or pooled persistent thread) and stream events."""
 
     if session_key:
-        async for event in _SESSION_POOL.stream_turn(
+        async with contextlib.aclosing(_SESSION_POOL.stream_turn(
             session_key,
             command,
             env=env,
@@ -1126,8 +1132,9 @@ async def stream_codex_app_server(
             resolve_turn=resolve_turn,
             on_turn_resolved=on_turn_resolved,
             idle_ttl_seconds=idle_ttl_seconds,
-        ):
-            yield event
+        )) as source:
+            async for event in source:
+                yield event
         return
 
     spawn_process = spawn or asyncio.create_subprocess_exec

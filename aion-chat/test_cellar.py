@@ -20,6 +20,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
@@ -529,6 +530,12 @@ class TestCellarV1(unittest.IsolatedAsyncioTestCase):
         from routes import chat as chat_routes
         from routes import chatroom as chatroom_routes
 
+        # 本用例核对发言中的动作入账和离席保留，不模拟真实时间流逝；代谢由专项用例覆盖。
+        now = time.time()
+        clock = SimpleNamespace(time=lambda: now, localtime=time.localtime, strftime=time.strftime)
+        self.enterContext(patch("cellar.state.time", clock))
+        self.enterContext(patch("cellar.service.time", clock))
+
         spaces = await self._seed_chat_spaces()
 
         # 1) 私聊发起酒局：沿用当前 conv_id，不建新聊天室；上下文带酒桌信息；协议真实执行。
@@ -613,7 +620,6 @@ class TestCellarV1(unittest.IsolatedAsyncioTestCase):
 
         # 3) peer_dm（岚 + Lumi 闭门饮酒）：保留闭门正文不落库隐私，同时醉意入账并在结束时自动散场。
         ex_id = "peer_cellar_closed_1"
-        now = time.time()
         async with get_db() as db:
             await db.execute(
                 "INSERT INTO peer_dm_exchanges(id, opener, created_at, updated_at) VALUES (?, 'aion', ?, ?)",
@@ -628,7 +634,7 @@ class TestCellarV1(unittest.IsolatedAsyncioTestCase):
             {"message": "我也陪一杯黑朗姆。", "end": True, "cellar_actions": ["drink|黑朗姆"]},
         ]
 
-        async def _fake_ask(actor, messages, room):
+        async def _fake_ask(actor, messages, room, *, model=None, meta=None):
             if turns:
                 return turns.pop(0)
             return {"save": False, "confirm": peer_dm.DECLINE_TAKEAWAY}
@@ -898,7 +904,7 @@ class TestCellarV1(unittest.IsolatedAsyncioTestCase):
             {"message": "干杯。", "end": True, "cellar_actions": []},
         ]
 
-        async def _fake_ask_ok(actor, messages, room):
+        async def _fake_ask_ok(actor, messages, room, *, model=None, meta=None):
             if not seen_turn0:
                 seen_turn0.append("\n".join(str(m.get("content") or "") for m in messages))
             return turns.pop(0)
@@ -957,7 +963,7 @@ class TestCellarV1(unittest.IsolatedAsyncioTestCase):
             },
         ]
 
-        async def _fake_ask(actor, messages, room):
+        async def _fake_ask(actor, messages, room, *, model=None, meta=None):
             if turns:
                 turn_prompts.append("\n".join(str(m.get("content") or "") for m in messages))
                 return turns.pop(0)

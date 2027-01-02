@@ -616,7 +616,7 @@ async def recall_memories(query_text: str, query_keywords: list[str] = None,
                           worldbook_persona: str | None = None,
                           exclude_ids: set[str] | None = None,
                           recall_trace=None,
-                          max_ts: float | None = None) -> tuple[list[dict], list[dict]]:
+                          max_ts: float | None = None, extra_matches: list[dict] | None = None) -> tuple[list[dict], list[dict]]:
     """
     综合评分 = 向量相似度 + 词法/FTS 命中 + RRF 融合 + 时间意图 + 重要度。
     当 query embedding 超时/失败时自动降级为关键词/FTS 词法召回，避免完全失忆。
@@ -626,7 +626,7 @@ async def recall_memories(query_text: str, query_keywords: list[str] = None,
         lambda budget: _recall_memories(
             query_text, query_keywords, top_k, threshold,
             worldbook_persona=worldbook_persona, exclude_ids=exclude_ids,
-            recall_trace=recall_trace, budget=budget, max_ts=max_ts,
+            recall_trace=recall_trace, budget=budget, max_ts=max_ts, extra_matches=extra_matches,
         ),
         empty_result=([], []),
     )
@@ -635,7 +635,7 @@ async def recall_memories(query_text: str, query_keywords: list[str] = None,
 async def _recall_memories(
     query_text: str, query_keywords: list[str] | None, top_k: int, threshold: float, *,
     worldbook_persona: str | None, exclude_ids: set[str] | None, recall_trace,
-    budget: RecallBudget, max_ts: float | None = None,
+    budget: RecallBudget, max_ts: float | None = None, extra_matches: list[dict] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     if recall_trace is not None:
         if recall_trace.store == "main":
@@ -723,8 +723,10 @@ async def _recall_memories(
     debug_top6 = all_scored[:6]
     matched = dedupe_memories(
         passed, exclude_ids=exclude_ids, recall_trace=recall_trace, check_deadline=budget.check,
-    )[:top_k]
-    return matched, debug_top6
+    )
+    if extra_matches is not None:
+        extra_matches.extend(matched[top_k:2 * top_k])
+    return matched[:top_k], debug_top6
 
 
 def _select_lineage_source_rows(

@@ -2,6 +2,8 @@
 聊天室核心逻辑：Connor 代理调用、跨窗口上下文构建、AI 互聊控制、聊天室记忆管理
 """
 
+from contextlib import aclosing
+
 import memory_store
 import residents
 import resident_scenes as scenes
@@ -493,8 +495,9 @@ async def stream_connor_cli(
         messages = with_current_device_context(messages)
     messages = apply_prompt_cache_layout(messages, scope_key=_codex_session_scope_key(meta))
     codex_model = (MODELS.get("Codex") or {}).get("model", "")
-    async for chunk in call_codex_cli(messages, codex_model, meta):
-        yield chunk
+    async with aclosing(call_codex_cli(messages, codex_model, meta)) as source:
+        async for chunk in source:
+            yield chunk
 
 
 async def simple_connor_cli_call(
@@ -627,6 +630,7 @@ async def recall_chatroom_memories(
     *,
     recall_trace=None,
     max_ts: float | None = None,
+    extra_matches: list[dict] | None = None,
 ) -> list[dict]:
     """从聊天室记忆库召回本人作用域的摘要记忆；向量超时时降级词法召回。
 
@@ -637,7 +641,7 @@ async def recall_chatroom_memories(
     return await run_recall(
         lambda budget: _recall_chatroom_memories(
             query_text, scope, query_keywords, top_k, threshold, min_results,
-            recall_trace=recall_trace, budget=budget, max_ts=max_ts,
+            recall_trace=recall_trace, budget=budget, max_ts=max_ts, extra_matches=extra_matches,
         ),
         empty_result=[],
     )
@@ -646,7 +650,7 @@ async def recall_chatroom_memories(
 async def _recall_chatroom_memories(
     query_text: str, scope: str, query_keywords: list[str] | None, top_k: int,
     threshold: float, min_results: int, *, recall_trace, budget: RecallBudget, life_lookup=False,
-    max_ts: float | None = None,
+    max_ts: float | None = None, extra_matches: list[dict] | None = None,
 ) -> list[dict]:
     if recall_trace is not None:
         if scope == "connor" and recall_trace.store == "chatroom":
@@ -788,7 +792,10 @@ async def _recall_chatroom_memories(
         return passed[:top_k]
     matched = dedupe_memories(
         passed, recall_trace=recall_trace, check_deadline=budget.check,
-    )[:top_k]
+    )
+    if extra_matches is not None:
+        extra_matches.extend(matched[top_k:2 * top_k])
+    matched = matched[:top_k]
 
     target_min = min(top_k, min_results) if min_results > 0 else 0
     if target_min > len(matched):
@@ -1119,10 +1126,12 @@ async def recall_main_chat_memories(
     query_text: str,
     query_keywords: list[str] = None,
     top_k: int = 3,
+    *,
+    extra_matches: list[dict] | None = None,
 ) -> list[dict]:
     """从主聊天记忆表中召回相关记忆（只读引用）"""
     from memory import recall_memories
-    matched, _ = await recall_memories(query_text, query_keywords, top_k=top_k)
+    matched, _ = await recall_memories(query_text, query_keywords, top_k=top_k, extra_matches=extra_matches)
     return matched
 
 

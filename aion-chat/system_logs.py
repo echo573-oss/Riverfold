@@ -214,6 +214,11 @@ def is_private_model_call() -> bool:
     return _private_model_call.get()
 
 
+def model_error_log_detail(error: Exception) -> str:
+    """私密调用的供应商报错可能回显原文；共享诊断只保留异常类型。"""
+    return type(error).__name__ if is_private_model_call() else str(error)[:200]
+
+
 def current_log_id() -> str | None:
     if is_private_model_call():
         return None

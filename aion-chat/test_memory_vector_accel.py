@@ -170,5 +170,42 @@ class MemoryVectorRecallIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("抹茶拿铁", cr_surfaced[0]["content"])
 
 
+    async def test_top_five_backup_pool_only_contains_eligible_cards_from_the_same_store(self):
+        primary_cards = ("青砖壁画", "夜间花市", "竹林鸟鸣", "沙洲日落", "盐田潮汐", "暖炉小羊")
+        companion_cards = ("绒线小帽", "圆盘颗粒", "茴香田野", "茧房雨幕", "陶俑墓坑", "蘑菇拼盘")
+        async with get_db() as db:
+            await db.executemany(
+                "INSERT INTO memories (id, content, type, created_at, embedding, archive_state) "
+                "VALUES (?, ?, 'event', ?, ?, 'active')",
+                [(f"fixture_p_{i}", text, time.time(), self.high_blob) for i, text in enumerate(primary_cards)],
+            )
+            await db.executemany(
+                "INSERT INTO chatroom_memories (room_id, scope, content, created_at, embedding, archive_state) "
+                "VALUES ('room_cr', 'connor', ?, ?, ?, 'active')",
+                [(text, time.time(), self.high_blob) for text in companion_cards],
+            )
+            await db.commit()
+
+        primary_extra, companion_extra = [], []
+        with patch.object(memory, "get_embedding", new=AsyncMock(return_value=self.q_vec)), patch.object(
+            chatroom, "get_embedding", new=AsyncMock(return_value=self.q_vec),
+        ):
+            primary = await chatroom.recall_main_chat_memories(
+                "合成检索问题", top_k=5, extra_matches=primary_extra,
+            )
+            companion = await chatroom.recall_chatroom_memories(
+                "合成检索问题", "", "connor", top_k=5, extra_matches=companion_extra,
+            )
+
+        self.assertEqual((len(primary), len(companion)), (5, 5))
+        self.assertTrue(primary_extra and companion_extra)
+        self.assertTrue(set(primary_cards) <= {m["content"] for m in primary + primary_extra})
+        self.assertTrue(set(companion_cards) <= {m["content"] for m in companion + companion_extra})
+        self.assertFalse(set(companion_cards) & {m["content"] for m in primary + primary_extra})
+        self.assertFalse(set(primary_cards) & {m["content"] for m in companion + companion_extra})
+        self.assertFalse(any(m["id"] == "mem_102" for m in primary + primary_extra))
+        self.assertFalse(any("整理书架" in m["content"] for m in companion + companion_extra))
+
+
 if __name__ == "__main__":
     unittest.main()

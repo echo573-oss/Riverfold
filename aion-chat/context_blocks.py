@@ -545,7 +545,10 @@ def apply_prompt_cache_layout(
     state = sorted((dict(m) for m in state), key=_state_order_key)
 
     if stabilize_window:
-        real_conv = _stabilize_timeline_window(real_conv, scope_key=scope_key)
+        from system_logs import is_private_model_call
+
+        if not is_private_model_call():
+            real_conv = _stabilize_timeline_window(real_conv, scope_key=scope_key)
     if not trailing:
         real_conv = _wrap_latest_turn(real_conv)
         anchor_target = state[-1] if state else (data[-1] if data else None)

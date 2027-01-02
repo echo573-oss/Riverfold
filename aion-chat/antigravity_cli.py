@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 AGENT_NAME = 'home-companion'
 VISION_AGENT_NAME = 'home-companion-vision'
 from config import DATA_DIR; CHAT_WORKSPACE = DATA_DIR / 'antigravity-login'
-from system_logs import build_tool_execution, current_log_id, record_tool_execution, update_runtime_info
+from system_logs import build_tool_execution, current_log_id, model_error_log_detail, record_tool_execution, update_runtime_info
 PROFILE_SOURCE = Path(__file__).parent / 'prompts' / 'antigravity_companion.md'
 VISION_PROFILE_SOURCE = PROFILE_SOURCE.with_name('antigravity_companion_vision.md')
 CLI_SETTINGS = Path.home() / '.gemini' / 'antigravity-cli' / 'settings.json'
@@ -579,7 +579,7 @@ async def _stream_with_start_retry(make_stream, *, attempts: int = 2, delay: flo
         except AntigravityError as exc:
             if attempt + 1 >= attempts or not _is_transient_start_failure(exc):
                 raise
-            log.warning('AGY 会话创建失败，准备重试：%s', str(exc)[:200])
+            log.warning('AGY 会话创建失败，准备重试：%s', model_error_log_detail(exc))
             await asyncio.sleep(delay)
 
 
@@ -1221,7 +1221,7 @@ class _AgySessionWorker:
                         and not emitted_output
                         and _is_transient_start_failure(exc)
                     ):
-                        log.warning('AGY 会话创建失败，准备重试：%s', str(exc)[:200])
+                        log.warning('AGY 会话创建失败，准备重试：%s', model_error_log_detail(exc))
                         await asyncio.sleep(2.5)
                         continue
                     if (
@@ -1230,7 +1230,7 @@ class _AgySessionWorker:
                         and not emitted_output
                         and _is_reused_disconnect_error(exc)
                     ):
-                        log.warning('AGY 热会话复用前连接中断，准备冷启动重连：%s', str(exc)[:200])
+                        log.warning('AGY 热会话复用前连接中断，准备冷启动重连：%s', model_error_log_detail(exc))
                         was_reused_retry = True
                         continue
                     raise
@@ -1238,7 +1238,7 @@ class _AgySessionWorker:
                     await self.close()
                     if isinstance(exc, (BrokenPipeError, OSError)):
                         if attempt == 0 and reused and not emitted_output:
-                            log.warning('AGY 热会话管道断开，准备冷启动重连：%s', str(exc)[:200])
+                            log.warning('AGY 热会话管道断开，准备冷启动重连：%s', model_error_log_detail(exc))
                             was_reused_retry = True
                             continue
                         raise AntigravityError('AGY 进程连接意外断开，请重试') from exc
@@ -1289,7 +1289,7 @@ class _AgySessionPool:
             worker = _AgySessionWorker(command, cwd, env)
             self._workers[session_key] = worker
 
-        async for event in worker.stream_turn(
+        async with contextlib.aclosing(worker.stream_turn(
             model=model,
             prompt=prompt,
             workspace=workspace,
@@ -1299,8 +1299,9 @@ class _AgySessionPool:
             on_turn_resolved=on_turn_resolved,
             idle_ttl_seconds=idle_ttl_seconds,
             priority=priority,
-        ):
-            yield event
+        )) as source:
+            async for event in source:
+                yield event
 
     async def close_all(self) -> None:
         workers = list(self._workers.values())
@@ -1313,9 +1314,12 @@ class _AgySessionPool:
 _SESSION_POOL = _AgySessionPool()
 
 
-async def close_antigravity_sessions() -> None:
-    """Close all persistent AGY CLI workers on shutdown or in tests."""
-    await _SESSION_POOL.close_all()
+async def close_antigravity_sessions(session_key: str | None = None) -> None:
+    """关闭指定会话；服务退出时才关闭全池。"""
+    if session_key is None:
+        await _SESSION_POOL.close_all()
+    elif worker := _SESSION_POOL._workers.pop(session_key, None):
+        await worker.close()
 
 
 async def stream_chat(
@@ -1344,7 +1348,7 @@ async def stream_chat(
     prepare_chat_workspace(workspace, vision=bool(image_paths or audio_paths))
     if not image_paths and not audio_paths:
         if session_key:
-            async for event in _SESSION_POOL.stream_turn(
+            async with contextlib.aclosing(_SESSION_POOL.stream_turn(
                 session_key,
                 binary=binary,
                 model=model,
@@ -1356,8 +1360,9 @@ async def stream_chat(
                 on_turn_resolved=on_turn_resolved,
                 idle_ttl_seconds=idle_ttl_seconds,
                 priority=priority,
-            ):
-                yield event
+            )) as source:
+                async for event in source:
+                    yield event
             return
         async for event in _stream_with_start_retry(
             lambda: _stream_chat(binary, prompt, model, workspace, timeout, effort=effort, priority=priority)):

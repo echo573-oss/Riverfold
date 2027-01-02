@@ -384,7 +384,12 @@ class _Session:
 _sessions: dict[str, _Session] = {}
 
 
-async def close_sessions():
+async def close_sessions(scope=None):
+    if scope is not None:
+        session = _sessions.pop(scope, None)
+        if session is not None:
+            await session.close()
+        return
     sessions = list(_sessions.values())
     _sessions.clear()
     await asyncio.gather(*(session.close() for session in sessions), return_exceptions=True)

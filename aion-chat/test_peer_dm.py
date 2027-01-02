@@ -1,3 +1,5 @@
+import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -99,7 +101,7 @@ class PeerDmTests(unittest.IsolatedAsyncioTestCase):
     async def test_prompt_uses_actor_only_timeline_relevant_memories_and_private_logging(self):
         import system_logs
 
-        async def capture(actor, messages, room):
+        async def capture(actor, messages, room, **kwargs):
             self.assertTrue(system_logs.is_private_model_call())
             self.assertIn(self.peer.SHARING_HINT, str(messages))
             self.assertIn("旧消息", str(messages))
@@ -116,14 +118,14 @@ class PeerDmTests(unittest.IsolatedAsyncioTestCase):
                     [{"sender": "aion", "content": "本次接话"}], id_="peer_new", mode="closed",
                     opener_context="只有发起方拿到的行动情况",
                 )
-        recall.assert_awaited_once_with("本次接话", "", "connor", top_k=3)
+        recall.assert_awaited_once_with("本次接话", "", "connor", top_k=5, extra_matches=[])
         self.assertEqual(result["message"], "回答")
 
     async def test_opening_prompt_warns_before_door_choice_and_uses_own_activity_only(self):
         from datetime import datetime
 
         fixed_now = datetime(2026, 12, 30, 8, 30, 53)
-        with patch("chatroom.recall_chatroom_memories", new=AsyncMock(return_value=[])), patch.object(
+        with patch("chatroom.recall_chatroom_memories", new=AsyncMock(return_value=[])) as recall, patch.object(
             self.peer, "_ask", new=AsyncMock(return_value={"mode": "closed"})
         ) as ask, patch.object(self.peer, "datetime") as mock_dt:
             mock_dt.now.return_value = fixed_now
@@ -131,6 +133,7 @@ class PeerDmTests(unittest.IsolatedAsyncioTestCase):
                 "connor", {}, {"aion": "岚", "connor": "Lumi"}, [],
                 id_="peer_new", mode="pending", opener_context="刚才自己的行动",
             )
+        recall.assert_awaited_once_with("刚才自己的行动", "", "connor", top_k=5, extra_matches=[])
         messages = ask.await_args.args[1]
         self.assertIn("系统当前的准确时间是 2026年12月30日  08:30:53", str(messages))
         self.assertIn("刚才自己的行动", str(messages))
@@ -163,7 +166,7 @@ class PeerDmTests(unittest.IsolatedAsyncioTestCase):
         await update_actor_config("connor", enabled=True, actions={"role_chat": True})
         seen = []
 
-        async def turn(actor, _room, _names, _transcript, *, id_, mode, opener_context):
+        async def turn(actor, _room, _names, _transcript, *, id_, mode, opener_context, remembered):
             self.assertEqual(PRIORITY_BACKGROUND, current_agy_priority())
             seen.append((actor, opener_context))
             return {"mode": "open", "message": "只存到他们俩", "end": True}
@@ -177,6 +180,184 @@ class PeerDmTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((exchange, "connor", "open"), (item["id"], item["opener"], item["mode"]))
         async with self.database.get_db() as db:
             self.assertEqual(await db.execute_fetchall("SELECT id FROM chatroom_messages"), [("old",)])
+
+    async def test_scoped_workers_reuse_json_turns_and_cold_recover_whole_cards(self):
+        from functools import partial
+
+        import ai_providers
+        import codex_app_server
+        from system_logs import is_private_model_call, list_logs
+        from test_codex_app_server import _MultiTurnProcess, _MultiTurnStdin
+
+        exchange = "peer_hot_fixture"
+        regular_key = "codex:ordinary"
+        scopes = [f"codex:{self.peer._session_scope(exchange, who)}" for who in ("aion", "connor")]
+        name = {"aion": "岚", "connor": "Lumi"}
+        card = "山茶标记\n- 这不是另一张卡。\n" + "尾字保持完整。" * 50
+        companion_card = "栀子标记仅属于 Lumi"
+        same_turns = {
+            "aion": [
+                {"mode": "closed", "sign": "纸灯", "message": "半句话\n下半句"},
+                {"message": "闭门句二", "end": False},
+                {"message": "闭门句三", "end": False},
+            ],
+            "connor": [
+                {"message": "Lumi 第一次接话", "end": False},
+                {"message": "Lumi 第二次接话", "end": False},
+            ],
+        }
+        processes = {}
+        counts = {"aion": 0, "connor": 0}
+        recall_counts = {"aion": 0, "connor": 0}
+        payloads = []
+
+        class JsonStdin(_MultiTurnStdin):
+            def _emit(wire, payload):
+                if payload.get("method") == "item/agentMessage/delta" and hasattr(wire.process, "actor"):
+                    actor = wire.process.actor
+                    reply = same_turns[actor][counts[actor]]
+                    counts[actor] += 1
+                    payload["params"]["delta"] = json.dumps(reply, ensure_ascii=False)
+                super()._emit(payload)
+
+        async def stream(command, **kwargs):
+            key = kwargs.get("session_key")
+
+            async def spawn(*_args, **_kwargs):
+                proc = _MultiTurnProcess()
+                proc.stdin = JsonStdin(proc)
+                if key in scopes:
+                    proc.actor = ("aion", "connor")[scopes.index(key)]
+                processes.setdefault(key, []).append(proc)
+                return proc
+
+            async for event in codex_app_server.stream_codex_app_server(command, spawn=spawn, **kwargs):
+                yield event
+
+        async def recall(actor, query, *, top_k, extra_matches):
+            self.assertTrue(is_private_model_call())
+            self.assertEqual(top_k, 5)
+            recall_counts[actor] += 1
+            if actor == "connor":
+                return [{"content": companion_card}]
+            if recall_counts[actor] == 2:
+                extra_matches.append({"content": "达标补位卡"})
+                return [{"content": card}, {"content": "只在第二次出现的新卡"}]
+            return [{"content": card}] if recall_counts[actor] == 1 else []
+
+        ask = self.peer._ask
+
+        async def capture(actor, messages, room, **kwargs):
+            reply = await ask(actor, messages, room, **kwargs)
+            meta = kwargs["meta"]
+            payloads.append(meta.get("_private_cli_turn", {}))
+            return reply
+
+        async def room_recall(query, room_id, actor, **kwargs):
+            self.assertEqual((room_id, actor), ("", "connor"))
+            return await recall(actor, query, **kwargs)
+
+        model = "Codex-5.6-Sol"
+        room = {"aion_model": model, "connor_model": model}
+        transcript, remembered = [], {"aion": {}, "connor": {}}
+        self.addAsyncCleanup(codex_app_server.close_codex_sessions)
+        with patch.object(ai_providers, "stream_codex_app_server", stream), patch.object(
+            ai_providers, "get_codex_script", return_value="mock-codex.js",
+        ), patch.object(ai_providers, "_build_codex_chat_environment", return_value={}), patch.object(
+            ai_providers, "_codex_chat_workspace", return_value="mock-workspace",
+        ), patch.object(ai_providers, "get_cli_version", new=AsyncMock(return_value="mock")), patch.object(
+            self.peer, "_ask", capture,
+        ), patch("chatroom.recall_main_chat_memories", partial(recall, "aion")), patch(
+            "chatroom.recall_chatroom_memories", room_recall,
+        ), patch("capabilities.is_capability_enabled", return_value=True):
+            for ix, who in enumerate(("aion", "connor", "aion", "connor", "aion")):
+                if ix == 4:
+                    await codex_app_server.close_codex_sessions(scopes[0])
+                reply = await self.peer._turn(
+                    who, room, name, transcript, id_=exchange, mode="closed" if ix else "pending",
+                    opener_context="虚构纸灯展的开场行动" if who == "aion" else "", remembered=remembered[who],
+                )
+                transcript.append({"sender": who, "content": reply["message"]})
+            # 其他作用域在清理本场时必须保留。
+            async for _ in stream(
+                ["ordinary"], env={}, cwd="mock-workspace", model="mock", prompt="另外的聊天",
+                image_paths=[], reasoning_summary="auto", session_key=regular_key,
+            ):
+                pass
+            await self.peer._close_sessions(exchange, tuple(name))
+            self.assertEqual(set(codex_app_server._SESSION_POOL._workers), {regular_key})
+            self.assertIsNone(processes[regular_key][0].returncode)
+            self.assertTrue(all(proc.returncode is not None for key in scopes for proc in processes[key]))
+
+        self.assertEqual([p.get("reused") for p in payloads], [False, False, True, True, False],
+                         [p.get("miss_reason") for p in payloads])
+        self.assertEqual((payloads[2]["deduped"], payloads[2]["backfilled"]), (1, 1))
+        self.assertLess(payloads[2]["sent_chars"], payloads[2]["full_chars"])
+        self.assertEqual([len(processes[key]) for key in scopes], [2, 1])
+
+        def prompt(proc, number):
+            return [m["params"]["input"][0]["text"] for m in proc.messages if m["method"] == "turn/start"][number]
+
+        lan, restarted = processes[scopes[0]]
+        lumi, = processes[scopes[1]]
+        self.assertIn(card, prompt(lan, 0))
+        self.assertNotIn(card, prompt(lan, 1))
+        self.assertIn("达标补位卡", prompt(lan, 1))
+        self.assertIn(card, prompt(restarted, 0))
+        self.assertIn("只在第二次出现的新卡", prompt(restarted, 0))
+        self.assertIn("达标补位卡", prompt(restarted, 0))
+        self.assertNotIn(companion_card, prompt(restarted, 0))
+        self.assertNotIn(card, prompt(lumi, 0))
+        self.assertNotIn(companion_card, prompt(lumi, 1))
+        self.assertNotIn("半句话", str(processes[regular_key][0].messages))
+        self.assertNotIn("闭门句二", str(list_logs()))
+
+
+    async def test_private_layout_and_raw_response_dump_never_keep_plaintext(self):
+        import ai_providers
+        import context_blocks
+        from system_logs import private_model_call
+
+        secret = "只在临时模型调用出现的暗号"
+        messages = [
+            {"role": "user", "content": secret + str(i), "_timeline_sender": "user"}
+            for i in range(context_blocks.TIMELINE_CACHE_MIN_WINDOW + 2)
+        ] + [context_blocks.context_message(context_blocks.CTX_RUNTIME, "系统时间")]
+        context_blocks.clear_timeline_cache_anchors()
+        self.addCleanup(context_blocks.clear_timeline_cache_anchors)
+        with private_model_call(), tempfile.TemporaryDirectory() as directory:
+            laid_out = context_blocks.apply_prompt_cache_layout(messages, enabled=True, scope_key="other-private-call")
+            self.assertEqual(sum("_timeline_sender" in m for m in laid_out), len(messages) - 1)
+            self.assertFalse(context_blocks._TIMELINE_ANCHOR_BUCKETS)
+            path = ai_providers._save_model_raw_response(
+                messages=messages, model_key="test", trace_label="private", raw_response=secret, filtered_response=secret,
+                started_at=1, finished_at=2, log_dir=Path(directory),
+            )
+            self.assertIsNone(path)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    async def test_cancelled_exchange_cleans_both_scopes_and_keeps_closed_body_out(self):
+        entered = asyncio.Event()
+
+        async def turn(actor, room, names, transcript, **kwargs):
+            if not transcript:
+                return {"mode": "closed", "sign": "纸灯", "message": "取消前的闭门暗号"}
+            entered.set()
+            await asyncio.Future()
+
+        with patch.object(self.peer, "_turn", side_effect=turn), patch(
+            "codex_app_server.close_codex_sessions", new_callable=AsyncMock,
+        ) as close_codex, patch("antigravity_cli.close_antigravity_sessions", new_callable=AsyncMock) as close_agy, patch(
+            "antigravity_acp.close_sessions", new_callable=AsyncMock,
+        ) as close_acp:
+            exchange = await self.peer.start_exchange()
+            await asyncio.wait_for(entered.wait(), 5)
+            await self.peer.stop()
+        keys = [self.peer._session_scope(exchange, actor) for actor in ("aion", "connor")]
+        for close, prefix in ((close_codex, "codex:"), (close_agy, "agy:"), (close_acp, "")):
+            self.assertEqual([call.args for call in close.await_args_list], [(prefix + key,) for key in keys])
+        item, = (await self.peer.list_exchanges())["items"]
+        self.assertEqual((item["state"], item["messages"]), ("interrupted", []))
 
     async def test_lumi_live_notification_uses_room_type_not_speaker(self):
         from ws import _with_notification_room_type

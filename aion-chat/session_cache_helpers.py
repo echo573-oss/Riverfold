@@ -15,6 +15,7 @@ from context_blocks import (
 )
 
 RECALLED_MEMORY_DEDUP_WINDOW_TURNS = 12
+RECALLED_MEMORY_MAX_RECORDS = 32
 RECALLED_MEMORIES_HEADER = "[相关记忆]"
 MEMORY_SOURCE_DETAILS_MARKER = "\n\n[记忆来源原文]"
 
@@ -248,7 +249,7 @@ def merge_session_recalled_memories(
     prev_records: list[dict] | None,
     new_items: list[dict],
     *,
-    max_records: int = 32,
+    max_records: int = RECALLED_MEMORY_MAX_RECORDS,
 ) -> list[dict]:
     """首次发送登记；滑窗唤醒的条目更新轮次并移到最新端。"""
     merged: dict[str, dict] = {}

@@ -31,6 +31,7 @@ DEFAULT_FULL_READ_TOTAL_CHARS = 36_000
 EXPLICIT_FULL_READ_MAX_CHARS = 120_000
 DEFAULT_CHUNK_LINES = 120
 DEFAULT_CHUNK_MAX_CHARS = 6_000
+CONTEXT_OUTPUT_RESERVE_TOKENS = 6_000
 MAX_SEARCH_MATCHES = 12
 SEARCH_CONTEXT_LINES = 2
 MAX_DOC_READ_ROUNDS = 4
@@ -452,7 +453,7 @@ def build_document_context_messages(
     explicit_full = user_requests_full_read(latest_user_text)
     ctx_tokens = model_context_tokens(model_key)
     used_tokens = max(0, int(existing_context_chars * 1.1))
-    available_tokens = max(4_000, ctx_tokens - used_tokens - 6_000)
+    available_tokens = max(4_000, ctx_tokens - used_tokens - CONTEXT_OUTPUT_RESERVE_TOKENS)
 
     if explicit_full:
         per_doc_char_limit = min(EXPLICIT_FULL_READ_MAX_CHARS, max(8_000, int(available_tokens * 0.60 / 1.2)))

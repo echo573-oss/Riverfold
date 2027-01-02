@@ -15,6 +15,7 @@ class EmbeddingClientTests(unittest.IsolatedAsyncioTestCase):
         self.clients = []
         self.response_delay = 0
         self.next_status = None
+        self.error_body = "server error"
         self.config = dict(api_key="first-key", base_url="https://first.test",
                            model="first-model", use_openai=True)
         real_client = httpx.AsyncClient
@@ -25,7 +26,7 @@ class EmbeddingClientTests(unittest.IsolatedAsyncioTestCase):
             if self.next_status is not None:
                 status = self.next_status
                 self.next_status = None
-                return httpx.Response(status, text="server error")
+                return httpx.Response(status, text=self.error_body)
             if request.url.host == "generativelanguage.googleapis.com":
                 return httpx.Response(200, json={"embedding": {"values": [0.5]}})
             return httpx.Response(200, json={"data": [{"embedding": [0.5]}]})
@@ -57,6 +58,29 @@ class EmbeddingClientTests(unittest.IsolatedAsyncioTestCase):
         await memory.close_embedding_client()
         self.assertEqual(await memory.get_embedding("again"), [0.5])
         self.assertEqual(len(self.clients), 2)
+
+    async def test_private_queries_bypass_shared_cache_and_dont_echo_error_bodies(self):
+        from io import StringIO
+        from contextlib import redirect_stdout
+        from system_logs import private_model_call
+
+        await memory.get_embedding("已有公开缓存")
+        with private_model_call():
+            await memory.get_embedding("已有公开缓存")
+            await asyncio.gather(memory.get_embedding("私密查询"), memory.get_embedding("私密查询"))
+            self.next_status = 400
+            self.error_body = "服务商回显私密查询"
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                self.assertIsNone(await memory.get_embedding("本次失败的私密查询"))
+            self.assertIn("400", stdout.getvalue())
+            self.assertNotIn(self.error_body, stdout.getvalue())
+        await memory.get_embedding("已有公开缓存")
+        await memory.get_embedding("私密查询")
+        await memory.get_embedding("私密查询")
+        self.assertEqual([json.loads(req.content)["input"] for req in self.requests], [
+            "已有公开缓存", "已有公开缓存", "私密查询", "私密查询", "本次失败的私密查询", "私密查询",
+        ])
 
     async def test_config_changes_apply_without_stale_authorization(self):
         await memory.get_embedding("one")

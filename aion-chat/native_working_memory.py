@@ -125,7 +125,9 @@ def begin(meta, model_key, timeline, recalled, surfaced, *, whisper=False, reset
 
 
 def _current(meta):
-    if not meta or meta.get("_parent_log_id") or meta.get("_ephemeral_session"):
+    from system_logs import is_private_model_call
+
+    if is_private_model_call() or not meta or meta.get("_parent_log_id") or meta.get("_ephemeral_session"):
         return None
     w = _windows.get(_key(meta))
     if w and w.pending[:2] == (id(meta), meta.get("_turn_id")):

@@ -73,6 +73,7 @@ from reasoning_effort import (
 from memory_observability import note_session_recall
 from session_cache_helpers import (
     RECALLED_MEMORY_DEDUP_WINDOW_TURNS,
+    RECALLED_MEMORY_MAX_RECORDS,
     recalled_memory_in_cooldown,
     RECALLED_MEMORIES_HEADER,
     current_turn_messages,
@@ -2150,10 +2151,11 @@ async def call_antigravity_cli(messages: list, model: str, meta: dict | None = N
             effort=effort_norm,
             agent=agent_name,
             roster_signature=_room_roster_signature(meta),
+            private_scope=meta.get("_private_cli_scope"),
         )
         if resolve_turn is not None:
             async def _on_agy_turn_resolved(_turn_prompt, _turn_images, reused, next_meta):
-                note_session_recall(meta, next_meta)
+                _note_cli_session_turn(meta, next_meta, reused)
                 update_runtime_info({
                     "environment": _build_session_runtime_environment(reused, next_meta)
                 })
@@ -2162,28 +2164,29 @@ async def call_antigravity_cli(messages: list, model: str, meta: dict | None = N
             stream_kwargs["resolve_turn"] = resolve_turn
             stream_kwargs["on_turn_resolved"] = _on_agy_turn_resolved
     try:
-        async for event in antigravity_cli.stream_chat(
+        async with aclosing(antigravity_cli.stream_chat(
             binary, prompt, model, **stream_kwargs,
-        ):
-            if event["kind"] == "text":
-                yield event["text"]
-            else:
-                if event["kind"] == "completed" and meta is not None:
-                    usage = event.get("usage", {})
-                    prompt_tokens = usage.get("input_tokens", 0)
-                    completion_tokens = usage.get("output_tokens", 0)
-                    total_tokens = usage.get("total_tokens", 0)
-                    meta["prompt_tokens"] = prompt_tokens
-                    meta["completion_tokens"] = completion_tokens
-                    meta["total_tokens"] = total_tokens
-                    meta["raw"] = {
-                        "prompt_tokens": prompt_tokens,
-                        "completion_tokens": completion_tokens,
-                        "total_tokens": total_tokens,
-                        "prompt_tokens_details": {"cached_tokens": usage.get("cache_read_tokens", 0)},
-                        "completion_tokens_details": {"reasoning_tokens": usage.get("thinking_tokens", 0)},
-                    }
-                yield StreamActivity()
+        )) as source:
+            async for event in source:
+                if event["kind"] == "text":
+                    yield event["text"]
+                else:
+                    if event["kind"] == "completed" and meta is not None:
+                        usage = event.get("usage", {})
+                        prompt_tokens = usage.get("input_tokens", 0)
+                        completion_tokens = usage.get("output_tokens", 0)
+                        total_tokens = usage.get("total_tokens", 0)
+                        meta["prompt_tokens"] = prompt_tokens
+                        meta["completion_tokens"] = completion_tokens
+                        meta["total_tokens"] = total_tokens
+                        meta["raw"] = {
+                            "prompt_tokens": prompt_tokens,
+                            "completion_tokens": completion_tokens,
+                            "total_tokens": total_tokens,
+                            "prompt_tokens_details": {"cached_tokens": usage.get("cache_read_tokens", 0)},
+                            "completion_tokens_details": {"reasoning_tokens": usage.get("thinking_tokens", 0)},
+                        }
+                    yield StreamActivity()
     except (antigravity_cli.AntigravityError, OSError) as error:
         yield f"[AntigravityCLI错误] {error}"
 
@@ -2243,10 +2246,11 @@ async def call_antigravity_acp(messages: list, model: str, meta: dict | None = N
         resolver = _build_agy_session_resolver(
             prompt_messages, full_prompt=prompt, model=model, effort=effort, agent=antigravity_cli.AGENT_NAME,
             allow_delta_images=True, roster_signature=_room_roster_signature(meta),
+            private_scope=meta.get("_private_cli_scope"),
         )
         if resolver is not None:
             surface = "private" if meta.get("_conv_id") or meta.get("conv_id") else "room"
-            scope = f"{surface}:{_codex_session_scope_key(meta)}"
+            scope = meta.get("_private_cli_scope") or f"{surface}:{_codex_session_scope_key(meta)}"
     record_runtime_info(provider="antigravity_acp", model_id=model, endpoint="stdio://agy",
                         api_interface="antigravity_acp_jsonrpc",
                         environment={"audio_count": len(audio_paths), "video_count": len(video_paths)})
@@ -2280,7 +2284,7 @@ async def call_antigravity_acp(messages: list, model: str, meta: dict | None = N
                     meta["reasoning_content"] = meta.get("reasoning_content", "") + data
                 elif kind == "session":
                     reused, state = data
-                    note_session_recall(meta, state)
+                    _note_cli_session_turn(meta or {}, state, reused)
                     update_runtime_info({"environment": _build_session_runtime_environment(reused, state)})
                 elif kind == "usage" and isinstance(data, dict) and data:
                     # 实测 AGY ACP 把未命中输入和缓存读取分开回报。日志的输入总数必须包含两者，
@@ -2884,6 +2888,8 @@ def _find_codex_thread_overlap(sent_fps: list[str], conv_fps: list[str]) -> int 
 def _codex_session_scope_key(meta: dict | None) -> str:
     """提取持久化 Codex/CLI/ACP 会话与上下文缓存的隔离键，优先私有/结构化键名，再兼容旧键。"""
     meta = meta or {}
+    if is_private_model_call() and meta.get("_private_cli_scope"):
+        return meta["_private_cli_scope"]
     lab_session_key = meta.get("_lab_session_key")
     if lab_session_key:
         return str(lab_session_key)
@@ -2913,6 +2919,8 @@ def _should_use_persistent_cli_session(meta: dict | None) -> bool:
         return False
     if meta.get("_ephemeral_session") or meta.get("_parent_log_id"):
         return False
+    if is_private_model_call() or meta.get("_private_cli_scope"):
+        return bool(is_private_model_call() and meta.get("_private_cli_scope"))
     if str(meta.get("_lab_session_key") or "").strip():
         return True
     if str(meta.get("_conv_id") or meta.get("conv_id") or "").strip():
@@ -3291,6 +3299,21 @@ def _build_session_runtime_environment(reused: bool, next_meta: dict | None) -> 
     return env_updates
 
 
+def _note_cli_session_turn(meta: dict, state: dict, reused: bool):
+    note_session_recall(meta, state)
+    if is_private_model_call() and meta.get("_private_cli_scope"):
+        # 仅交给当前调用，供整卡冷恢复及隔离验收；不会进入共享诊断。
+        meta["_private_cli_turn"] = {
+            "reused": reused,
+            "miss_reason": state["cache_miss_reason"],
+            "sent_chars": state["sent_prompt_chars"],
+            "full_chars": state["full_prompt_chars"],
+            "deduped": state.get("deduped_recalled_count", 0),
+            "backfilled": state.get("backfilled_recalled_count", 0),
+            "sent_memory_fps": set(state.get("_recall_sent_flags") or ()),
+        }
+
+
 def _room_roster_signature(meta: dict | None):
     """房间成员版本与在场名单签名：成员加入、退出、重进或同名替换时强制失效旧热会话。"""
     if not isinstance(meta, dict):
@@ -3314,10 +3337,11 @@ def _build_cli_session_resolver(
     full_audio_paths: tuple[str, ...] = (),
     include_audio: bool = False,
     roster_signature=None,
+    private_scope: str | None = None,
 ):
     """为符合条件的聊天对话构建增量续写解析器；不满足时返回 None 走一次性会话。"""
-    if is_private_model_call():
-        # 自主心树的摘要可能也带普通聊天时间线；不能复用普通聊天的模型会话。
+    if is_private_model_call() != bool(private_scope):
+        # 私密调用必须显式走本场作用域，普通会话键不能放行。
         return None
     try:
         from capabilities import is_capability_enabled
@@ -3365,6 +3389,7 @@ def _build_cli_session_resolver(
         json.dumps(sig_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
     ).hexdigest()
     conv_fps = [timeline_turn_fingerprint(m) for m in real_conv]
+    record_limit = 0 if private_scope else RECALLED_MEMORY_MAX_RECORDS
 
     def resolve_turn(active_state: dict | None):
         fresh_slow_hashes = _collect_slow_context_hashes(list(data) + list(state))
@@ -3388,13 +3413,18 @@ def _build_cli_session_resolver(
                     first_tail = tail_msgs[0]
                     last_reply_raw = str(active_state.get("last_reply_text") or "")
                     first_tail_text = str(first_tail.get("content") or "")
+                    if private_scope:
+                        from model_json import extract_json_object
+
+                        reply = extract_json_object(last_reply_raw)
+                        reply_text = reply.get("message") if reply else None
+                        matches = isinstance(reply_text, str) and reply_text.strip() == first_tail_text.strip()
+                    else:
+                        matches = _codex_reply_matches_thread(last_reply_raw, first_tail_text)
                     if not (
                         len(tail_msgs) >= 2
                         and first_tail.get("_timeline_sender") not in ("user", "", None)
-                        and _codex_reply_matches_thread(
-                            last_reply_raw,
-                            first_tail_text,
-                        )
+                        and matches
                     ):
                         miss_reason = "reply_mismatch"
                     else:
@@ -3423,7 +3453,7 @@ def _build_cli_session_resolver(
                             dedup_enabled = _is_session_context_dedup_enabled()
                             kept_data, kept_state, next_hashes, deduped_slots, saved_chars = (
                                 _dedup_incremental_context_messages(
-                                    data,
+                                    [msg for msg in data if not msg.get("_cold_start_only")] if private_scope else data,
                                     state,
                                     active_state.get("slow_context_hashes"),
                                     enabled=dedup_enabled,
@@ -3447,6 +3477,7 @@ def _build_cli_session_resolver(
                                 prev_recalled_records,
                                 current_turn=next_turn,
                                 enabled=dedup_enabled,
+                                dedup_window_turns=None if private_scope else RECALLED_MEMORY_DEDUP_WINDOW_TURNS,
                                 skipped_fps=skipped_recalled_fps,
                             )
                             if deduped_recalled_count > 0:
@@ -3464,7 +3495,7 @@ def _build_cli_session_resolver(
                                 prev_recalled_records, current_turn=next_turn
                             )
                             next_recalled_records = merge_session_recalled_memories(
-                                prev_recalled_records, new_recalled_items
+                                prev_recalled_records, new_recalled_items, max_records=record_limit,
                             )
                             sent_recalled_memories = [
                                 {
@@ -3559,7 +3590,7 @@ def _build_cli_session_resolver(
             "thread_turn_limit": max_incremental_turns,
             "slow_context_hashes": fresh_slow_hashes,
             "seen_notice_channels": initial_seen_notices,
-            "session_recalled_memories": merge_session_recalled_memories(None, initial_new_items),
+            "session_recalled_memories": merge_session_recalled_memories(None, initial_new_items, max_records=record_limit),
             "carried_memories": [],
             "sent_recalled_memories": initial_sent_recalled,
             "_recall_sent_flags": {item["fp"]: (False, False) for item in initial_sent_items},
@@ -3594,6 +3625,7 @@ def _build_agy_session_resolver(
     agent: str,
     allow_delta_images: bool = False,
     roster_signature=None,
+    private_scope: str | None = None,
 ):
     """构建 AGY 增量续写解析器；旧线路仍禁止在文本热会话内发送原图。"""
     return _build_cli_session_resolver(
@@ -3605,6 +3637,7 @@ def _build_agy_session_resolver(
         sig_extra={"model": model, "effort": effort, "agent": agent},
         allow_delta_images=allow_delta_images,
         roster_signature=roster_signature,
+        private_scope=private_scope,
     )
 
 
@@ -3639,6 +3672,7 @@ def _build_codex_thread_resolver(
     include_audio: bool = False,
     roster_signature=None,
     isolated_companion: bool = False,
+    private_scope: str | None = None,
 ):
     """为符合条件的聊天对话构建同一线程增量续写解析器；不满足时返回 None 走一次性会话。"""
     dev_digest = hashlib.sha256(developer_instructions.encode("utf-8")).hexdigest()[:16] if developer_instructions else ""
@@ -3664,6 +3698,7 @@ def _build_codex_thread_resolver(
         full_audio_paths=full_audio_paths,
         include_audio=include_audio,
         roster_signature=roster_signature,
+        private_scope=private_scope,
     )
 
 
@@ -3790,6 +3825,7 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                     developer_instructions=developer_instructions,
                     roster_signature=_room_roster_signature(meta),
                     isolated_companion=isolated_companion,
+                    private_scope=(meta or {}).get("_private_cli_scope"),
                 )
                 if main_chat
                 else None
@@ -3819,7 +3855,7 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                 async def _on_turn_resolved(turn_prompt, turn_images, reused, next_meta):
                     nonlocal prompt_logged
                     prompt_logged = True
-                    note_session_recall(meta, next_meta)
+                    _note_cli_session_turn(meta, next_meta, reused)
                     turn_audios = tuple((next_meta or {}).get("turn_audio_paths") or ())
                     await record_cli_prompt(
                         turn_prompt,
@@ -3841,22 +3877,23 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                     images=(*image_paths, *audio_paths),
                 )
 
-            async for event in own_stream(stream_codex_app_server(cmd, **stream_kwargs)):
-                if event.kind == "text_delta" and event.text:
-                    yield event.text
-                elif event.kind == "reasoning_delta" and event.text:
-                    if meta is not None:
-                        current = str(meta.get("reasoning_content") or "")
-                        meta["reasoning_content"] = current + event.text
-                    yield StreamActivity()
-                elif event.kind == "usage":
-                    _apply_codex_usage_meta(
-                        meta,
-                        _normalize_codex_app_server_usage(event.usage),
-                    )
-                    yield StreamActivity()
-                elif event.kind == "activity":
-                    yield StreamActivity()
+            async with aclosing(own_stream(stream_codex_app_server(cmd, **stream_kwargs))) as source:
+                async for event in source:
+                    if event.kind == "text_delta" and event.text:
+                        yield event.text
+                    elif event.kind == "reasoning_delta" and event.text:
+                        if meta is not None:
+                            current = str(meta.get("reasoning_content") or "")
+                            meta["reasoning_content"] = current + event.text
+                        yield StreamActivity()
+                    elif event.kind == "usage":
+                        _apply_codex_usage_meta(
+                            meta,
+                            _normalize_codex_app_server_usage(event.usage),
+                        )
+                        yield StreamActivity()
+                    elif event.kind == "activity":
+                        yield StreamActivity()
             if not prompt_logged:
                 await record_cli_prompt(
                     prompt,
@@ -3986,6 +4023,8 @@ def _save_model_raw_response(
     log_dir: Path = MODEL_RAW_RESPONSE_DIR,
 ) -> Path | None:
     """保存模型调用的原始返回和请求上下文，供近三天故障追踪。"""
+    if is_private_model_call():
+        return None
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
         _cleanup_model_raw_responses(log_dir, finished_at)
@@ -4491,8 +4530,9 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
                 if (call_meta and (call_meta.get("_effort_validated") or call_meta.get("_reasoning_effort_unset")))
                 else ((call_meta and call_meta.get("reasoning_effort")) or SETTINGS.get("siwc_reasoning_effort"))
             )
-            async for chunk in call_antigravity_cli(normalized, cfg["model"], call_meta, temperature, max_tokens, effort=agy_effort):
-                yield chunk
+            async with aclosing(call_antigravity_cli(normalized, cfg["model"], call_meta, temperature, max_tokens, effort=agy_effort)) as source:
+                async for chunk in source:
+                    yield chunk
         elif cfg["provider"] == "antigravity_acp":
             async with aclosing(call_antigravity_acp(normalized, cfg["model"], call_meta)) as source:
                 async for chunk in source:
@@ -4511,12 +4551,13 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
                 (call_meta and (call_meta.get("model_verbosity") or call_meta.get("codex_verbosity")))
                 or SETTINGS.get("codex_verbosity")
             )
-            async for chunk in call_codex_cli(
+            async with aclosing(call_codex_cli(
                 normalized, cfg["model"], call_meta, temperature, max_tokens,
                 reasoning_effort=codex_effort, verbosity=codex_verbosity,
                 include_audio=bool(cfg.get("audio", False)),
-            ):
-                yield chunk
+            )) as source:
+                async for chunk in source:
+                    yield chunk
         elif cfg["provider"] == "siwc":
             async for chunk in call_siwc(normalized, cfg["model"], call_meta, temperature, max_tokens, request_timeout=request_timeout):
                 yield chunk

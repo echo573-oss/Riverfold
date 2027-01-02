@@ -229,6 +229,8 @@ def _embedding_cache_key(ecfg: dict, text: str, proxy: str | None) -> tuple:
 async def _fetch_embedding_once(
     ecfg: dict, text: str, proxy: str | None, *, httpx_module=None
 ) -> list[float] | None:
+    from system_logs import is_private_model_call
+
     if ecfg["use_openai"]:
         url = f"{ecfg['base_url']}/v1/embeddings"
         headers = {"Authorization": f"Bearer {ecfg['api_key']}", "Content-Type": "application/json"}
@@ -236,11 +238,13 @@ async def _fetch_embedding_once(
         try:
             resp = await _get_embedding_client(httpx_module=httpx_module).post(url, json=body, headers=headers)
             if resp.status_code != 200:
-                print(f"[Embedding] OpenAI 兼容调用失败 {resp.status_code}: {resp.text[:300]}")
+                detail = "" if is_private_model_call() else f": {resp.text[:300]}"
+                print(f"[Embedding] OpenAI 兼容调用失败 {resp.status_code}{detail}")
                 return None
             return resp.json()["data"][0]["embedding"]
         except Exception as e:
-            print(f"[Embedding] 调用异常: {type(e).__name__}: {e}")
+            detail = "" if is_private_model_call() else f": {e}"
+            print(f"[Embedding] 调用异常: {type(e).__name__}{detail}")
             return None
 
     model = ecfg["model"]
@@ -314,6 +318,17 @@ async def get_embedding(
 
     snap_model = current_embedding_model_key(ecfg)
     proxy = None if ecfg.get("use_openai") else _native_gemini_proxy()
+    from system_logs import is_private_model_call
+
+    if is_private_model_call():
+        # 查询原文不进入共享缓存或并发合并表；取消时也不留下脱离调用者的任务。
+        try:
+            async with asyncio.timeout(timeout):
+                result = await _fetch_embedding_once(ecfg, text, proxy, httpx_module=httpx_module)
+        except TimeoutError:
+            return None
+        return TaggedEmbedding(result, model_key=snap_model) if result else None
+
     cache_key = _embedding_cache_key(ecfg, text, proxy)
     cached = _embedding_cache.get(cache_key)
     if cached is not None:
