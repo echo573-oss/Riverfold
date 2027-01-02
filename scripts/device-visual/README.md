@@ -8,9 +8,9 @@
 | `chat-device-diff.js` | 真机对照：用「小家验收」APK 的真实 WebView 经 `adb reverse` 加载合成页面。操作者打开脚本提示的地址；脚本只做转发、读状态和截图，不启动 App。支持软键盘检查及 `--fold-watch` 折叠屏对照。 |
 | `pixel-diff.py` | 比较上面两者输出的每对 `*.before.png` / `*.after.png`，生成差异图。 |
 | `chat-fixtures.js` | 公共部分：合成消息/房间/皮肤、组件陈列、弹层、接口替身，以及依赖定位。新场景或新组件加在这里。 |
-| `capture.py`、`scene.*` | 更早的单场景真机截图（信笺主题），与上面互不依赖。 |
+| `capture.py`、`scene.*` | 旧信笺基准工具，直接启动正式包，不用于日常真机验收。 |
 | `measure-display.js` | 只读显示环境与视口复测工具（桌面直启真实 Chrome/Edge CDP，手机经 ADB + WebView CDP），配合 [`docs/device-display-profile.md`](../../docs/device-display-profile.md) 更新真实设备档案。 |
-| `page-shot.js` | 按需单页双主题审美自审截图工具：使用合成接口响应，一键生成任意页面在桌面/手机 × 浅色/深色及点击弹窗后的真实渲染截图与主题变量摘要（不进日常测试门禁）。 |
+| `page-shot.js` | 按需单页审美自审：用合成接口响应生成桌面/手机及弹窗截图与主题变量摘要（不进日常测试门禁）。 |
 
 ## 小家验收 APK（聊天、附件、缓存等共用）
 
@@ -31,6 +31,8 @@ powershell -ExecutionPolicy Bypass -File scripts/android-acceptance.ps1 -Action 
 
 手头已有验收 APK 时可跳过构建，用 `-Apk <文件>`；安装前脚本核对包名。已有离线 Gradle 环境可给构建传 `-Offline -Gradle <gradle.bat>`。验收只使用隔离合成数据或明确授权的成品副本；验收包并不验证生产推送。
 
+手动或 AutoGLM 验收按 [AGENTS.md 的主题约定](../../AGENTS.md#android-真机验收)：从「小家验收」聊天页左上角返回**当前隔离地址**的小家首页，若页面是黑夜，点时钟切到白天，再打开目标页确认后截图。私聊和聊天室没有已存设置时会采用黑夜并保存；白天/黑夜保存在验收包 WebView 当前来源的 `localStorage`（换端口就是新来源），更新 APK 不会重置。Android 原生外壳和采用 `prefers-color-scheme` 的页面区域可能随设备主题变化，验收这些区域用对应主题的测试设备，不用脚本改整机主题。
+
 ## 视觉回归怎么跑
 
 ```powershell
@@ -41,14 +43,17 @@ node scripts/device-visual/chat-browser-diff.js --before origin/main --self-chec
 python scripts/device-visual/pixel-diff.py <输出目录>
 
 # 真机（先安装「小家验收」并解锁；按输出提示在手机打开对应地址）
-node scripts/device-visual/chat-device-diff.js --before origin/main --only "^(lan-dark|lumi-light-keyboard)$"
-node scripts/device-visual/chat-device-diff.js --fold-watch lan-dark --changes 2 --wait 120   # 每次在 120 秒内展开/合上手机
+node scripts/device-visual/chat-device-diff.js --before origin/main --only "^lan-light$"
+node scripts/device-visual/chat-device-diff.js --fold-watch lan-light --changes 2 --wait 120  # 每次在 120 秒内展开/合上手机
+# 按需补验深色，也可用 --only '.*' 跑完整场景矩阵
+node scripts/device-visual/chat-device-diff.js --before origin/main --only "^lan-dark$"
 python scripts/device-visual/pixel-diff.py <输出目录> --device
-# 单页双主题审美自审（新增或大改可见页面/弹窗时按需）
+# 单页审美自审；需要补验深色时加 --themes light,dark
 node scripts/device-visual/page-shot.js --html aion-chat/static/steward-life-memory.html --url "/life-memory?room=demo" --mock D:\Temp\mock.json --click ".entry-open" --wait "#card[open]" --out D:\Temp\life-shot
 ```
 
 - `--before` / `--after` 可给 `static` 目录或 git 提交/分支（自动导出到系统临时目录，带完成标记，中断留下的残缺目录会重导）；`--after` 默认当前工作区。
+- 真机对照不传 `--only` 时仅跑浅色场景；脚本使用合成页面所在端口的现有主题存储键，不改 APK 或整机设置。
 - `--expect` 匹配的是 `属性: 旧值 → 新值` 这样的文字。Windows PowerShell 5 可能把命令行或脚本里的非 ASCII 字符（如 `→`）传坏，正则里请用 `\S` 代替箭头，例如 `--expect "^animation-name: camDotBounce \S songGenDotBounce$"`。
 - 截图、`report.json`、`device-log.json` 默认写到系统临时目录 `riverfold-visual/`（随 `TEMP`，C 盘紧张时先 `$env:TEMP='D:\Temp'`），不进 Git。
 - 浏览器单个场景约 30 秒、全量约 25 分钟，请后台运行并把输出写进日志，不要与其它重负载测试同时跑。
@@ -60,8 +65,8 @@ node scripts/device-visual/page-shot.js --html aion-chat/static/steward-life-mem
 - **计算样式**：除 `--expect` 正则允许的差异外，任何属性或布局变化都会列为 `DIFF`。
 - **时序噪声**：动画已暂停在第 0 帧、随机数和时间固定，但偶尔仍有入场动画没停稳（`opacity`/`transform` 停在中途）。遇到 `DIFF` 先单独重跑该场景，再用 `--self-check` 自比；自比也不一致就是噪声。`#securityAlertOverlay` 运行时注入，已固定排除。
 - **像素**：按 R/G/B 三通道里最大的差算（纯蓝、暗红的变化也能抓到）。实测同一份样式自比最大通道差 ≤ 4，计算样式完全一致时浏览器毛玻璃边缘偶有 ≤ 12；默认门槛为通道差 > 18 才算明显变化。
-- **真机 `INVALID`**：以下任一不满足即为验证无效、退出码 1，不能当作通过——样式表全部来自本次测试目录 `/vstatic/`（没被 APK 缓存顶替）；施工前后加载的样式表确有不同；前后两张在同一块屏、同一尺寸；键盘场景两侧都能弹出并收起；`--fold-watch` 每次切屏后都收到页面的新回报、视口确实变化、没有横向溢出、页面铺满当前屏。
-- **APK 本地缓存**：小家 APK 按路径把 `/chat`、`/static/*` 换成手机上的现役版本。真机工具把页面挂在 `/visual/`、页面 HTML 里的 `/static/` 引用改走 `/vstatic/`。输入光标在测试页里设为透明，避免闪烁造成随机差异。
+- **真机 `INVALID`**：以下任一不满足即为验证无效、退出码 1，不能当作通过——页面实际主题与场景一致；样式来自本次测试目录 `/vstatic/`、没有引用 `/static/` 下的样式；施工前后加载的样式表确有不同；前后两张在同一块屏、同一尺寸；键盘场景两侧都能弹出并收起；`--fold-watch` 每次切屏后都收到页面的新回报、视口确实变化、没有横向溢出、页面铺满当前屏。
+- **APK 本地缓存**：真机工具通过隔离端口的 `/chat?…` 提供合成页，HTML 里的 `/static/` 引用改走 `/vstatic/`，避开 APK 的按路径资源缓存。输入光标在测试页里设为透明，避免闪烁造成随机差异。
 - 真机只验证外观与交互，计算样式逐项对比以浏览器为准。
 
 ## 限制

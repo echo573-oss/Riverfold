@@ -2,7 +2,8 @@
 // 操作者在验收包打开指定地址；脚本只做 USB 转发、读取状态和截图，不启动或切换任何 APK。
 //
 // node scripts/device-visual/chat-device-diff.js --before origin/main [--after <目录或提交>] [--out <目录>] [--only <场景正则>] [--serial <设备>]
-// node scripts/device-visual/chat-device-diff.js --fold-watch lan-dark [--changes 2] [--after ...]
+//   不指定 --only 时只跑浅色场景；--only '.*' 可显式跑完整矩阵。
+// node scripts/device-visual/chat-device-diff.js --fold-watch lan-light [--changes 2] [--after ...]
 //   --fold-watch：只加载施工后的一个场景，每次检测到折叠/展开就截一张并记录视口宽高，用来看布局能否恢复。
 //   截图按当前屏命名 outer-* / inner-*；对比用：python scripts/device-visual/pixel-diff.py <输出目录> --device
 'use strict';
@@ -50,7 +51,7 @@ window.addEventListener('load', () => setTimeout(async () => {
     const input = document.getElementById('input');
     const r = input ? input.getBoundingClientRect() : null;
     const sheets = [...document.styleSheets].map(s => s.href || '').filter(Boolean).map(h => { const u = new URL(h); return u.pathname + u.search; });
-    fetch('/report', { method: 'POST', body: JSON.stringify({ loadId: new URLSearchParams(location.search).get('visual'), dpr: devicePixelRatio, w: innerWidth, h: innerHeight, sheets,
+    fetch('/report', { method: 'POST', body: JSON.stringify({ loadId: new URLSearchParams(location.search).get('visual'), theme: document.body.dataset.theme, dpr: devicePixelRatio, w: innerWidth, h: innerHeight, sheets,
       scrollW: document.documentElement.scrollWidth, input: r && { x: r.x, y: r.y, w: r.width, h: r.height } }) });
   };
   report();
@@ -58,9 +59,8 @@ window.addEventListener('load', () => setTimeout(async () => {
 }, 2200));
 </script>`;
 
-// 小家 APK 的共享资源缓存按路径（忽略 ?v=）拦截 /chat、/chatroom 与 /static/*，会换成手机上的现役版本，
-// 造成“前后两张一样”的假通过。所以测试页挂在 /visual/ 下，页面里的 /static/ 引用改走 /vstatic/；
-// 每个场景回报的 sheets 用来核对前后确实加载了各自那一份样式。
+// APK 共享资源缓存按路径（忽略 ?v=）工作，可能把两侧的 /static/ 样式换成同一份。
+// 合成页 HTML 中的 /static/ 引用改走 /vstatic/；场景回报的 sheets 用来核对两侧各自加载的样式。
 function sceneHtml(file) {
   const scene = state.scene;
   const html = fs.readFileSync(path.join(state.root, file + '.html'), 'utf8').replace(/(["'(])\/static\//g, '$1/vstatic/');
@@ -73,8 +73,9 @@ function sceneHtml(file) {
 }
 
 // 证据核对：任何一条不满足，这组截图就算“验证无效”，不能当作通过。
-function checkCapture(info, label) {
+function checkCapture(info, label, theme) {
   const out = [];
+  if (info.report?.theme !== theme) out.push(`${label}：页面实际主题 ${info.report?.theme || '未报告'}，预期 ${theme}`);
   const sheets = (info.report && info.report.sheets) || [];
   const css = sheets.filter(h => /\.css(\?|$)/.test(h));
   if (!css.length) out.push(`${label}：没有读到任何样式表`);
@@ -85,7 +86,7 @@ function checkCapture(info, label) {
   return out;
 }
 function checkPair(scene, entry) {
-  const out = [...checkCapture(entry.before, '施工前'), ...checkCapture(entry.after, '施工后')];
+  const out = [...checkCapture(entry.before, '施工前', scene.theme), ...checkCapture(entry.after, '施工后', scene.theme)];
   if (entry.before.screen !== entry.after.screen || entry.before.png !== entry.after.png) {
     out.push(`前后不在同一块屏：${entry.before.screen} ${entry.before.png} → ${entry.after.screen} ${entry.after.png}`);
   }
@@ -237,7 +238,7 @@ async function foldWatch(sceneName) {
       if (prev && r.w === prev.w && r.h === prev.h) issues.push(`屏幕切换后视口没变（${r.w}x${r.h}）`);
       if (r.scrollW > r.w + 1) issues.push(`页面横向溢出：内容宽 ${r.scrollW} > 视口 ${r.w}`);
       if (Math.abs(Math.round(r.w * r.dpr) - px.w) > 2) issues.push(`视口宽 ${r.w}×${r.dpr} 与截图宽 ${px.w} 不符，页面可能没铺满当前屏`);
-      issues.push(...checkCapture({ report: r }, `第 ${n} 张`));
+      issues.push(...checkCapture({ report: r }, `第 ${n} 张`, scene.theme));
     }
     log.push({ n, screen: px.screen, png: `${px.w}x${px.h}`, report: r, issues });
     console.log(`${issues.length ? 'INVALID' : 'ok     '} 第 ${n} 张：${px.screen} ${px.w}x${px.h} 视口 ${r ? `${r.w}x${r.h} 内容宽 ${r.scrollW}` : '无回报'}`);
@@ -291,7 +292,8 @@ function cleanup() {
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { console.error(`收到 ${sig}，收尾后退出`); cleanup(); process.exit(130); });
 
 (async () => {
-  const selected = SCENES.filter(s => !opts.only || new RegExp(opts.only).test(s.name));
+  const only = opts.only ? new RegExp(opts.only) : null;
+  const selected = SCENES.filter(s => only ? only.test(s.name) : s.theme === 'light');
   if (!opts.foldWatch && !selected.length) throw new Error(`--only ${opts.only} 没有匹配到任何场景。可用：${SCENES.map(s => s.name).join(' ')}`);
   if (!/\tdevice\b/.test(adb('devices').toString())) throw new Error('没有已授权的设备，请在手机上允许 USB 调试。');
   if (!adb('shell', 'pm', 'path', PKG).toString().includes('package:')) {

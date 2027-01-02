@@ -127,6 +127,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Suite
 ### Android 真机验收
 
 - 涉及 Android 聊天、附件、媒体播放、UI、缓存等真机验收时，优先复用独立包名（`com.aion.chat.acceptance`）的「小家验收」APK，通过隔离测试实例完成验证；不随意切换现役 App 的连接地址，不重复建设同类测试入口。
+- **UI 施工与真机视觉验收默认用浅色**：日常截图前确认实际页面是浅色，换测试地址后重新核对；优先用小家现有白天/黑夜切换，不覆盖正式 APK 的主题或用户偏好。改动主题切换、系统主题跟随或公共视觉样式时，补验受影响的深色场景。
 - 仅服务端或 Web 前端变更时，优先切换测试地址；涉及 Android 原生代码变更时，按需重新构建验收 APK。
 - 验收包不能替代生产推送等被禁用原生服务的专项测试。
 - 操作方法统一参见 [scripts/device-visual/README.md](scripts/device-visual/README.md) 和 [scripts/android-acceptance.ps1](scripts/android-acceptance.ps1)。
@@ -145,7 +146,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1 -Suite
 
 - 注释与用户可见文案用中文，代码标识符用英文。
 - 页面保持 HTML / CSS / JS 分离；共享样式与工具放 `common.css` / `common.js`。
-- **UI 与审美按需遵循 [docs/ui-ux-guide.md](docs/ui-ux-guide.md)**：新增或修改页面入口、交互、文案或样式时阅读该文档（纯后端及微小文案调整不加美工流程）。新建普通子页默认在 `<html>` 声明 `data-page-theme="subpage"` 接入公共双主题审美基准；日常生活页与重点体验页在设计前须同步阅读 [docs/design-preferences.md](docs/design-preferences.md)；新增或大改用户可见页面时须完成桌面/手机 × 浅色/深色实际截图自审（覆盖新增重要弹窗，可按需用 `scripts/device-visual/page-shot.js`）。
+- **UI 与审美按需遵循 [docs/ui-ux-guide.md](docs/ui-ux-guide.md)**：新增或修改页面入口、交互、文案或样式时阅读该文档（纯后端及微小文案调整不加美工流程）。新建普通子页默认在 `<html>` 声明 `data-page-theme="subpage"` 接入公共双主题审美基准；日常生活页与重点体验页在设计前须同步阅读 [docs/design-preferences.md](docs/design-preferences.md)；新增或大改用户可见页面时须完成桌面与手机的实际截图自审（覆盖新增重要弹窗，主题按上文验收约定，可按需用 `scripts/device-visual/page-shot.js`）。
 - **高频常驻、低频进菜单**：新增可见入口前先确定挂载位置与触发手势，次级操作默认收进长按 / 右键 / `…` 菜单，禁止往消息气泡旁平铺裸文字按钮或使用原生 `alert`/`confirm`/`prompt`。
 - **外派前端写死规格**：通过 `cli-coder` 等外派涉及前端的改动时，任务书必须明确入口位置、触发方式与复用的既有 CSS 类名/变量，不让模型自由发挥 UI 落点。
 - **先复用、顺手整合（保持各板块体验一致）**：

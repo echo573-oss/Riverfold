@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 按需单页双主题审美自审截图脚本（不进日常测试门禁，不连小家服务、不读 aion-chat/data）。
+// 按需单页审美自审截图脚本（不进日常测试门禁，不连小家服务、不读 aion-chat/data）。
 // 用法示例：
 //   node scripts/device-visual/page-shot.js --html aion-chat/static/steward-life-memory.html \
 //     --url "/life-memory?room=demo" --mock D:\Temp\mock.json --click ".entry-open" --wait "#card[open]" \
@@ -34,7 +34,7 @@ function parseArgs(argv) {
     html: '',
     url: '/preview',
     mock: '',
-    themes: ['light', 'dark'],
+    themes: ['light'],
     viewports: ['desktop', 'mobile'],
     waitReady: '',
     click: '',
@@ -65,7 +65,7 @@ function parseArgs(argv) {
         '用法: node scripts/device-visual/page-shot.js --html <html路径> [选项]',
         '  --url <路径与查询参数>      页面路由地址（默认 /preview）',
         '  --mock <json路径>          合成接口映射（{"/api/...": <响应体>}，按最长前缀/包含匹配）',
-        '  --themes light,dark        要截的主题（默认 light,dark）',
+        '  --themes light,dark        要截的主题（默认 light）',
         '  --viewports desktop,mobile 视口（desktop=1280x800, mobile=343x764 Find N3 外屏，或 WxH）',
         '  --wait-ready <selector>    首屏就绪等待选择器',
         '  --click <selector>         首屏截图后点击（如打开详情弹窗），再截一张 *-after.png',
@@ -80,6 +80,9 @@ function parseArgs(argv) {
     }
   }
   if (!args.html) throw new Error('必须指定 --html <文件路径>');
+  if (!args.themes.length || args.themes.some(theme => theme !== 'light' && theme !== 'dark')) {
+    throw new Error('--themes 只接受 light、dark 或以逗号分隔的组合');
+  }
   return args;
 }
 
@@ -121,7 +124,7 @@ async function main() {
   try {
     for (const vp of viewports) {
       for (const theme of args.themes) {
-        const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
+        const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: theme });
         const page = await ctx.newPage();
         const pageErrors = [];
         page.on('pageerror', (err) => pageErrors.push(`pageerror: ${err.message}`));
