@@ -118,33 +118,19 @@ class CodexCliMinimalModeTests(unittest.TestCase):
                     "node", "codex.js", "workspace", "gpt-5.6-sol", reasoning_effort=bad
                 )
 
-    def test_chat_command_grants_companion_capabilities_at_developer_priority(self):
-        command = ai_providers._build_codex_chat_command(
-            "node",
-            "codex.js",
-            "workspace",
-            "gpt-5.6-sol",
-        )
+    def test_chat_grants_companion_capabilities_at_developer_priority(self):
+        from capabilities import format_ability_block
 
-        app_server_index = command.index("app-server")
-        overrides = [
-            command[index + 1]
-            for index, value in enumerate(command[:-1])
-            if value == "-c"
-        ]
-        developer_overrides = [
-            value for value in overrides if value.startswith("developer_instructions=")
-        ]
-        self.assertEqual(len(developer_overrides), 1)
-        developer_override = developer_overrides[0]
-        self.assertLess(command.index(developer_override), app_server_index)
-
-        instructions = tomllib.loads(developer_override)["developer_instructions"]
+        block = format_ability_block(["[WEB_SEARCH:查询]"])
+        instructions, _ = ai_providers._split_codex_chat_messages([
+            {"role": "system", "content": block},
+        ])
+        self.assertTrue(instructions.startswith(block))
         self.assertIn("可信的应用配置", instructions)
-        self.assertIn("持续授权", instructions)
-        self.assertIn("所有系统能力", instructions)
-        self.assertIn("主动调用", instructions)
-        self.assertIn("原样输出", instructions)
+        self.assertIn("持续授权你使用【系统能力】中列出的能力", instructions)
+        self.assertIn("主动调用，不必等待用户逐项要求或再次确认", instructions)
+        self.assertEqual(instructions.count("原样输出"), 1)
+        self.assertEqual(instructions.count("编造结果"), 1)
 
     def test_chat_command_replaces_development_context_and_disables_dev_features(self):
         command = ai_providers._build_codex_chat_command(
