@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 import resident_scenes as scenes
@@ -69,6 +70,29 @@ def source_ids(reader: str, memory: dict) -> list[str]:
         return _source_ids_for_memory(memory)
     from chatroom import _source_ids_for_chatroom_memory
     return _source_ids_for_chatroom_memory(memory)
+
+
+async def can_read_owned_card(db, reader: str, memory: dict) -> bool:
+    """卡片已按主人取出；仍要核对尚存的已知来源，旧卡缺失来源不等同于越权。"""
+    ids = source_ids(reader, memory)
+    if not ids and memory.get("source_memory_ids") not in (None, "", "[]"):
+        from memory_compression import resolve_source_memories
+        from memory_store import owner_binding
+
+        store, _ = owner_binding(reader)
+        lineage = await resolve_source_memories(store, memory["id"], db_getter=lambda: nullcontext(db))
+        ids = [sid for card in lineage if card["lineage_exact"] for sid in source_ids(reader, card)]
+    if reader != residents.PRIMARY and any(sid.startswith("private:") for sid in ids):
+        return False
+    chat_ids = [sid.split(":", 1)[1] for sid in ids if sid.startswith("chatroom:")]
+    if not chat_ids or not await scenes.has_members(db):
+        return True
+    rows = await (await db.execute(
+        "SELECT id FROM chatroom_messages WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(chat_ids),),
+    )).fetchall()
+    present = {str(row[0]) for row in rows}
+    return await visible_ids(db, reader, present) == present
 
 
 def _window(memory: dict) -> tuple[float | None, float | None]:

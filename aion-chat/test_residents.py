@@ -134,6 +134,7 @@ class RoomBoundaryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reject_before_preview_tags_wake_model_delivery_and_delete(self):
         import autonomy
+        import autonomy_memory
         import chatroom
         import lounge_actor_context
         import agent_delegation
@@ -154,7 +155,8 @@ class RoomBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 (cr._chatroom_memory_search, ("g", key, "test", {"requests": ["test"]})),
                 (cr._dispatch_group_reply, ("g", {"type": "group"}, [], "x", "a", "b", queue, 3)),
                 (autonomy._actor_context, (key,)), (autonomy._call_actor, (key, [])),
-                (autonomy._memory_rows, (key,)), (autonomy._execute_wish_transfer, (key, 1.0)),
+                (autonomy_memory.random_candidates, (key, set(), set())),
+                (autonomy._execute_wish_transfer, (key, 1.0)),
                 (autonomy._save_private_message, (key, "test")),
                 (autonomy._save_autonomy_chatroom_message, ("g", key, "[PAT:x]")),
                 (moments._get_recent_memories, (key, 1)),

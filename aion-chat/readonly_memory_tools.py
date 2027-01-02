@@ -16,6 +16,7 @@ from typing import Any
 
 import aiosqlite
 
+import memory_audience
 import memory_store
 import residents
 import resident_scenes as scenes
@@ -235,6 +236,8 @@ async def expand_memory_source(
     d = await memory_store.fetch_actor_memory_detail(db, pid, mem_id)
     if not d:
         return {"ok": False, "id": mem_id, "status": "not_found", "available": False, "reason": "未找到该记忆记录"}
+    if not await memory_audience.can_read_owned_card(db, pid, d):
+        return {"ok": False, "id": mem_id, "status": "forbidden", "available": False, "reason": "这张记忆卡含不可见来源"}
 
     store_name = str(d.get("_store") or "main")
     default_prefix = (
@@ -286,22 +289,24 @@ async def search_memory(actor_id: str, arguments: dict[str, Any]) -> dict[str, A
     if pid not in residents.LEGACY_IDS:
         return {"ok": False, "error": "当前成员无独立记忆库"}
     query = str(args.get("query") or "").strip()[:MAX_QUERY_CHARS]
-    if not query:
-        return {"ok": False, "error": "query 不能为空"}
+    date_text = str(args.get("date") or "").strip()
+    range_text = str(args.get("range") or "").strip()
+    if not (query or date_text or range_text):
+        return {"ok": False, "error": "请填写 query、date 或 range"}
     mode = str(args.get("mode") or "relevant").strip().lower()
     if mode not in ("relevant", "latest", "earliest"):
         mode = "relevant"
     req = MemorySearchRequest(
         query=query,
         mode=mode,  # type: ignore[arg-type]
-        date_text=str(args.get("date") or "").strip(),
-        range_text=str(args.get("range") or "").strip(),
+        date_text=date_text,
+        range_text=range_text,
         include_detail=bool(args.get("detail", True)),
         history=bool(args.get("history", False)),
         source_id=str(args.get("open") or "").strip()[:160],
         study=bool(args.get("study", False)),
     )
-    results = await search_actor_memories(pid, [req], study_audience=(pid,))
+    results = await search_actor_memories(pid, [req], study_audience=(pid,), verify_owned_sources=True)
     return {
         "ok": True,
         "count": len(results),

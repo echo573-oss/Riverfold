@@ -363,6 +363,10 @@ def _format_cross_resident_idle_event(
     confirmed_private = _has_confirmed_private_delivery(meta)
     may_have_private = _may_contain_private_followup(meta)
 
+    if effective_action == "memory_browse" and is_wake_summary and "memory_reads" in meta:
+        # 新回执的标题只由确认过的结果生成；不能把没打开正文改写成已翻看。
+        return title, "", []
+
     # 1. 先按真实执行结果处理：取消、失败、条件不满足或中断，绝不能按选中动作改写成既成事实。
     if is_wake_summary and outcome in _UNCOMPLETED_OUTCOMES:
         safe_title = title

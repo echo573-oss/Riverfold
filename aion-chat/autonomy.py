@@ -1,13 +1,12 @@
 import residents
 import resident_scenes as scenes
-from memory_store import ROOM_TABLE, ROOM_SCOPE
 import asyncio
 import json
 import random
 import re
 import time
 from contextvars import ContextVar
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 import aiosqlite
@@ -944,7 +943,8 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
         "如果最近用户明确要求测试或选择某个动作，请在下面的可用选项范围内优先遵守。"
         f"{rest_hint}\n\n"
         f"{options}{niche_hint}{today_hint}{family_hint}\n\n"
-        "reason 请保留你选择它的真实动机；如果选 role_chat，只选动作，把 reason 和 message 都留空，"
+        "reason 请保留你选择它的真实动机；如果选 memory_browse，把理由留给自己，reason 和 message 都留空。"
+        "如果选 role_chat，只选动作，把 reason 和 message 都留空，"
         "进入「他们俩」之后再决定开门或闭门、写第一句话。"
         "如果 action 是 private_chat，message 就是本次要实际发给用户单聊的正式正文。"
         "请直接以你自身人格像平时聊天一样自然完整地表达，由你决定篇幅、段落和表达形式；"
@@ -1623,73 +1623,6 @@ async def _run_role_chat(actor: str) -> dict:
     return {**started, "outcome": "started"} if started else {"outcome": "unavailable"}
 
 
-def _memory_basis_ts(mem: dict) -> float:
-    return float(mem.get("source_start_ts") or mem.get("created_at") or time.time())
-
-
-def _memory_day_key(ts: float) -> str:
-    return (datetime.fromtimestamp(ts) - timedelta(hours=5)).strftime("%Y-%m-%d")
-
-
-def _memory_day_window(day: str) -> tuple[float, float]:
-    start = datetime.strptime(day, "%Y-%m-%d") + timedelta(hours=5)
-    end = start + timedelta(days=1)
-    return start.timestamp(), end.timestamp()
-
-
-def _memory_day_label(day: str) -> str:
-    start = datetime.strptime(day, "%Y-%m-%d") + timedelta(hours=5)
-    end = start + timedelta(days=1)
-    return f"{start.strftime('%Y-%m-%d %H:%M')} - {end.strftime('%Y-%m-%d %H:%M')}"
-
-
-async def _memory_rows(actor: str) -> list[dict]:
-    residents.require_actor(actor)
-    items: list[dict] = []
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        if actor == "connor":
-            cur = await db.execute(
-                f"SELECT id, content, scope AS type, created_at, source_start_ts, source_end_ts FROM {ROOM_TABLE} "
-                f"WHERE {ROOM_SCOPE} ORDER BY COALESCE(source_start_ts, created_at) ASC"
-            )
-            for row in await cur.fetchall():
-                d = dict(row)
-                d["id"] = f"chatroom:{d['id']}"
-                d["source"] = "chatroom"
-                items.append(d)
-        else:
-            cur = await db.execute(
-                "SELECT id, content, type, created_at, source_start_ts, source_end_ts FROM memories "
-                "ORDER BY COALESCE(source_start_ts, created_at) ASC"
-            )
-            for row in await cur.fetchall():
-                items.append({**dict(row), "source": "main"})
-    return items
-
-
-async def _random_memory_days(actor: str, limit: int = 6) -> list[dict]:
-    days: dict[str, dict] = {}
-    for mem in await _memory_rows(actor):
-        day = _memory_day_key(_memory_basis_ts(mem))
-        info = days.setdefault(day, {"day": day, "memory_count": 0})
-        info["memory_count"] += 1
-    options = list(days.values())
-    random.shuffle(options)
-    return options[:limit]
-
-
-async def _memories_for_day(actor: str, day: str) -> list[dict]:
-    start_ts, end_ts = _memory_day_window(day)
-    items = []
-    for mem in await _memory_rows(actor):
-        ts = _memory_basis_ts(mem)
-        if start_ts <= ts < end_ts:
-            items.append(mem)
-    items.sort(key=_memory_basis_ts)
-    return items
-
-
 async def _run_album_browse(actor: str) -> dict:
     store = get_album_store()
     photos = await asyncio.to_thread(store.random_unseen_photos, actor)
@@ -2252,101 +2185,63 @@ async def _maybe_save_autonomous_thought(
     )
 
 
-async def _run_memory_browse(actor: str) -> dict:
-    actor_name = _actor_label(actor)
-    day_options = await _random_memory_days(actor, 6)
-    if not day_options:
-        event = await append_idle_event(actor, "memory_browse", f"{actor_name}想翻看记忆库，但没有找到可读记忆")
-        return {"event": event, "outcome": "unavailable"}
-    numbered_days = "\n".join(
-        f"{idx}. {d['day']}（{_memory_day_label(d['day'])}）"
-        for idx, d in enumerate(day_options, 1)
-    )
-    choice = await _ask_actor_json(actor, (
-        "[随机翻看记忆库 - 选择日期]\n"
-        "下面是系统随机抽出的、确认存在摘要记忆的日期。一天按凌晨5点到次日凌晨5点计算。"
-        "请选择一个日期继续翻看。这里不会展示具体记忆内容，只需要按你的直觉选择。只返回 JSON。\n\n"
-        f"{numbered_days}\n\n"
-        '格式：{"selected_day":"2026-05-30","reason":"一句话理由"}'
-    ))
-    valid_days = {d["day"]: d for d in day_options}
-    selected_day = str(choice.get("selected_day") or "").strip()
-    if selected_day not in valid_days:
-        selected_day = random.choice(day_options)["day"]
-    day_memories = await _memories_for_day(actor, selected_day)
-    if not day_memories:
-        event = await append_idle_event(actor, "memory_browse", f"{actor_name}想翻看记忆库，但这一天的记忆已经不可读")
-        return {"event": event, "outcome": "unavailable"}
-    day_label = _memory_day_label(selected_day)
-    await append_idle_event(
-        actor, "memory_browse", f"{actor_name}翻看了记忆库",
-        f"{day_label}（{len(day_memories)}条摘要记忆）",
-        target_type="memory_day", target_id=selected_day,
-        metadata={"reason": choice.get("reason", ""), "selected_day": selected_day, "memory_count": len(day_memories)},
-    )
-    day_summary = "\n".join(
-        f"{idx}. [{m.get('type') or 'memory'}] {m.get('content') or ''}"
-        for idx, m in enumerate(day_memories, 1)
-    )
-    result = await _ask_actor_json(actor, (
-        "[随机翻看记忆库 - 读完某一天]\n"
-        "你刚才翻看了下面这一天的所有摘要记忆。这里只包含摘要记忆，不包含挂载的聊天原文。"
-        "读完后如果想做点什么，可以发朋友圈、写日记随笔或私聊用户；"
-        "也可以选择 none，安静结束。"
-        "如果这次阅读确实有一个想给未来自己留下的念头，可额外输出 recent_thought 字符串；"
-        "没有就省略，不必编造心得。只返回 JSON。\n\n"
-        f"记忆日期：{selected_day}\n"
-        f"时间范围：{day_label}\n"
-        f"摘要记忆：\n{day_summary}\n\n"
-        "格式：\n"
-        '{"after_read_action":"post_moment/write_diary/private_message/none",'
-        '"moment_content":"","diary_title":"","diary_content":"","diary_mood":"","private_message":""}'
-    ))
-    action = str(result.get("after_read_action") or "none").strip()
-    if action == "post_moment":
-        from diary import publish_ai_moment
-        moment = await publish_ai_moment(
-            author=actor,
-            content=str(result.get("moment_content") or "").strip(),
-            expect_reply=False,
-            source_conv="idle_memory",
-            source_msg_id=selected_day,
-        )
-        if moment:
-            event = await append_idle_event(
-                actor, "memory_browse_result", f"{actor_name}发布了朋友圈",
-                _clip(moment["content"]), result_type="moment", result_id=moment["id"],
+async def _run_memory_browse(actor: str, session_id: str) -> dict:
+    from autonomy_memory import explore
+    from system_logs import private_model_call
+
+    prefix = await _actor_context(actor, include_history=False)
+
+    async def ask(instruction: str) -> dict:
+        return _json_extract(await _call_actor(actor, [*prefix, {"role": "user", "content": instruction}]))
+
+    with private_model_call():
+        result = await explore(actor, ask)
+    choice = result.pop("choice")
+    if not choice:
+        return result
+
+    try:
+        with wake_chat_action("memory_browse"):
+            await check_wake_delivery()
+    except WakeDeliverySkipped as exc:
+        return {**result, "outcome": "interrupted", "skipped": exc.reason}
+
+    thought = choice.get("recent_thought")
+    if isinstance(thought, str):
+        result["recent_thought"] = thought.strip()[:380]
+    if not result["read_count"]:
+        return result
+    action = choice.get("after_read_action")
+    try:
+        if action == "post_moment":
+            from diary import publish_ai_moment
+            key = "moment"
+            saved = await publish_ai_moment(
+                author=actor, content=str(choice.get("moment_content") or ""),
+                source_conv="idle_memory", source_msg_id=session_id,
             )
-            return {"event": event, "moment": moment}
-    if action == "write_diary":
-        from diary import save_diary_entry
-        diary = await save_diary_entry(
-            author=actor,
-            title=str(result.get("diary_title") or "").strip(),
-            content=str(result.get("diary_content") or "").strip(),
-            mood=str(result.get("diary_mood") or "").strip(),
-            source_type="idle_memory",
-            source_ref=selected_day,
-        )
-        if diary:
-            event = await append_idle_event(
-                actor, "memory_browse_result", f"{actor_name}写了一篇日记",
-                "", result_type="diary", result_id=diary["id"],
+        elif action == "write_diary":
+            from diary import save_diary_entry
+            key = "diary"
+            saved = await save_diary_entry(
+                author=actor, title=str(choice.get("diary_title") or ""),
+                content=str(choice.get("diary_content") or ""), mood=str(choice.get("diary_mood") or ""),
+                source_type="idle_memory", source_ref=session_id,
             )
-            return {"event": event, "diary": diary}
-    if action == "private_message":
-        try:
-            msg = await _send_wake_private_chat(actor, str(result.get("private_message") or ""))
-        except WakeDeliverySkipped:
-            msg = None
-        if msg:
-            event = await append_idle_event(
-                actor, "memory_browse_result", f"{actor_name}私聊提起了一条旧记忆",
-                _clip(msg.get("content") or ""), result_type="message", result_id=msg["id"],
-            )
-            return {"event": event, "message": msg}
-    event = await append_idle_event(actor, "memory_browse_result", f"{actor_name}读完记忆后没有打扰用户")
-    return {"event": event, "outcome": "partial" if action in {"post_moment", "write_diary", "private_message"} else "finished"}
+        elif action == "private_message":
+            key = "message"
+            saved = await _send_wake_private_chat(actor, str(choice.get("private_message") or ""))
+        else:
+            return result
+    except WakeDeliverySkipped as exc:
+        return {**result, "outcome": "partial", "skipped": exc.reason}
+    except Exception:
+        return {**result, "outcome": "partial"}
+    if saved:
+        result[key] = saved
+    else:
+        result["outcome"] = "partial"
+    return result
 
 
 async def _run_xhs_roam(actor: str) -> dict:
@@ -3176,7 +3071,7 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
     actor_name = wake_record["actor_name"]
     selected = await _select_action(actor, manual=manual, idle_minutes=idle_minutes)
     action = selected["action"]
-    private_action = action in {"role_chat", "seeky_interaction", "study_visit"}
+    private_action = action in {"role_chat", "seeky_interaction", "study_visit", "memory_browse"}
     reason = "" if private_action else str(selected.get("reason") or "")
     stale_after_sleep = (
         not manual
@@ -3218,7 +3113,8 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
             from billiards.companionship import invite
             result = await invite(actor)
         elif action == "memory_browse":
-            result = await _run_memory_browse(actor)
+            result = await _run_memory_browse(actor, session_id)
+            skipped = result.get("skipped", "")
         elif action == "diary_browse":
             result = await _run_diary_browse(actor)
         elif action == "room_visit":
@@ -3318,6 +3214,7 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
             "stale_after_sleep": "电脑休眠期间唤醒已过期，未继续执行",
         }.get(skipped, "这次行动没有执行"),
         "unavailable": f"没有满足「{ACTION_NAMES.get(action, '本次行动')}」的条件",
+        "no_results": "这次没有搜到匹配的记忆",
         "interrupted": "这次行动中途结束",
         "partial": "这次只完成了一部分",
         "started": "已开始，还未结束",
@@ -3329,6 +3226,10 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
     if outcome in {"round_limit", "failed", "no_direction", "tool_failed"}:
         title = f"{actor_name}的心树访问没有完成" if action == "seeky_interaction" else f"{actor_name}的这次旅行没有完成"
     detail_parts = trace or ([reason] if reason else [])
+    if action == "memory_browse":
+        from autonomy_receipts import memory_browse_summary
+        title, detail_parts = memory_browse_summary(actor_name, outcome, result)
+        trace = list(detail_parts)
     if action == "taobao_roam" and outcome in {"finished", "unavailable"}:
         detail_parts = [result.get("message", "")]
         if not result.get("keyword"):
@@ -3407,6 +3308,7 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
             **({"skipped": skipped} if skipped else {}),
             "manual": manual,
             **({"followup_chat": followup_chat["mode"]} if followup_chat else {}),
+            **({"memory_reads": result.get("memory_reads", [])} if action == "memory_browse" else {}),
             **({"album_photos": album_photos, "album_reflection": result.get("reflection", "")}
                if action == "album_browse" else {}),
         },
@@ -3572,7 +3474,7 @@ class IdleAutonomyManager:
                 execution = wake_record.get("execution", {})
                 delivery = wake_record.get("delivery", {})
                 error_kind = type(exc).__name__
-                error = error_kind if action in {"role_chat", "seeky_interaction"} else str(exc)
+                error = error_kind if action in {"role_chat", "seeky_interaction", "memory_browse"} else str(exc)
                 _finish_wake_record(
                     wake_record, "failed", trace=execution.get("action_trace", []), error=error_kind,
                     deliveries=set(delivery.get("channels", [])), skipped=delivery.get("skipped", ""),

@@ -41,6 +41,7 @@ _OUTCOME_LABELS = {
     "decision_failed": "没选出动作",
     "cancelled": "没有执行",
     "unavailable": "条件不满足，没有执行",
+    "no_results": "没搜到匹配的记忆",
     "interrupted": "中途结束",
     "partial": "只完成了一部分",
     "started": "当时已开场",
@@ -126,6 +127,25 @@ def action_deliveries(action: str, result: object) -> set[str]:
         ):
             sent.add("external")
     return sent
+
+
+def memory_browse_summary(actor: str, outcome: str, result: dict) -> tuple[str, list[str]]:
+    opened = result.get("read_count", 0)
+    ending = {
+        "cancelled": "这次没有开始翻记忆库",
+        "interrupted": "中途结束了记忆探索",
+        "failed": "这次没能完成记忆探索",
+        "tool_failed": "这次没能查完记忆库",
+        "no_results": "这次没有搜到匹配的记忆",
+        "partial": "翻看了记忆，没能完成后续行动",
+        "finished": "翻看了记忆库" if opened else "这次没有打开记忆正文",
+    }.get(outcome, "这次没有打开记忆正文")
+    details = []
+    for key, label in (("read_count", "读了 {} 处正文"), ("empty_searches", "{} 次搜索无匹配"),
+                       ("tool_failures", "{} 次查询没能完成")):
+        if count := result.get(key):
+            details.append(label.format(count))
+    return f"{actor}{ending}", details
 
 
 async def today_wake_context(actor: str, *, now: float) -> str:

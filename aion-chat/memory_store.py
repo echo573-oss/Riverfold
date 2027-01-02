@@ -447,6 +447,11 @@ def normalize_memory_row(row, store: str | None) -> dict:
         "created_at": float(data.get("created_at") or 0.0),
         "source_start_ts": data.get("source_start_ts"),
         "source_end_ts": data.get("source_end_ts"),
+        "source_msg_id": data.get("source_msg_id"),
+        "source_memory_ids": data.get("source_memory_ids"),
+        "source_conv": data.get("source_conv"),
+        "period_start_ts": data.get("period_start_ts"),
+        "period_end_ts": data.get("period_end_ts"),
         "occurred_ts": occurred_ts,
         "archive_state": str(data.get("archive_state") or "active"),
         "superseded_by": str(data.get("superseded_by") or "").strip(),
@@ -500,6 +505,7 @@ async def fetch_actor_memory_detail(db, actor: str, mem_id: str) -> dict | None:
     cols = {r[1] for r in await (await db.execute(f"PRAGMA table_info({table})")).fetchall()}
     archive_expr = "archive_state" if "archive_state" in cols else "'active' AS archive_state"
     msg_id_expr = "source_msg_id" if "source_msg_id" in cols else "'' AS source_msg_id"
+    memory_ids_expr = "source_memory_ids" if "source_memory_ids" in cols else "NULL AS source_memory_ids"
     start_expr = "source_start_ts" if "source_start_ts" in cols else "NULL AS source_start_ts"
     end_expr = "source_end_ts" if "source_end_ts" in cols else "NULL AS source_end_ts"
     if store_name == "main":
@@ -511,7 +517,7 @@ async def fetch_actor_memory_detail(db, actor: str, mem_id: str) -> dict | None:
     db.row_factory = aiosqlite.Row
     row = await (await db.execute(
         f"SELECT id, content, {type_expr}, created_at, {archive_expr}, {conv_expr}, "
-        f"{msg_id_expr}, {start_expr}, {end_expr} "
+        f"{msg_id_expr}, {memory_ids_expr}, {start_expr}, {end_expr} "
         f"FROM {table} WHERE {scope_sql} AND id = ?",
         (mem_id,),
     )).fetchone()
@@ -541,6 +547,7 @@ async def list_active_memories_for_scan(
     limit: int = 500,
     before_ts: float | None = None,
     before_id: str | None = None,
+    sample: bool = False,
 ) -> list[dict]:
     """扫描当前库未冷藏、未被替代的活跃记忆，供历史只读回溯与候选筛选。"""
     checked = require_store(store)
@@ -550,11 +557,12 @@ async def list_active_memories_for_scan(
     before_sql, params = _before_cursor_sql(before_ts, before_id)
     params.append(max(1, min(int(limit), 2000)))
     db.row_factory = aiosqlite.Row
+    order = "RANDOM()" if sample else "COALESCE(source_end_ts,source_start_ts,created_at) DESC, id DESC"
     rows = await (await db.execute(
         f"SELECT {cols} FROM {table} "
         f"WHERE {scope_sql} AND COALESCE(archive_state,'active')='active' "
         f"AND COALESCE(superseded_by,'')=''{cal_sql}{before_sql} "
-        "ORDER BY COALESCE(source_end_ts,source_start_ts,created_at) DESC, id DESC LIMIT ?",
+        f"ORDER BY {order} LIMIT ?",
         tuple(params),
     )).fetchall()
     return [normalize_memory_row(row, checked) for row in rows]

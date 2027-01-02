@@ -41,6 +41,7 @@ def build_delivery_explanation(
         "no_action": "当前没有满足条件的可用动作，没有触发消息",
         "decision_failed": "动作决策时模型调用失败，未能执行或发消息",
         "unavailable": "所选动作前提条件不满足，未执行也不发消息",
+        "no_results": "没有找到匹配的记忆，本次未发消息",
         "cancelled": "本次行动被取消，未发送消息",
         "failed": "本次执行异常失败，未发送消息",
     }.get(outcome, "本次行动没有完成，没有向你发消息")

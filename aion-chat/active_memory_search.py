@@ -305,6 +305,10 @@ def rank_memory_rows(
                 date_matched = True
             query = _norm(request.query)
             if not query:
+                if window_start is not None and window_end is not None:
+                    direct = True
+                    if best_score < 0.25:
+                        best_score, reasons = 0.25, ["时间窗口命中"]
                 continue
             score = 0.0
             request_reasons: list[str] = []
@@ -383,7 +387,8 @@ DELETED_SUPERSEDE_SENTINEL = "__deleted__"
 
 
 def _with_optional_actor_cols(sql: str, cols: set[str]) -> str:
-    extra = [c for c in ("archive_state", "embedding_model", "superseded_by", "period_kind", "period_end_ts") if c in cols]
+    extra = [c for c in ("archive_state", "embedding_model", "superseded_by", "period_kind", "period_end_ts",
+                         "source_memory_ids") if c in cols]
     if not extra:
         return sql
     return sql.replace(" FROM ", f", {', '.join(extra)} FROM ", 1)
@@ -415,7 +420,7 @@ async def search_actor_memories(
     actor: Literal["aion", "connor"],
     requests: Sequence[MemorySearchRequest],
     now: datetime | None = None, *, study_audience=None, destination: str | None = None,
-    max_ts: float | None = None,
+    max_ts: float | None = None, verify_owned_sources: bool = False,
 ) -> list[MemorySearchResult]:
     """destination 是检索结果要带进的聊天室；为空表示读者与主人的私聊（见 memory_audience）。"""
     if actor not in {"aion", "connor"}:
@@ -438,11 +443,17 @@ async def search_actor_memories(
                 if cutoff is None:
                     combined.extend(await _study_results(actor, request, study_audience))
             elif request.source_id:
-                combined.extend(await open_memory_source(actor, request.source_id, request.query, dest=dest, max_ts=cutoff))
+                combined.extend(await open_memory_source(
+                    actor, request.source_id, request.query, dest=dest, max_ts=cutoff,
+                    verify_owned_sources=verify_owned_sources,
+                ))
             elif request.history:
                 combined.extend(await search_chat_history(actor, [request], now=effective_now, dest=dest, max_ts=cutoff))
             else:
-                combined.extend(await search_actor_memories(actor, [request], now=effective_now, destination=destination, max_ts=cutoff))
+                combined.extend(await search_actor_memories(
+                    actor, [request], now=effective_now, destination=destination, max_ts=cutoff,
+                    verify_owned_sources=verify_owned_sources,
+                ))
         return list({item.memory_id: item for item in combined}.values())[:MAX_RESULTS]
     table_name = "memories" if actor == "aion" else "chatroom_memories"
     async with get_db() as db:
@@ -456,14 +467,13 @@ async def search_actor_memories(
         rows = [row for row in rows if memory_within_cutoff(row, cutoff)]
 
     pre_model = current_embedding_model_key()
-    embeddings = await asyncio.gather(
-        *(get_embedding(request.query, timeout=4) for request in limited), return_exceptions=True
-    )
-    valid_queries = [q if (isinstance(q, list) and q) else None for q in embeddings]
+    named_queries = [(i, request.query) for i, request in enumerate(limited) if request.query]
+    embeddings = await asyncio.gather(*(get_embedding(query, timeout=4) for _, query in named_queries),
+                                      return_exceptions=True)
     vector_scores: dict[tuple[str, int], float] = {}
     q_groups: dict[str, list[tuple[int, list[float]]]] = {}
-    for q_idx, q_vec in enumerate(valid_queries):
-        if q_vec is not None:
+    for (q_idx, _), q_vec in zip(named_queries, embeddings):
+        if isinstance(q_vec, list) and q_vec:
             q_model = embedding_model_of(q_vec, pre_model)
             q_groups.setdefault(q_model, []).append((q_idx, q_vec))
     for q_model, group in q_groups.items():
@@ -476,7 +486,8 @@ async def search_actor_memories(
             orig_q_idx = group[local_idx][0]
             vector_scores[(str(rows[row_idx].get("id")), orig_q_idx)] = score
 
-    results = await _admitted(actor, rank_memory_rows(rows, limited, actor=actor, vector_scores=vector_scores, now=effective_now), dest)
+    ranked = rank_memory_rows(rows, limited, actor=actor, vector_scores=vector_scores, now=effective_now)
+    results = await _admitted(actor, ranked, dest, verify_owned_sources=verify_owned_sources)
     if not results or not any(item.direct or "语义相似" in item.hit_reasons for item in results):
         cold_sql, cold_params = actor_memory_query(actor)
         cold_sql = cold_sql.replace(
@@ -492,14 +503,16 @@ async def search_actor_memories(
             cold_rows = [row for row in cold_rows if memory_within_cutoff(row, cutoff)]
         if cold_rows:
             cold_results = rank_memory_rows(cold_rows, limited, actor=actor, now=effective_now)
-            cold_direct = await _admitted(actor, [item for item in cold_results if item.direct], dest)
+            cold_direct = await _admitted(actor, [item for item in cold_results if item.direct], dest,
+                                          verify_owned_sources=verify_owned_sources)
             if cold_direct:
                 for item in cold_direct:
                     if "冷档案命中" not in item.hit_reasons:
                         item.hit_reasons.append("冷档案命中")
                 if any(request.include_detail for request in limited):
                     await _attach_source_details(cold_direct[:3], actor, limited, dest, max_ts=cutoff)
-                await _annotate_superseded_results(cold_direct, actor=actor, table_name=table_name, dest=dest, max_ts=cutoff)
+                await _annotate_superseded_results(cold_direct, actor=actor, table_name=table_name, dest=dest,
+                                                   max_ts=cutoff, verify_owned_sources=verify_owned_sources)
                 return cold_direct[:MAX_RESULTS]
         # No reliable summary: search original conversations, including never-summarized details.
         history = await search_chat_history(actor, limited, now=effective_now, dest=dest, max_ts=cutoff)
@@ -507,7 +520,8 @@ async def search_actor_memories(
             return history
     if any(request.include_detail for request in limited) or (results and not results[0].direct):
         await _attach_source_details(results[:3], actor, limited, dest, max_ts=cutoff)
-    await _annotate_superseded_results(results, actor=actor, table_name=table_name, dest=dest, max_ts=cutoff)
+    await _annotate_superseded_results(results, actor=actor, table_name=table_name, dest=dest, max_ts=cutoff,
+                                       verify_owned_sources=verify_owned_sources)
     return results
 
 
@@ -581,6 +595,7 @@ async def _annotate_superseded_results(
     table_name: str,
     dest=memory_audience.PRIVATE,
     max_ts: float | None = None,
+    verify_owned_sources: bool = False,
 ) -> None:
     """为命中的已替代旧记忆标注统一替代链与防过期提示，防止把旧状态当成现状。"""
     superseded_items = [item for item in results if str(item.raw.get("superseded_by") or "").strip()]
@@ -610,6 +625,8 @@ async def _annotate_superseded_results(
             item.raw["supersede_status"] = info["status"]
             if latest_row and not await memory_audience.admits(db, actor, dict(latest_row), dest):
                 latest_row = None
+            if latest_row and verify_owned_sources and not await memory_audience.can_read_owned_card(db, actor, dict(latest_row)):
+                latest_row = None
             if latest_row:
                 tinfo = _memory_time_payload(latest_row)
                 latest_ts = float(tinfo.get("memory_time") or latest_row.get("created_at") or 0)
@@ -628,12 +645,14 @@ async def _annotate_superseded_results(
 _annotate_superseded_cold_results = _annotate_superseded_results
 
 
-async def _admitted(actor: str, results, dest) -> list:
+async def _admitted(actor: str, results, dest, *, verify_owned_sources: bool = False) -> list:
     """检索到的记忆只留能带进目的地的；raw 是记忆行本身。"""
     results = list(results)
-    if dest.room_id is None or not results:
+    if (dest.room_id is None and not verify_owned_sources) or not results:
         return results
     async with get_db() as db:
+        if verify_owned_sources:
+            results = [item for item in results if await memory_audience.can_read_owned_card(db, actor, item.raw or {})]
         return [item for item in results if await memory_audience.admits(db, actor, item.raw or {}, dest)]
 
 
@@ -758,7 +777,7 @@ def _pending_rps_result(row: dict) -> bool:
 
 async def _load_direct_child_lines(
     db: aiosqlite.Connection, actor: str, mem_id: str, query: str, dest=memory_audience.PRIVATE,
-    *, max_ts: float | None = None,
+    *, max_ts: float | None = None, verify_owned_sources: bool = False,
 ) -> list[str]:
     table = "memories" if actor == "aion" else "chatroom_memories"
     scope_clause = "1=1" if actor == "aion" else "scope='connor'"
@@ -786,6 +805,7 @@ async def _load_direct_child_lines(
     child_rows = [
         item for item in child_rows
         if memory_within_cutoff(item, max_ts) and await memory_audience.admits(db, actor, item, dest)
+        and (not verify_owned_sources or await memory_audience.can_read_owned_card(db, actor, item))
     ]
     child_rows.sort(
         key=lambda item: (_memory_time_payload(item).get("memory_time") or item.get("created_at") or 0, str(item.get("id") or ""))
@@ -800,7 +820,8 @@ async def _load_direct_child_lines(
 
 
 async def open_memory_source(actor: str, source_id: str, query: str = '', *,
-                             dest=memory_audience.PRIVATE, max_ts: float | None = None) -> list[MemorySearchResult]:
+                             dest=memory_audience.PRIVATE, max_ts: float | None = None,
+                             verify_owned_sources: bool = False) -> list[MemorySearchResult]:
     if source_id.startswith('memory:'):
         mem_id = source_id[len('memory:'):]
         table_name = 'memories' if actor == 'aion' else 'chatroom_memories'
@@ -813,7 +834,10 @@ async def open_memory_source(actor: str, source_id: str, query: str = '', *,
             row = await (await db.execute(_with_optional_actor_cols(sql, cols) + ' AND id=?', (*params, mem_id))).fetchone()
             if row and (not memory_within_cutoff(dict(row), max_ts) or not await memory_audience.admits(db, actor, dict(row), dest)):
                 row = None
-            child_lines = await _load_direct_child_lines(db, actor, mem_id, query, dest, max_ts=max_ts) if row else []
+            if row and verify_owned_sources and not await memory_audience.can_read_owned_card(db, actor, dict(row)):
+                row = None
+            child_lines = await _load_direct_child_lines(db, actor, mem_id, query, dest, max_ts=max_ts,
+                                                         verify_owned_sources=verify_owned_sources) if row else []
         if not row:
             return []
         row = dict(row)
@@ -825,7 +849,8 @@ async def open_memory_source(actor: str, source_id: str, query: str = '', *,
         await _attach_source_details([result], actor, [MemorySearchRequest(query, include_detail=True)], dest, max_ts=max_ts)
         if child_lines:
             result.sources = list(dict.fromkeys([*child_lines, *result.sources]))
-        await _annotate_superseded_results([result], actor=actor, table_name=table_name, dest=dest, max_ts=max_ts)
+        await _annotate_superseded_results([result], actor=actor, table_name=table_name, dest=dest, max_ts=max_ts,
+                                           verify_owned_sources=verify_owned_sources)
         return [result]
     row = await _read_message(actor, source_id, dest, max_ts=max_ts)
     if not row:
@@ -907,7 +932,7 @@ async def search_chat_history(actor: str, requests: Sequence[MemorySearchRequest
         db.row_factory = aiosqlite.Row
         for request in requests[:MAX_REQUESTS]:
             terms = list(dict.fromkeys(request.query.casefold().split()))[:6]
-            if not terms:
+            if not terms and not _has_explicit_time_filter(request):
                 continue
             if bounds is not None:
                 start, end = bounds
@@ -922,7 +947,7 @@ async def search_chat_history(actor: str, requests: Sequence[MemorySearchRequest
 
             fts_rows = await search_messages_fts(
                 db, actor, request.query, start_ts=start, end_ts=end, mode=request.mode, limit=20, dest=dest,
-            )
+            ) if terms else []
             if fts_rows:
                 for row in fts_rows:
                     if _pending_rps_result(row):
@@ -955,7 +980,9 @@ async def search_chat_history(actor: str, requests: Sequence[MemorySearchRequest
             only_unindexed = bool(fts_rows)
             for kind, sql, speaker, window, scope, scope_params in _history_sources(actor, dest):
                 src_table = 'messages' if kind == 'private' else 'chatroom_messages'
-                conditions = [scope, '(' + ' OR '.join('instr(lower(m.content),?)>0' for _ in terms) + ')']
+                conditions = [scope]
+                if terms:
+                    conditions.append('(' + ' OR '.join('instr(lower(m.content),?)>0' for _ in terms) + ')')
                 params = [*scope_params, *terms]
                 if only_unindexed:
                     conditions.append(
@@ -971,7 +998,7 @@ async def search_chat_history(actor: str, requests: Sequence[MemorySearchRequest
                 direction = 'ASC' if request.mode == 'earliest' else 'DESC'
                 rank_sql = ' + '.join('(instr(lower(m.content),?)>0)' for _ in terms)
                 ordering = f'm.created_at {direction},m.rowid {direction}'
-                if request.mode == 'relevant':
+                if terms and request.mode == 'relevant':
                     ordering = f'({rank_sql}) DESC,' + ordering
                     params.extend(terms)
                 rows = await (await db.execute(
